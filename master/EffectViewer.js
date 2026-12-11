@@ -20,22 +20,24 @@ var __esmMin = (fn, res, err) => () => {
 	}
 };
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
-var __exportAll = (all, no_symbols) => {
-	let target = {};
+var __exportAll = (all, flags) => {
+	let target = Object.setPrototypeOf({}, null);
 	for (var name in all) __defProp(target, name, {
 		get: all[name],
 		enumerable: true
 	});
-	if (!no_symbols) __defProp(target, Symbol.toStringTag, { value: "Module" });
-	return target;
+	if (!(flags & 1)) __defProp(target, Symbol.toStringTag, { value: "Module" });
+	return flags & 2 ? target : Object.preventExtensions(target);
 };
 var __copyProps = (to, from, except, desc) => {
-	if (from && typeof from === "object" || typeof from === "function") for (var keys = __getOwnPropNames$1(from), i = 0, n = keys.length, key; i < n; i++) {
-		key = keys[i];
-		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
-			get: ((k) => from[k]).bind(null, key),
-			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
-		});
+	if (from && typeof from === "object" || typeof from === "function") {
+		for (let key of __getOwnPropNames$1(from)) if (!__hasOwnProp.call(to, key) && key !== except) {
+			desc = __getOwnPropDesc(from, key);
+			__defProp(to, key, {
+				get: desc && desc.get && !desc.configurable ? desc.get : () => from[key],
+				enumerable: !desc || desc.enumerable
+			});
+		}
 	}
 	return to;
 };
@@ -98,14 +100,67 @@ var init_Configs = __esmMin((() => {
 	})(window.ROConfig);
 }));
 // src/Core/Thread.js
-var _memory$1, _hook, _uid$1, _origin, _source, Thread;
+function scheduleFallback() {
+	if (_fallbackTimer) return;
+	_fallbackTimer = setTimeout(() => {
+		_fallbackTimer = 0;
+		Thread.process(4);
+	}, 50);
+}
+var _memory$1, _queue, _queueHead, _budgeted, _fallbackTimer, _hook, _uid$1, _origin, _source, Thread;
 var init_Thread = __esmMin((() => {
 	_memory$1 = {};
+	_queue = [];
+	_queueHead = 0;
+	_budgeted = false;
+	_fallbackTimer = 0;
 	_hook = {};
 	_uid$1 = 0;
 	_origin = [];
 	_source = null;
 	Thread = class Thread {
+		/**
+		* Enable or disable per-frame budgeted draining of asset-loading callbacks.
+		*
+		* @param {boolean} enabled
+		*/
+		static setBudgeted = (enabled) => {
+			_budgeted = !!enabled;
+			if (!_budgeted && _queueHead < _queue.length) Thread.process(1e400);
+		};
+		/**
+		* Drain queued asset-loading callbacks up to `budgetMs` (always processes at
+		* least one item when the queue is non-empty).
+		*
+		* @param {number} [budgetMs=4]
+		*/
+		static process = (budgetMs = 4) => {
+			if (_queueHead >= _queue.length) return;
+			if (_fallbackTimer) {
+				clearTimeout(_fallbackTimer);
+				_fallbackTimer = 0;
+			}
+			const start = performance.now();
+			while (_queueHead < _queue.length) {
+				const item = _queue[_queueHead++];
+				try {
+					item.fn.apply(null, item.args);
+				} catch (error) {
+					console.error("[Thread] Asset callback failed", error);
+				}
+				if (performance.now() - start >= budgetMs) break;
+			}
+			if (_queueHead >= _queue.length) {
+				_queue.length = 0;
+				_queueHead = 0;
+			} else {
+				if (_queueHead > 64) {
+					_queue.splice(0, _queueHead);
+					_queueHead = 0;
+				}
+				scheduleFallback();
+			}
+		};
 		/**
 		* Send data to thread
 		*
@@ -118,7 +173,10 @@ var init_Thread = __esmMin((() => {
 			let uid = 0;
 			if (callback) {
 				uid = ++_uid$1;
-				_memory$1[uid] = callback;
+				_memory$1[uid] = {
+					fn: callback,
+					defer: type === "LOAD_FILE" || type === "GET_FILE"
+				};
 			}
 			_source.postMessage({
 				type,
@@ -137,8 +195,15 @@ var init_Thread = __esmMin((() => {
 			const uid = event.data.uid;
 			const type = event.data.type;
 			if (uid in _memory$1) {
-				_memory$1[uid].apply(null, event.data.arguments);
+				const entry = _memory$1[uid];
 				delete _memory$1[uid];
+				if (_budgeted && entry.defer) {
+					_queue.push({
+						fn: entry.fn,
+						args: event.data.arguments
+					});
+					scheduleFallback();
+				} else entry.fn.apply(null, event.data.arguments);
 			}
 			if (type && _hook[type]) _hook[type].call(null, event.data.data, event.data.request);
 		};
@@ -332,7 +397,7 @@ var init_iconv_lite = __esmMin((() => {
 				var tmp;
 				var output = [];
 				for (var i2 = start; i2 < end; i2 += 3) {
-					tmp = (uint8[i2] << 16 & 16711680) + (uint8[i2 + 1] << 8 & 65280) + (uint8[i2 + 2] & 255);
+					tmp = (uint8[i2] << 16 & 0xff0000) + (uint8[i2 + 1] << 8 & 65280) + (uint8[i2 + 2] & 255);
 					output.push(tripletToBase64(tmp));
 				}
 				return output.join("");
@@ -374,7 +439,7 @@ var init_iconv_lite = __esmMin((() => {
 				nBits += mLen;
 				for (; nBits > 0; m = m * 256 + buffer[offset + i], i += d, nBits -= 8);
 				if (e === 0) e = 1 - eBias;
-				else if (e === eMax) return m ? NaN : (s ? -1 : 1) * Infinity;
+				else if (e === eMax) return m ? NaN : (s ? -1 : 1) * 1e400;
 				else {
 					m = m + Math.pow(2, mLen);
 					e = e - eBias;
@@ -391,7 +456,7 @@ var init_iconv_lite = __esmMin((() => {
 				var d = isLE ? 1 : -1;
 				var s = value < 0 || value === 0 && 1 / value < 0 ? 1 : 0;
 				value = Math.abs(value);
-				if (isNaN(value) || value === Infinity) {
+				if (isNaN(value) || value === 1e400) {
 					m = isNaN(value) ? 1 : 0;
 					e = eMax;
 				} else {
@@ -432,7 +497,7 @@ var init_iconv_lite = __esmMin((() => {
 			exports.Buffer = Buffer2;
 			exports.SlowBuffer = SlowBuffer;
 			exports.INSPECT_MAX_BYTES = 50;
-			var K_MAX_LENGTH = 2147483647;
+			var K_MAX_LENGTH = 0x7fffffff;
 			exports.kMaxLength = K_MAX_LENGTH;
 			Buffer2.TYPED_ARRAY_SUPPORT = typedArraySupport();
 			if (!Buffer2.TYPED_ARRAY_SUPPORT && typeof console !== "undefined" && typeof console.error === "function") console.error("This browser lacks typed array (Uint8Array) support which is required by `buffer` v5.x. Use `buffer` v4.x if you require old browser support.");
@@ -773,8 +838,8 @@ var init_iconv_lite = __esmMin((() => {
 				if (typeof byteOffset === "string") {
 					encoding = byteOffset;
 					byteOffset = 0;
-				} else if (byteOffset > 2147483647) byteOffset = 2147483647;
-				else if (byteOffset < -2147483648) byteOffset = -2147483648;
+				} else if (byteOffset > 0x7fffffff) byteOffset = 0x7fffffff;
+				else if (byteOffset < -0x80000000) byteOffset = -0x80000000;
 				byteOffset = +byteOffset;
 				if (numberIsNaN(byteOffset)) byteOffset = dir ? 0 : buffer.length - 1;
 				if (byteOffset < 0) byteOffset = buffer.length + byteOffset;
@@ -1137,13 +1202,13 @@ var init_iconv_lite = __esmMin((() => {
 				offset = offset >>> 0;
 				if (!noAssert) checkOffset(offset, 2, this.length);
 				const val = this[offset] | this[offset + 1] << 8;
-				return val & 32768 ? val | 4294901760 : val;
+				return val & 32768 ? val | 0xffff0000 : val;
 			};
 			Buffer2.prototype.readInt16BE = function readInt16BE(offset, noAssert) {
 				offset = offset >>> 0;
 				if (!noAssert) checkOffset(offset, 2, this.length);
 				const val = this[offset + 1] | this[offset] << 8;
-				return val & 32768 ? val | 4294901760 : val;
+				return val & 32768 ? val | 0xffff0000 : val;
 			};
 			Buffer2.prototype.readInt32LE = function readInt32LE(offset, noAssert) {
 				offset = offset >>> 0;
@@ -1252,7 +1317,7 @@ var init_iconv_lite = __esmMin((() => {
 			Buffer2.prototype.writeUint32LE = Buffer2.prototype.writeUInt32LE = function writeUInt32LE(value, offset, noAssert) {
 				value = +value;
 				offset = offset >>> 0;
-				if (!noAssert) checkInt(this, value, offset, 4, 4294967295, 0);
+				if (!noAssert) checkInt(this, value, offset, 4, 0xffffffff, 0);
 				this[offset + 3] = value >>> 24;
 				this[offset + 2] = value >>> 16;
 				this[offset + 1] = value >>> 8;
@@ -1262,7 +1327,7 @@ var init_iconv_lite = __esmMin((() => {
 			Buffer2.prototype.writeUint32BE = Buffer2.prototype.writeUInt32BE = function writeUInt32BE(value, offset, noAssert) {
 				value = +value;
 				offset = offset >>> 0;
-				if (!noAssert) checkInt(this, value, offset, 4, 4294967295, 0);
+				if (!noAssert) checkInt(this, value, offset, 4, 0xffffffff, 0);
 				this[offset] = value >>> 24;
 				this[offset + 1] = value >>> 16;
 				this[offset + 2] = value >>> 8;
@@ -1271,7 +1336,7 @@ var init_iconv_lite = __esmMin((() => {
 			};
 			function wrtBigUInt64LE(buf, value, offset, min, max) {
 				checkIntBI(value, min, max, buf, offset, 7);
-				let lo = Number(value & BigInt(4294967295));
+				let lo = Number(value & BigInt(0xffffffff));
 				buf[offset++] = lo;
 				lo = lo >> 8;
 				buf[offset++] = lo;
@@ -1279,7 +1344,7 @@ var init_iconv_lite = __esmMin((() => {
 				buf[offset++] = lo;
 				lo = lo >> 8;
 				buf[offset++] = lo;
-				let hi = Number(value >> BigInt(32) & BigInt(4294967295));
+				let hi = Number(value >> BigInt(32) & BigInt(0xffffffff));
 				buf[offset++] = hi;
 				hi = hi >> 8;
 				buf[offset++] = hi;
@@ -1291,7 +1356,7 @@ var init_iconv_lite = __esmMin((() => {
 			}
 			function wrtBigUInt64BE(buf, value, offset, min, max) {
 				checkIntBI(value, min, max, buf, offset, 7);
-				let lo = Number(value & BigInt(4294967295));
+				let lo = Number(value & BigInt(0xffffffff));
 				buf[offset + 7] = lo;
 				lo = lo >> 8;
 				buf[offset + 6] = lo;
@@ -1299,7 +1364,7 @@ var init_iconv_lite = __esmMin((() => {
 				buf[offset + 5] = lo;
 				lo = lo >> 8;
 				buf[offset + 4] = lo;
-				let hi = Number(value >> BigInt(32) & BigInt(4294967295));
+				let hi = Number(value >> BigInt(32) & BigInt(0xffffffff));
 				buf[offset + 3] = hi;
 				hi = hi >> 8;
 				buf[offset + 2] = hi;
@@ -1376,7 +1441,7 @@ var init_iconv_lite = __esmMin((() => {
 			Buffer2.prototype.writeInt32LE = function writeInt32LE(value, offset, noAssert) {
 				value = +value;
 				offset = offset >>> 0;
-				if (!noAssert) checkInt(this, value, offset, 4, 2147483647, -2147483648);
+				if (!noAssert) checkInt(this, value, offset, 4, 0x7fffffff, -0x80000000);
 				this[offset] = value & 255;
 				this[offset + 1] = value >>> 8;
 				this[offset + 2] = value >>> 16;
@@ -1386,8 +1451,8 @@ var init_iconv_lite = __esmMin((() => {
 			Buffer2.prototype.writeInt32BE = function writeInt32BE(value, offset, noAssert) {
 				value = +value;
 				offset = offset >>> 0;
-				if (!noAssert) checkInt(this, value, offset, 4, 2147483647, -2147483648);
-				if (value < 0) value = 4294967295 + value + 1;
+				if (!noAssert) checkInt(this, value, offset, 4, 0x7fffffff, -0x80000000);
+				if (value < 0) value = 0xffffffff + value + 1;
 				this[offset] = value >>> 24;
 				this[offset + 1] = value >>> 16;
 				this[offset + 2] = value >>> 8;
@@ -1574,7 +1639,7 @@ var init_iconv_lite = __esmMin((() => {
 				return str;
 			}
 			function utf8ToBytes(string, units) {
-				units = units || Infinity;
+				units = units || 1e400;
 				let codePoint;
 				const length = string.length;
 				let leadSurrogate = null;
@@ -11198,10 +11263,11 @@ var init_MemoryItem = __esmMin((() => {
 var _memory, _rememberTime, _lastCheckTick, _cleanUpInterval, _cleaningInProgress, _cleanIndex, _filesToClean, MemoryManager;
 var init_MemoryManager = __esmMin((() => {
 	init_MemoryItem();
+	init_Configs();
 	_memory = {};
-	_rememberTime = 3e4;
+	_rememberTime = Configs.get("memoryCacheTTL", 3e5);
 	_lastCheckTick = 0;
-	_cleanUpInterval = 1e4;
+	_cleanUpInterval = 3e4;
 	_cleaningInProgress = false;
 	_cleanIndex = 0;
 	_filesToClean = [];
@@ -77793,13 +77859,14 @@ var init_PacketLength = __esmMin((() => {
 	};
 }));
 // \0vite/preload-helper.js
-var scriptRel, assetsURL, seen, isCssPreloadUrl, preloadOnce, __vitePreload;
+var scriptRel, assetsURL, seen, failedCssLinks, isCssPreloadUrl, preloadOnce, __vitePreload;
 var init_preload_helper = __esmMin((() => {
 	scriptRel = "modulepreload";
 	assetsURL = function(dep, importerUrl) {
 		return new URL(dep, importerUrl).href;
 	};
 	seen = {};
+	failedCssLinks = {};
 	isCssPreloadUrl = function isCssPreloadUrl(url) {
 		return url.pathname.endsWith(".css");
 	};
@@ -77813,7 +77880,7 @@ var init_preload_helper = __esmMin((() => {
 		const preloadPromise = promise.then(() => {
 			seen[href] = void 0;
 		}, (err) => {
-			seen[href] = void 0;
+			delete seen[href];
 			throw err;
 		});
 		seen[href] = preloadPromise;
@@ -77859,20 +77926,26 @@ var init_preload_helper = __esmMin((() => {
 							if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
 						}
 					}
-					if ((isCss ? preloadedHrefs.styles : preloadedHrefs.all).has(dep.href)) return;
+					const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
+					const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
+					if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
 					const link = document.createElement("link");
 					link.rel = isCss ? "stylesheet" : scriptRel;
 					if (!isCss) link.as = "script";
 					link.crossOrigin = "";
 					link.href = dep.href;
 					if (cspNonce) link.setAttribute("nonce", cspNonce);
-					document.head.appendChild(link);
+					if (failedCssLink) delete failedCssLinks[dep.href];
+					if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
+					else document.head.appendChild(link);
 					if (isCss) return new Promise((res, rej) => {
 						const handleSettle = (e) => {
 							link.removeEventListener("load", handleSettle);
 							link.removeEventListener("error", handleSettle);
-							if (e.type === "error") rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
-							else res(e);
+							if (e.type === "error") {
+								failedCssLinks[dep.href] = link;
+								rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
+							} else res(e);
 						};
 						link.addEventListener("load", handleSettle);
 						link.addEventListener("error", handleSettle);
@@ -78572,7 +78645,7 @@ var init_Sprite = __esmMin((() => {
 							const dstRow = (height - y - 1) * width;
 							for (let x = 0; x < width; ++x) {
 								const pixel = frameData32[srcRow + x];
-								data32[dstRow + x] = (pixel & 255) << 24 | (pixel & 65280) << 8 | (pixel & 16711680) >> 8 | (pixel & 4278190080) >>> 24;
+								data32[dstRow + x] = (pixel & 255) << 24 | (pixel & 65280) << 8 | (pixel & 0xff0000) >> 8 | (pixel & 0xff000000) >>> 24;
 							}
 						}
 						ctx.putImageData(imageData, 0, 0);
@@ -78595,7 +78668,7 @@ var init_Sprite = __esmMin((() => {
 						const dstRow = (height - y - 1) * width;
 						for (let x = 0; x < width; ++x) {
 							const pixel = frameData32[srcRow + x];
-							data32[dstRow + x] = (pixel & 255) << 24 | (pixel & 65280) << 8 | (pixel & 16711680) >> 8 | (pixel & 4278190080) >>> 24;
+							data32[dstRow + x] = (pixel & 255) << 24 | (pixel & 65280) << 8 | (pixel & 0xff0000) >> 8 | (pixel & 0xff000000) >>> 24;
 						}
 					}
 				}
@@ -78659,7 +78732,7 @@ var init_Sprite = __esmMin((() => {
 			let out;
 			const output = new Array(count);
 			let pal32 = null;
-			const MAGENTA = 4294902015;
+			const MAGENTA = 0xffff00ff;
 			const wasmInstance = getSpriteCompileWasm();
 			let wasmMem = null;
 			let wasmPalPtr = 0;
@@ -78968,7 +79041,7 @@ var init_Controls = __esmMin((() => {
 	}, 1);
 }));
 // src/Vendors/gl-matrix.js
-var exports$3, GLMAT_EPSILON, GLMAT_ARRAY_TYPE, GLMAT_RANDOM, glMatrix, vec2$4, vec3$9, vec4$10, mat2$1, mat2d, mat3$5, mat4$25, quat$2;
+var exports$3, GLMAT_EPSILON, GLMAT_ARRAY_TYPE, GLMAT_RANDOM, glMatrix, vec2$4, vec3$9, vec4$10, mat2$1, mat2d, mat3$5, mat4$26, quat$2;
 var init_gl_matrix$1 = __esmMin((() => {
 	exports$3 = {};
 	if (!GLMAT_EPSILON) GLMAT_EPSILON = 1e-6;
@@ -80967,13 +81040,13 @@ var init_gl_matrix$1 = __esmMin((() => {
 		return "mat3(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + a[3] + ", " + a[4] + ", " + a[5] + ", " + a[6] + ", " + a[7] + ", " + a[8] + ")";
 	};
 	if (typeof exports$3 !== "undefined") exports$3.mat3 = mat3$5;
-	mat4$25 = {};
+	mat4$26 = {};
 	/**
 	* Creates a new identity mat4
 	*
 	* @returns {mat4} a new 4x4 matrix
 	*/
-	mat4$25.create = function() {
+	mat4$26.create = function() {
 		var out = new GLMAT_ARRAY_TYPE(16);
 		out[0] = 1;
 		out[1] = 0;
@@ -80999,7 +81072,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} a matrix to clone
 	* @returns {mat4} a new 4x4 matrix
 	*/
-	mat4$25.clone = function(a) {
+	mat4$26.clone = function(a) {
 		var out = new GLMAT_ARRAY_TYPE(16);
 		out[0] = a[0];
 		out[1] = a[1];
@@ -81026,7 +81099,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} a the source matrix
 	* @returns {mat4} out
 	*/
-	mat4$25.copy = function(out, a) {
+	mat4$26.copy = function(out, a) {
 		out[0] = a[0];
 		out[1] = a[1];
 		out[2] = a[2];
@@ -81051,7 +81124,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} out the receiving matrix
 	* @returns {mat4} out
 	*/
-	mat4$25.identity = function(out) {
+	mat4$26.identity = function(out) {
 		out[0] = 1;
 		out[1] = 0;
 		out[2] = 0;
@@ -81077,7 +81150,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} a the source matrix
 	* @returns {mat4} out
 	*/
-	mat4$25.transpose = function(out, a) {
+	mat4$26.transpose = function(out, a) {
 		if (out === a) {
 			var a01 = a[1], a02 = a[2], a03 = a[3], a12 = a[6], a13 = a[7], a23 = a[11];
 			out[1] = a[4];
@@ -81119,7 +81192,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} a the source matrix
 	* @returns {mat4} out
 	*/
-	mat4$25.invert = function(out, a) {
+	mat4$26.invert = function(out, a) {
 		var a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7], a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15], b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12, b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32, det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
 		if (!det) return null;
 		det = 1 / det;
@@ -81148,7 +81221,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} a the source matrix
 	* @returns {mat4} out
 	*/
-	mat4$25.adjoint = function(out, a) {
+	mat4$26.adjoint = function(out, a) {
 		var a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7], a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
 		out[0] = a11 * (a22 * a33 - a23 * a32) - a21 * (a12 * a33 - a13 * a32) + a31 * (a12 * a23 - a13 * a22);
 		out[1] = -(a01 * (a22 * a33 - a23 * a32) - a21 * (a02 * a33 - a03 * a32) + a31 * (a02 * a23 - a03 * a22));
@@ -81174,7 +81247,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} a the source matrix
 	* @returns {Number} determinant of a
 	*/
-	mat4$25.determinant = function(a) {
+	mat4$26.determinant = function(a) {
 		var a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7], a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15], b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12, b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31;
 		return b00 * (a22 * a33 - a23 * a32) - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
 	};
@@ -81186,7 +81259,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} b the second operand
 	* @returns {mat4} out
 	*/
-	mat4$25.multiply = function(out, a, b) {
+	mat4$26.multiply = function(out, a, b) {
 		var a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7], a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
 		var b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3];
 		out[0] = b0 * a00 + b1 * a10 + b2 * a20 + b3 * a30;
@@ -81223,7 +81296,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* Alias for {@link mat4.multiply}
 	* @function
 	*/
-	mat4$25.mul = mat4$25.multiply;
+	mat4$26.mul = mat4$26.multiply;
 	/**
 	* Translate a mat4 by the given vector
 	*
@@ -81232,7 +81305,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {vec3} v vector to translate by
 	* @returns {mat4} out
 	*/
-	mat4$25.translate = function(out, a, v) {
+	mat4$26.translate = function(out, a, v) {
 		var x = v[0], y = v[1], z = v[2], a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23;
 		if (a === out) {
 			out[12] = a[0] * x + a[4] * y + a[8] * z + a[12];
@@ -81279,7 +81352,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {vec3} v the vec3 to scale the matrix by
 	* @returns {mat4} out
 	**/
-	mat4$25.scale = function(out, a, v) {
+	mat4$26.scale = function(out, a, v) {
 		var x = v[0], y = v[1], z = v[2];
 		out[0] = a[0] * x;
 		out[1] = a[1] * x;
@@ -81308,7 +81381,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {vec3} axis the axis to rotate around
 	* @returns {mat4} out
 	*/
-	mat4$25.rotate = function(out, a, rad, axis) {
+	mat4$26.rotate = function(out, a, rad, axis) {
 		var x = axis[0], y = axis[1], z = axis[2], len = Math.sqrt(x * x + y * y + z * z), s, c, t, a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, b00, b01, b02, b10, b11, b12, b20, b21, b22;
 		if (Math.abs(len) < GLMAT_EPSILON) return null;
 		len = 1 / len;
@@ -81367,7 +81440,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {Number} rad the angle to rotate the matrix by
 	* @returns {mat4} out
 	*/
-	mat4$25.rotateX = function(out, a, rad) {
+	mat4$26.rotateX = function(out, a, rad) {
 		var s = Math.sin(rad), c = Math.cos(rad), a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7], a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
 		if (a !== out) {
 			out[0] = a[0];
@@ -81397,7 +81470,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {Number} rad the angle to rotate the matrix by
 	* @returns {mat4} out
 	*/
-	mat4$25.rotateY = function(out, a, rad) {
+	mat4$26.rotateY = function(out, a, rad) {
 		var s = Math.sin(rad), c = Math.cos(rad), a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
 		if (a !== out) {
 			out[4] = a[4];
@@ -81427,7 +81500,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {Number} rad the angle to rotate the matrix by
 	* @returns {mat4} out
 	*/
-	mat4$25.rotateZ = function(out, a, rad) {
+	mat4$26.rotateZ = function(out, a, rad) {
 		var s = Math.sin(rad), c = Math.cos(rad), a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
 		if (a !== out) {
 			out[8] = a[8];
@@ -81464,7 +81537,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {vec3} v Translation vector
 	* @returns {mat4} out
 	*/
-	mat4$25.fromRotationTranslation = function(out, q, v) {
+	mat4$26.fromRotationTranslation = function(out, q, v) {
 		var x = q[0], y = q[1], z = q[2], w = q[3], x2 = x + x, y2 = y + y, z2 = z + z, xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
 		out[0] = 1 - (yy + zz);
 		out[1] = xy + wz;
@@ -81492,7 +81565,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	*
 	* @returns {mat4} out
 	*/
-	mat4$25.fromQuat = function(out, q) {
+	mat4$26.fromQuat = function(out, q) {
 		var x = q[0], y = q[1], z = q[2], w = q[3], x2 = x + x, y2 = y + y, z2 = z + z, xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
 		out[0] = 1 - (yy + zz);
 		out[1] = xy + wz;
@@ -81524,7 +81597,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {Number} far Far bound of the frustum
 	* @returns {mat4} out
 	*/
-	mat4$25.frustum = function(out, left, right, bottom, top, near, far) {
+	mat4$26.frustum = function(out, left, right, bottom, top, near, far) {
 		var rl = 1 / (right - left), tb = 1 / (top - bottom), nf = 1 / (near - far);
 		out[0] = near * 2 * rl;
 		out[1] = 0;
@@ -81554,7 +81627,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {number} far Far bound of the frustum
 	* @returns {mat4} out
 	*/
-	mat4$25.perspective = function(out, fovy, aspect, near, far) {
+	mat4$26.perspective = function(out, fovy, aspect, near, far) {
 		var f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
 		out[0] = f / aspect;
 		out[1] = 0;
@@ -81586,7 +81659,7 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {number} far Far bound of the frustum
 	* @returns {mat4} out
 	*/
-	mat4$25.ortho = function(out, left, right, bottom, top, near, far) {
+	mat4$26.ortho = function(out, left, right, bottom, top, near, far) {
 		var lr = 1 / (left - right), bt = 1 / (bottom - top), nf = 1 / (near - far);
 		out[0] = -2 * lr;
 		out[1] = 0;
@@ -81615,9 +81688,9 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {vec3} up vec3 pointing up
 	* @returns {mat4} out
 	*/
-	mat4$25.lookAt = function(out, eye, center, up) {
+	mat4$26.lookAt = function(out, eye, center, up) {
 		var x0, x1, x2, y0, y1, y2, z0, z1, z2, len, eyex = eye[0], eyey = eye[1], eyez = eye[2], upx = up[0], upy = up[1], upz = up[2], centerx = center[0], centery = center[1], centerz = center[2];
-		if (Math.abs(eyex - centerx) < GLMAT_EPSILON && Math.abs(eyey - centery) < GLMAT_EPSILON && Math.abs(eyez - centerz) < GLMAT_EPSILON) return mat4$25.identity(out);
+		if (Math.abs(eyex - centerx) < GLMAT_EPSILON && Math.abs(eyey - centery) < GLMAT_EPSILON && Math.abs(eyez - centerz) < GLMAT_EPSILON) return mat4$26.identity(out);
 		z0 = eyex - centerx;
 		z1 = eyey - centery;
 		z2 = eyez - centerz;
@@ -81677,10 +81750,10 @@ var init_gl_matrix$1 = __esmMin((() => {
 	* @param {mat4} mat matrix to represent as a string
 	* @returns {String} string representation of the matrix
 	*/
-	mat4$25.str = function(a) {
+	mat4$26.str = function(a) {
 		return "mat4(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + a[3] + ", " + a[4] + ", " + a[5] + ", " + a[6] + ", " + a[7] + ", " + a[8] + ", " + a[9] + ", " + a[10] + ", " + a[11] + ", " + a[12] + ", " + a[13] + ", " + a[14] + ", " + a[15] + ")";
 	};
-	if (typeof exports$3 !== "undefined") exports$3.mat4 = mat4$25;
+	if (typeof exports$3 !== "undefined") exports$3.mat4 = mat4$26;
 	quat$2 = {};
 	/**
 	* Creates a new identity quat
@@ -82735,8 +82808,8 @@ var init_Targa = __esmMin((() => {
 					}
 					break;
 				case 32: {
-					const MAGENTA_MASK = 16711935;
-					const PIXEL_MASK = 16777215;
+					const MAGENTA_MASK = 0xff00ff;
+					const PIXEL_MASK = 0xffffff;
 					for (let y = y_start; y !== y_end; y += y_step) {
 						const rowOffset = y * width;
 						for (let x = x_start; x !== x_end; x += x_step) {
@@ -83428,6 +83501,19 @@ var init_libgif = __esmMin((() => {
 	};
 }));
 // src/Utils/Texture.js
+/**
+* Promote RGB glow intensity to opaque alpha on 32-bit additive TGA buffers
+* whose entire alpha channel is 0, while leaving alpha-masked images intact.
+*
+* @param {Uint8ClampedArray|Uint8Array} pixels RGBA byte buffer
+* @return {boolean} True if zero-alpha pixels were promoted
+*/
+function promoteZeroAlphaRgbToAlpha(pixels) {
+	if (!pixels || pixels.length < 4) return false;
+	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
+	for (let i = 0; i < pixels.length; i += 4) if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) pixels[i + 3] = 255;
+	return true;
+}
 var Texture, procCanvas$3, procCtx$3;
 var init_Texture = __esmMin((() => {
 	init_Targa();
@@ -83474,6 +83560,11 @@ var init_Texture = __esmMin((() => {
 			Texture.removeMagenta(canvas);
 			args.unshift(true);
 			oncomplete.apply(canvas, args);
+		};
+		img.onerror = function OnErrorClosure() {
+			if (data.match(/^blob:/)) URL.revokeObjectURL(data);
+			args.unshift(false);
+			oncomplete.apply(null, args);
 		};
 	};
 	Texture.processGifToSpriteSheet = function processGifToSpriteSheet(buffer, callback) {
@@ -83547,8 +83638,89 @@ var init_Texture = __esmMin((() => {
 		procCtx$3.drawImage(canvas, 0, 0);
 		const imageData = procCtx$3.getImageData(0, 0, w, h);
 		const data = imageData.data;
-		for (let i = 0; i < data.length; i += 4) if (data[i] > 230 && data[i + 1] < 20 && data[i + 2] > 230) data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+		for (let i = 0; i < data.length; i += 4) if (data[i] >= 248 && data[i + 1] < 8 && data[i + 2] >= 248) data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
 		canvas.getContext("2d").putImageData(imageData, 0, 0);
+	};
+	/**
+	* A world texture's pixels as the client keeps them (TextureCache::Create, CTextureDX12::UploadCopy): a texture
+	* with an alpha channel (TGA, PNG) in A4R4G4B4, any other in A1R5G5B5. Each channel loses its low bits and the
+	* shader reads it back with the bits repeated (5 bits: v << 3 | v >> 2; 4 bits: v * 17). The pixels whose packed
+	* colour is magenta (0x7C1F, 0xF0F) are cleared.
+	*
+	* @param {Uint8ClampedArray|Uint8Array} data RGBA pixels, changed in place
+	* @param {boolean} alpha A4R4G4B4
+	*/
+	Texture.quantize16 = function quantize16(data, alpha) {
+		const n = data.length;
+		if (alpha) {
+			for (let i = 0; i < n; i += 4) {
+				const r = data[i] >> 4;
+				const g = data[i + 1] >> 4;
+				const b = data[i + 2] >> 4;
+				if (r === 15 && g === 0 && b === 15) {
+					data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+					continue;
+				}
+				data[i] = r * 17;
+				data[i + 1] = g * 17;
+				data[i + 2] = b * 17;
+				data[i + 3] = (data[i + 3] >> 4) * 17;
+			}
+			return;
+		}
+		for (let i = 0; i < n; i += 4) {
+			const r = data[i] >> 3;
+			const g = data[i + 1] >> 3;
+			const b = data[i + 2] >> 3;
+			if (r === 31 && g === 0 && b === 31) {
+				data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+				continue;
+			}
+			data[i] = r << 3 | r >> 2;
+			data[i + 1] = g << 3 | g >> 2;
+			data[i + 2] = b << 3 | b >> 2;
+			data[i + 3] = data[i + 3] & 128 ? 255 : 0;
+		}
+	};
+	/**
+	* Texture.quantize16 on a canvas
+	*
+	* @param {HTMLCanvasElement} canvas
+	* @param {boolean} alpha A4R4G4B4
+	*/
+	Texture.toClientFormat = function toClientFormat(canvas, alpha) {
+		const ctx = canvas.getContext("2d", { willReadFrequently: true });
+		const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+		Texture.quantize16(imageData.data, alpha);
+		ctx.putImageData(imageData, 0, 0);
+	};
+	/**
+	* Load a texture with explicit decoding options (opt-in extensions over Texture.load).
+	*
+	* @param {string|ArrayBuffer} data
+	* @param {object} options
+	* @param {function} oncomplete callback(success) with `this` bound to CanvasElement on success
+	*/
+	Texture.loadWithOptions = function loadWithOptions(data, options, oncomplete) {
+		if (options && options.preserveZeroAlphaRgb && data instanceof ArrayBuffer) {
+			try {
+				const tga = new Targa();
+				tga.load(new Uint8Array(data));
+				const canvas = document.createElement("canvas");
+				canvas.width = tga.header.width;
+				canvas.height = tga.header.height;
+				const ctx = canvas.getContext("2d", { willReadFrequently: true });
+				const imageData = tga.getImageData(ctx.createImageData(canvas.width, canvas.height));
+				promoteZeroAlphaRgbToAlpha(imageData.data);
+				ctx.putImageData(imageData, 0, 0);
+				oncomplete.call(canvas, true);
+			} catch (e) {
+				console.error(e.message);
+				oncomplete.call(null, false);
+			}
+			return;
+		}
+		Texture.load(data, oncomplete);
 	};
 }));
 // src/Utils/WebGL.js
@@ -83659,6 +83831,69 @@ function toPowerOfTwo(num) {
 	return Math.pow(2, Math.ceil(Math.log(num) / Math.log(2)));
 }
 /**
+* Load an image and push it to GPU, with optional error callback and decode options
+*
+* @param {object} gl context
+* @param {string|ArrayBuffer} url
+* @param {function} onload called with WebGLTexture on success
+* @param {function} [onerror] called when loading or GPU upload fails
+* @param {object} [options] optional decode options forwarded to Texture.loadWithOptions
+*/
+function loadTexture$8(gl, url, onload, onerror, options) {
+	uploadTexture(gl, url, null, onload && ((_texture) => onload(_texture)), onerror, options);
+}
+/**
+* @param {object} gl
+* @param {string|ArrayBuffer} url
+* @param {boolean|null} alpha the client's 16-bit format to convert to, null to keep the pixels
+* @param {function} onload called with the WebGLTexture, the image's width and height
+* @param {function} [onerror]
+* @param {object} [options]
+*/
+function uploadTexture(gl, url, alpha, onload, onerror, options) {
+	function onTextureLoaded(success) {
+		if (!success) {
+			if (typeof onerror === "function") onerror();
+			return;
+		}
+		if (alpha !== null) Texture.toClientFormat(this, alpha);
+		if (gl.isContextLost()) {
+			console.warn("WebGL::texture - context lost, skipping texture creation");
+			if (typeof onerror === "function") onerror();
+			return;
+		}
+		try {
+			const enableMipmap = Configs.get("enableMipmap");
+			const potWidth = toPowerOfTwo(this.width);
+			const potHeight = toPowerOfTwo(this.height);
+			let source = this;
+			if (!options || !options.preserveZeroAlphaRgb || potWidth !== this.width || potHeight !== this.height) {
+				const canvas = document.createElement("canvas");
+				canvas.width = potWidth;
+				canvas.height = potHeight;
+				canvas.getContext("2d").drawImage(this, 0, 0, canvas.width, canvas.height);
+				source = canvas;
+			}
+			const _texture = gl.createTexture();
+			gl.bindTexture(gl.TEXTURE_2D, _texture);
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+			if (enableMipmap) {
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+				gl.generateMipmap(gl.TEXTURE_2D);
+			} else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+			if (typeof onload === "function") onload(_texture, this.width, this.height);
+		} catch (e) {
+			console.error("WebGL::texture creation error:", e);
+			if (typeof onerror === "function") onerror();
+		}
+	}
+	if (options) Texture.loadWithOptions(url, options, onTextureLoaded);
+	else Texture.load(url, onTextureLoaded);
+}
+/**
 * Load an image and push it to GPU
 *
 * @param {object} gl context
@@ -83667,34 +83902,20 @@ function toPowerOfTwo(num) {
 */
 function texture(gl, url, callback) {
 	const args = Array.prototype.slice.call(arguments, 3);
-	Texture.load(url, function(success) {
-		if (!success) return;
-		if (gl.isContextLost()) {
-			console.warn("WebGL::texture - context lost, skipping texture creation");
-			return;
-		}
-		try {
-			const enableMipmap = Configs.get("enableMipmap");
-			const canvas = document.createElement("canvas");
-			canvas.width = toPowerOfTwo(this.width);
-			canvas.height = toPowerOfTwo(this.height);
-			canvas.getContext("2d").drawImage(this, 0, 0, canvas.width, canvas.height);
-			const _texture = gl.createTexture();
-			gl.bindTexture(gl.TEXTURE_2D, _texture);
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-			if (enableMipmap) {
-				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-				gl.generateMipmap(gl.TEXTURE_2D);
-			} else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-			args.unshift(_texture);
-			callback.apply(null, args);
-		} catch (e) {
-			console.error("WebGL::texture creation error:", e);
-		}
-	});
+	uploadTexture(gl, url, null, (_texture, width, height) => callback(_texture, ...args, width, height));
+}
+/**
+* Load a world texture (ground, model, water) and push it to GPU, in the client's 16-bit format
+* (Texture.quantize16)
+*
+* @param {object} gl context
+* @param {string|ArrayBuffer} url
+* @param {boolean} alpha the file has an alpha channel (TGA, PNG): A4R4G4B4, else A1R5G5B5
+* @param {function} callback once the image is on gpu
+*/
+function worldTexture(gl, url, alpha, callback) {
+	const args = Array.prototype.slice.call(arguments, 4);
+	uploadTexture(gl, url, !!alpha, (_texture, width, height) => callback(_texture, ...args, width, height));
 }
 /**
 * Detect Post-Processing can be Enabled (Bad Combination of Chrome+SoftwareOnly+IntelXE(block-listed by WebGL- crbug.com/41479539))
@@ -83735,7 +83956,9 @@ var init_WebGL = __esmMin((() => {
 		createShaderProgram,
 		detectBadWebGL,
 		toPowerOfTwo,
+		loadTexture: loadTexture$8,
 		texture,
+		worldTexture,
 		isWebGL2
 	};
 }));
@@ -83959,7 +84182,7 @@ var init_PostProcess = __esmMin((() => {
 	};
 }));
 // src/Renderer/Effects/Shaders/VerticalFlip.js
-var _program$39, _buffer$24, _active$4, VerticalFlip;
+var _program$43, _buffer$24, _active$4, VerticalFlip;
 var init_VerticalFlip = __esmMin((() => {
 	init_VerticalFlip$2();
 	init_VerticalFlip$1();
@@ -83968,9 +84191,9 @@ var init_VerticalFlip = __esmMin((() => {
 	_active$4 = false;
 	VerticalFlip = class {
 		static init(gl) {
-			if (_program$39) return;
+			if (_program$43) return;
 			try {
-				_program$39 = WebGL_default.createShaderProgram(gl, VerticalFlip_default$1, VerticalFlip_default);
+				_program$43 = WebGL_default.createShaderProgram(gl, VerticalFlip_default$1, VerticalFlip_default);
 			} catch (e) {
 				console.error("Error when compiling shader VerticalFlip.", e);
 				return;
@@ -84003,19 +84226,19 @@ var init_VerticalFlip = __esmMin((() => {
 		* @param {WebGLFramebuffer} outputFbo - Target
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$24 || !_program$39 || !_active$4) return;
+			if (!_buffer$24 || !_program$43 || !_active$4) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
-			gl.useProgram(_program$39);
+			gl.useProgram(_program$43);
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$24);
-			let posLoc = _program$39.attribute.aPosition;
+			let posLoc = _program$43.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
-			posLoc = _program$39.attribute.aTextureCoord;
+			posLoc = _program$43.attribute.aTextureCoord;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 8);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.bindTexture(gl.TEXTURE_2D, inputTexture);
-			gl.uniform1i(_program$39.uniform.uTexture, 0);
+			gl.uniform1i(_program$43.uniform.uTexture, 0);
 			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 			PostProcess.afterRenderPass(gl);
 		}
@@ -84023,13 +84246,13 @@ var init_VerticalFlip = __esmMin((() => {
 		* @returns {WebGLProgram} Shader program
 		*/
 		static program() {
-			return _program$39;
+			return _program$43;
 		}
 		/** Resets effect state */
 		static clean(gl) {
 			_active$4 = false;
 			if (_buffer$24) gl.deleteBuffer(_buffer$24);
-			_program$39 = _buffer$24 = null;
+			_program$43 = _buffer$24 = null;
 		}
 		/** @returns {boolean} Whether the effect is active */
 		static isActive() {
@@ -84042,7 +84265,52 @@ var init_VerticalFlip = __esmMin((() => {
 	};
 }));
 // src/Renderer/Map/Altitude.js
-var _cells, _types$1, mat4$24, vec3$8, vec4$9, _from, _to, _unit, _matrix$7, buffer1x1, buffer5x5, buffer7x7, buffer13x13, tmp$1, Altitude, TYPE_TABLE;
+/**
+* Möller-Trumbore, both sides (IntersectRayTriangle); only hits in front of the origin count
+*
+* @return {boolean}
+*/
+function rayHitsTriangle(o, d, a, b, c) {
+	const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+	const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+	const px = d[1] * e2z - d[2] * e2y;
+	const py = d[2] * e2x - d[0] * e2z;
+	const pz = d[0] * e2y - d[1] * e2x;
+	const det = px * e1x + py * e1y + pz * e1z;
+	if (det > -1e-5 && det < 1e-5) return false;
+	const inv = 1 / det;
+	const tx = o[0] - a[0], ty = o[1] - a[1], tz = o[2] - a[2];
+	const u = (tx * px + ty * py + tz * pz) * inv;
+	if (u < 0 || u > 1) return false;
+	const qx = ty * e1z - tz * e1y;
+	const qy = tz * e1x - tx * e1z;
+	const qz = tx * e1y - ty * e1x;
+	const v = (qx * d[0] + qy * d[1] + qz * d[2]) * inv;
+	if (v < 0 || u + v > 1) return false;
+	return (qx * e2x + qy * e2y + qz * e2z) * inv >= 0;
+}
+/**
+* Whether the ray hits the cell's two triangles (C3dAttr::RayDistance's corners: 0 top left, 1 top right,
+* 2 bottom left, 3 bottom right; triangles 0-1-2 and 1-3-2)
+*/
+function rayHitsCell(o, d, x, y) {
+	const index = (x + y * Altitude.width) * 5;
+	const c = _corners$1;
+	c[0][0] = x;
+	c[0][1] = _cells[index + 0];
+	c[0][2] = y;
+	c[1][0] = x + 1;
+	c[1][1] = _cells[index + 1];
+	c[1][2] = y;
+	c[2][0] = x;
+	c[2][1] = _cells[index + 2];
+	c[2][2] = y + 1;
+	c[3][0] = x + 1;
+	c[3][1] = _cells[index + 3];
+	c[3][2] = y + 1;
+	return rayHitsTriangle(o, d, c[0], c[1], c[2]) || rayHitsTriangle(o, d, c[1], c[3], c[2]);
+}
+var _cells, _types$1, mat4$25, vec3$8, vec4$9, _from, _to, _unit, _matrix$8, buffer1x1, buffer5x5, buffer7x7, buffer13x13, tmp$1, _cell, _corners$1, Altitude, TYPE_TABLE;
 var init_Altitude$1 = __esmMin((() => {
 	init_gl_matrix$1();
 	init_PathFinding();
@@ -84050,16 +84318,23 @@ var init_Altitude$1 = __esmMin((() => {
 	init_VerticalFlip();
 	_cells = null;
 	_types$1 = null;
-	({mat4: mat4$24, vec3: vec3$8, vec4: vec4$9} = exports$3);
+	({mat4: mat4$25, vec3: vec3$8, vec4: vec4$9} = exports$3);
 	_from = vec3$8.create();
 	_to = vec4$9.create();
 	_unit = vec3$8.create();
-	_matrix$7 = mat4$24.create();
+	_matrix$8 = mat4$25.create();
 	buffer1x1 = /* @__PURE__ */ new Float32Array(30);
 	buffer5x5 = /* @__PURE__ */ new Float32Array(750);
 	buffer7x7 = /* @__PURE__ */ new Float32Array(1470);
 	buffer13x13 = /* @__PURE__ */ new Float32Array(5070);
 	tmp$1 = /* @__PURE__ */ new Float32Array(5);
+	_cell = [0, 0];
+	_corners$1 = [
+		/* @__PURE__ */ new Float32Array(3),
+		/* @__PURE__ */ new Float32Array(3),
+		/* @__PURE__ */ new Float32Array(3),
+		/* @__PURE__ */ new Float32Array(3)
+	];
 	Altitude = class Altitude {
 		/**
 		* Initialize Altitude mesh
@@ -84149,37 +84424,96 @@ var init_Altitude$1 = __esmMin((() => {
 		* @return {bool} success
 		*/
 		static intersect(modelView, projection, out) {
-			let i;
-			const count = Altitude.MAX_INTERSECT_COUNT;
-			mat4$24.invert(_matrix$7, modelView);
-			_from[0] = _matrix$7[12];
-			_from[1] = _matrix$7[13];
-			_from[2] = _matrix$7[14];
+			mat4$25.invert(_matrix$8, modelView);
+			_from[0] = _matrix$8[12];
+			_from[1] = _matrix$8[13];
+			_from[2] = _matrix$8[14];
 			_to[0] = Mouse.screen.x / Mouse.screen.width * 2 - 1;
 			_to[1] = -(Mouse.screen.y / Mouse.screen.height) * 2 + 1;
 			if (VerticalFlip.isActive()) _to[1] = -_to[1];
 			_to[2] = 1;
 			_to[3] = 1;
-			mat4$24.multiply(_matrix$7, projection, modelView);
-			mat4$24.invert(_matrix$7, _matrix$7);
-			vec4$9.transformMat4(_to, _to, _matrix$7);
+			mat4$25.multiply(_matrix$8, projection, modelView);
+			mat4$25.invert(_matrix$8, _matrix$8);
+			vec4$9.transformMat4(_to, _to, _matrix$8);
 			_to[0] /= _to[3];
 			_to[1] /= _to[3];
 			_to[2] /= _to[3];
 			vec3$8.sub(_unit, _to, _from);
-			vec3$8.normalize(_unit, _unit);
-			for (i = 0; i < count; ++i) {
-				_from[0] += _unit[0];
-				_from[1] += _unit[1];
-				_from[2] += _unit[2];
-				if (_from[0] < 0 || _from[2] < 0 || _from[0] >= Altitude.width || _from[2] >= Altitude.height) continue;
-				if (Math.abs(Altitude.getCellHeight(_from[0], _from[2]) + _from[1]) < .5) {
-					out[0] = _from[0];
-					out[1] = _from[2];
-					return true;
+			const cell = Altitude.pickCell(_from, _unit);
+			if (!cell) return false;
+			out[0] = cell[0];
+			out[1] = cell[1];
+			return true;
+		}
+		/**
+		* The cell the ray hits first, as the client picks it (CGameMode::PickScreenTerrain, C3dAttr::RayDistance):
+		* each cell is two triangles over its corner heights, split from its top right to its bottom left corner,
+		* tested both sides (IntersectRayTriangle). The cells are walked along the ray, so the first hit is the
+		* nearest.
+		*
+		* @param {vec3} origin ray origin, world units
+		* @param {vec3} direction ray direction
+		* @return {Array<number>|null} [x, y] of the cell, or null when the ray hits none
+		*/
+		static pickCell(origin, direction) {
+			if (!_cells) return null;
+			const width = Altitude.width;
+			const height = Altitude.height;
+			const ox = origin[0];
+			const oz = origin[2];
+			const dx = direction[0];
+			const dz = direction[2];
+			let t0 = 0;
+			let t1 = 1e400;
+			const clip = (o, d, max) => {
+				if (Math.abs(d) < 1e-12) return o >= 0 && o <= max;
+				let a = (0 - o) / d;
+				let b = (max - o) / d;
+				if (a > b) {
+					const c = a;
+					a = b;
+					b = c;
 				}
+				t0 = Math.max(t0, a);
+				t1 = Math.min(t1, b);
+				return t0 <= t1;
+			};
+			if (!clip(ox, dx, width) || !clip(oz, dz, height)) return null;
+			if (!Number.isFinite(t1)) {
+				const x = Math.min(width - 1, Math.floor(ox));
+				const z = Math.min(height - 1, Math.floor(oz));
+				if (!rayHitsCell(origin, direction, x, z)) return null;
+				_cell[0] = x;
+				_cell[1] = z;
+				return _cell;
 			}
-			return false;
+			let cx = Math.min(width - 1, Math.max(0, Math.floor(ox + dx * t0)));
+			let cz = Math.min(height - 1, Math.max(0, Math.floor(oz + dz * t0)));
+			const stepX = dx > 0 ? 1 : -1;
+			const stepZ = dz > 0 ? 1 : -1;
+			const deltaX = Math.abs(dx) < 1e-12 ? 1e400 : Math.abs(1 / dx);
+			const deltaZ = Math.abs(dz) < 1e-12 ? 1e400 : Math.abs(1 / dz);
+			let nextX = Math.abs(dx) < 1e-12 ? 1e400 : ((dx > 0 ? cx + 1 : cx) - ox) / dx;
+			let nextZ = Math.abs(dz) < 1e-12 ? 1e400 : ((dz > 0 ? cz + 1 : cz) - oz) / dz;
+			for (let guard = width + height + 2; guard > 0; --guard) {
+				if (rayHitsCell(origin, direction, cx, cz)) {
+					_cell[0] = cx;
+					_cell[1] = cz;
+					return _cell;
+				}
+				if (nextX < nextZ) {
+					if (nextX > t1) break;
+					cx += stepX;
+					nextX += deltaX;
+				} else {
+					if (nextZ > t1) break;
+					cz += stepZ;
+					nextZ += deltaZ;
+				}
+				if (cx < 0 || cz < 0 || cx >= width || cz >= height) break;
+			}
+			return null;
 		}
 		/**
 		* Generate a plane stick to the ground
@@ -84294,16 +84628,16 @@ var init_Altitude$1 = __esmMin((() => {
 		5: Altitude.TYPE.SNIPABLE,
 		6: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
 		[-1]: Altitude.TYPE.NONE,
-		[2147483648]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
-		[2147483649]: Altitude.TYPE.NONE,
-		[2147483650]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
-		[2147483651]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE | Altitude.TYPE.WATER,
-		[2147483652]: Altitude.TYPE.NONE,
-		[2147483653]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
-		[2147483654]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
-		[2147483655]: Altitude.TYPE.NONE,
-		[2147483656]: Altitude.TYPE.NONE,
-		[2147483657]: Altitude.TYPE.NONE
+		[0x80000000]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
+		[0x80000001]: Altitude.TYPE.NONE,
+		[0x80000002]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
+		[0x80000003]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE | Altitude.TYPE.WATER,
+		[0x80000004]: Altitude.TYPE.NONE,
+		[0x80000005]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
+		[0x80000006]: Altitude.TYPE.WALKABLE | Altitude.TYPE.SNIPABLE,
+		[0x80000007]: Altitude.TYPE.NONE,
+		[0x80000008]: Altitude.TYPE.NONE,
+		[0x80000009]: Altitude.TYPE.NONE
 	};
 }));
 // src/Utils/gl-matrix.js
@@ -84635,6 +84969,106 @@ var init_gl_matrix = __esmMin((() => {
 		return dest;
 	};
 	gl_matrix_default = exports$3;
+}));
+// src/DB/Map/ViewPointTable.js
+/**
+* Read the table as the client does: a line's text up to its first '#' is the name, and each later '#' closes
+* one value; the ninth commits the record. Values go through atof and a 16-bit integer.
+*
+* @param {string} text
+* @returns {Map<string, number[]>}
+*/
+function parse$1(text) {
+	const out = /* @__PURE__ */ new Map();
+	let name = "";
+	let values = [];
+	let start = 0;
+	for (let cursor = 0; cursor < text.length; ++cursor) {
+		const c = text[cursor];
+		if (c === "\n" || c === "\r") {
+			start = cursor + 1;
+			continue;
+		}
+		if (c !== "#") continue;
+		const piece = text.slice(start, cursor);
+		if (!name) name = piece;
+		else {
+			values.push(toInt16(atof(piece)));
+			if (values.length === 9) {
+				out.set(name, values);
+				name = "";
+				values = [];
+			}
+		}
+		start = cursor + 1;
+	}
+	return out;
+}
+function atof(text) {
+	const match = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(text);
+	return match ? parseFloat(match[0]) : 0;
+}
+function toInt16(value) {
+	return (Math.trunc(value) + 32768 & 65535) - 32768;
+}
+/**
+* The key the client looks a map up by (CSession::GetMapViewParameters): an instance copy `xxxx1@name` loses the
+* three characters four before its '@'
+*
+* @param {string} mapname `prontera.rsw` or `prontera.gat`
+* @returns {string}
+*/
+function key(mapname) {
+	let name = String(mapname).replace(/\.gat$/i, ".rsw");
+	const at = name.lastIndexOf("@");
+	if (at >= 4) name = name.slice(0, at - 4) + name.slice(at - 1);
+	return name;
+}
+/**
+* @param {string} mapname
+* @returns {{minDistance: number, maxDistance: number, distance: number, minYaw: number, maxYaw: number,
+*   yaw: number, maxPitch: number, minPitch: number, pitch: number}|null} the map's camera, in the client's units
+*/
+function get$1(mapname) {
+	const v = table.get(key(mapname));
+	if (!v) return null;
+	return {
+		minDistance: v[0],
+		maxDistance: v[0] + v[1],
+		distance: v[2],
+		minYaw: v[3],
+		maxYaw: v[4],
+		yaw: v[5],
+		maxPitch: v[6],
+		minPitch: v[7],
+		pitch: v[8]
+	};
+}
+/**
+* Load the table
+*
+* @returns {Promise<boolean>}
+*/
+function load$1() {
+	table.clear();
+	return new Promise((resolve) => {
+		Client.loadFile("data/viewpointtable.txt", (data) => {
+			const text = typeof data === "string" ? data : new TextDecoder("euc-kr").decode(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+			for (const [name, values] of parse$1(text)) table.set(name, values);
+			resolve(true);
+		}, () => resolve(false));
+	});
+}
+var table, ViewPointTable_default;
+var init_ViewPointTable = __esmMin((() => {
+	init_Client();
+	table = /* @__PURE__ */ new Map();
+	ViewPointTable_default = {
+		parse: parse$1,
+		key,
+		get: get$1,
+		load: load$1
+	};
 }));
 // src/Core/Events.js
 var _events$1, _tick$1, _uid, Events;
@@ -85234,7 +85668,8 @@ var init_Camera$1 = __esmMin((() => {
 	init_Preferences$1();
 	Camera_default = Preferences.get("Camera", {
 		smooth: true,
-		zoom: 125
+		zoom: 125,
+		quake: true
 	}, 1.1);
 }));
 // src/Preferences/Audio.js
@@ -85555,9 +85990,22 @@ var init_GridSelector$2 = __esmMin((() => {
 // src/Renderer/Map/GridSelector.fs?raw
 var GridSelector_default$1;
 var init_GridSelector$1 = __esmMin((() => {
-	GridSelector_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    \r\n    vec4 textureSample = texture( uDiffuse, vTextureCoord.st);\r\n    \r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n    \r\n    fragColor = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	GridSelector_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    \r\n    vec4 textureSample = texture( uDiffuse, vTextureCoord.st);\r\n    \r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n    \r\n    fragColor = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Map/GridSelector.js
+/**
+* grid.tga's pixels times the client's cursor colour 0x6600FFAA: no red, full green, 170 / 255 blue, alpha
+* 0x66 / 255
+*
+* @param {Uint8ClampedArray|Uint8Array} data RGBA
+*/
+function modulateGridCursor(data) {
+	for (let i = 0; i < data.length; i += 4) {
+		data[i] = 0;
+		data[i + 2] = Math.round(data[i + 2] * 170 / 255);
+		data[i + 3] = Math.round(data[i + 3] * 102 / 255);
+	}
+}
 /**
 * Initialize Grid
 *
@@ -85572,11 +86020,10 @@ function init$14(gl) {
 			const enableMipmap = Configs.get("enableMipmap");
 			canvas.width = WebGL_default.toPowerOfTwo(this.width);
 			canvas.height = WebGL_default.toPowerOfTwo(this.height);
-			ctx.globalAlpha = .6;
 			ctx.drawImage(this, 0, 0, canvas.width, canvas.height);
-			ctx.fillStyle = "rgb( 50, 240, 160)";
-			ctx.globalCompositeOperation = "source-atop";
-			ctx.fillRect(0, 0, canvas.width, canvas.height);
+			const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+			modulateGridCursor(image.data);
+			ctx.putImageData(image, 0, 0);
 			_texture$8 = gl.createTexture();
 			gl.bindTexture(gl.TEXTURE_2D, _texture$8);
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
@@ -85586,7 +86033,7 @@ function init$14(gl) {
 		});
 	});
 	_buffer$23 = gl.createBuffer();
-	_program$38 = WebGL_default.createShaderProgram(gl, GridSelector_default$2, GridSelector_default$1);
+	_program$42 = WebGL_default.createShaderProgram(gl, GridSelector_default$2, GridSelector_default$1);
 	gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$23);
 	gl.bufferData(gl.ARRAY_BUFFER, _buffer_data.byteLength, gl.DYNAMIC_DRAW);
 }
@@ -85602,10 +86049,10 @@ function init$14(gl) {
 */
 function render$14(gl, modelView, projection, fog, x, y) {
 	if (!_texture$8) return;
-	const uniform = _program$38.uniform;
-	const attribute = _program$38.attribute;
+	const uniform = _program$42.uniform;
+	const attribute = _program$42.attribute;
 	let z;
-	gl.useProgram(_program$38);
+	gl.useProgram(_program$42);
 	gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 	gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
@@ -85642,7 +86089,7 @@ function render$14(gl, modelView, projection, fog, x, y) {
 *
 * @param {object} gl context
 */
-function free$8(gl) {
+function free$9(gl) {
 	if (_buffer$23) {
 		gl.deleteBuffer(_buffer$23);
 		_buffer$23 = null;
@@ -85651,12 +86098,12 @@ function free$8(gl) {
 		gl.deleteTexture(_texture$8);
 		_texture$8 = null;
 	}
-	if (_program$38) {
-		gl.deleteProgram(_program$38);
-		_program$38 = null;
+	if (_program$42) {
+		gl.deleteProgram(_program$42);
+		_program$42 = null;
 	}
 }
-var _program$38, _buffer$23, _texture$8, _xy, _buffer_data, GridSelector_default;
+var _program$42, _buffer$23, _texture$8, _xy, _buffer_data, GridSelector_default;
 var init_GridSelector = __esmMin((() => {
 	init_Altitude$1();
 	init_Client();
@@ -85665,7 +86112,7 @@ var init_GridSelector = __esmMin((() => {
 	init_Configs();
 	init_GridSelector$2();
 	init_GridSelector$1();
-	_program$38 = null;
+	_program$42 = null;
 	_buffer$23 = null;
 	_texture$8 = null;
 	_xy = null;
@@ -85693,7 +86140,7 @@ var init_GridSelector = __esmMin((() => {
 	]);
 	GridSelector_default = {
 		init: init$14,
-		free: free$8,
+		free: free$9,
 		render: render$14
 	};
 }));
@@ -85760,7 +86207,7 @@ var init_Ground$3 = __esmMin((() => {
 // src/Renderer/Map/Ground.fs?raw
 var Ground_default$1;
 var init_Ground$2 = __esmMin((() => {
-	Ground_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec2 vLightmapCoord;\r\nin vec2 vTileColorCoord;\r\nin float vLightWeighting;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform sampler2D uLightmap;\r\nuniform sampler2D uTileColor;\r\nuniform bool uLightMapUse;\r\nuniform bool uPosterize;\r\nuniform bool uGammaCorrection;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3  uLightAmbient;\r\nuniform vec3  uLightDiffuse;\r\nuniform float uLightOpacity;\r\nuniform vec3  uLightDirection;\r\nuniform vec3 uLightEnv;\r\n\r\nvec3 posterize(vec3 c) {\r\n    c *= 255.0;\r\n    c = floor(c / 16.0) * 16.0;\r\n    c /= 255.0;\r\n    return c;\r\n}\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n    if (textureSample.a < 0.1)\r\n        discard;\r\n\r\n    if (vTileColorCoord.st != vec2(0.0,0.0)) {\r\n        textureSample    *= texture( uTileColor, vTileColorCoord.st);\r\n    }\r\n\r\n    vec3 color = (vLightWeighting * uLightDiffuse + uLightAmbient);\r\n    textureSample.rgb *= clamp(color, 0.0, 1.0);\r\n    textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);\r\n\r\n    if (uLightMapUse) {\r\n        vec4 lightmap = texture( uLightmap, vLightmapCoord.st);\r\n        if(uPosterize) {\r\n            lightmap.rgb = posterize(lightmap.rgb);\r\n        } else if(uGammaCorrection){\r\n            lightmap.rgb = pow(lightmap.rgb, vec3(1.1));\r\n        }\r\n        textureSample.rgb *= lightmap.a;\r\n        textureSample.rgb += clamp(lightmap.rgb, 0.0, 1.0);\r\n    }\r\n\r\n    fragColor = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4(uFogColor, fragColor.w), fogFactor );\r\n    }\r\n\r\n}";
+	Ground_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec2 vLightmapCoord;\r\nin vec2 vTileColorCoord;\r\nin float vLightWeighting;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform sampler2D uLightmap;\r\nuniform sampler2D uTileColor;\r\nuniform bool uLightMapUse;\r\nuniform bool uPosterize;\r\nuniform bool uGammaCorrection;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3  uLightAmbient;\r\nuniform vec3  uLightDiffuse;\r\nuniform float uLightOpacity;\r\nuniform vec3  uLightDirection;\r\nuniform vec3 uLightEnv;\r\n\r\nvec3 posterize(vec3 c) {\r\n    c *= 255.0;\r\n    c = floor(c / 16.0) * 16.0;\r\n    c /= 255.0;\r\n    return c;\r\n}\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n    // CRendererDX9::DrawQueues: the ground is alpha tested at 207 on its texture's alpha (stage 0 selects it), not\r\n    // blended\r\n    if (floor(textureSample.a * 255.0 + 0.5) < 207.0)\r\n        discard;\r\n    textureSample.a = 1.0;\r\n\r\n    // the tile colour is the vertex colour: it tints, its alpha is not used\r\n    if (vTileColorCoord.st != vec2(0.0,0.0)) {\r\n        textureSample.rgb *= texture( uTileColor, vTileColorCoord.st).rgb;\r\n    }\r\n\r\n    vec3 color = (vLightWeighting * uLightDiffuse + uLightAmbient);\r\n    textureSample.rgb *= clamp(color, 0.0, 1.0);\r\n    textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);\r\n\r\n    if (uLightMapUse) {\r\n        vec4 lightmap = texture( uLightmap, vLightmapCoord.st);\r\n        if(uPosterize) {\r\n            lightmap.rgb = posterize(lightmap.rgb);\r\n        } else if(uGammaCorrection){\r\n            lightmap.rgb = pow(lightmap.rgb, vec3(1.1));\r\n        }\r\n        textureSample.rgb *= lightmap.a;\r\n        textureSample.rgb += clamp(lightmap.rgb, 0.0, 1.0);\r\n    }\r\n\r\n    fragColor = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4(uFogColor, fragColor.w), fogFactor );\r\n    }\r\n\r\n}";
 }));
 // src/Renderer/Map/Ground.js
 /**
@@ -85774,9 +86221,9 @@ var init_Ground$2 = __esmMin((() => {
 * @param {object} light structure
 */
 function render$13(gl, modelView, projection, normalMat, fog, light) {
-	const uniform = _program$37.uniform;
-	const attribute = _program$37.attribute;
-	gl.useProgram(_program$37);
+	const uniform = _program$41.uniform;
+	const attribute = _program$41.attribute;
+	gl.useProgram(_program$41);
 	gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 	gl.uniform3fv(uniform.uLightDirection, light.direction);
@@ -85912,6 +86359,7 @@ function initTextures(gl, textures) {
 	let loaded = 0;
 	function onTextureCompleteBuildAtlas(success, index) {
 		if (success) {
+			Texture.toClientFormat(this, textures[index] instanceof ArrayBuffer);
 			const x = index % textureCols * 258;
 			const y = Math.floor(index / textureCols) * 258;
 			procCtx$2.drawImage(this, x + 0, y + 0, 258, 258);
@@ -85944,10 +86392,11 @@ function onTextureAtlasComplete(gl, atlas) {
 function init$13(gl, data) {
 	_vertCount$1 = data.meshVertCount;
 	_width = data.width;
-	data.height;
+	_height = data.height;
 	_shadowMap = data.shadowMap;
+	_lighting = data.lighting || null;
 	if (!_buffer$22) _buffer$22 = gl.createBuffer();
-	if (!_program$37) _program$37 = WebGL_default.createShaderProgram(gl, Ground_default$2, Ground_default$1);
+	if (!_program$41) _program$41 = WebGL_default.createShaderProgram(gl, Ground_default$2, Ground_default$1);
 	gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$22);
 	gl.bufferData(gl.ARRAY_BUFFER, data.mesh, gl.STATIC_DRAW);
 	initLightmap(gl, data.lightmap, data.lightmapSize);
@@ -85959,7 +86408,7 @@ function init$13(gl, data) {
 *
 * @param {object} gl context
 */
-function free$7(gl) {
+function free$8(gl) {
 	if (_lightmap) {
 		gl.deleteTexture(_lightmap);
 		_lightmap = null;
@@ -85977,6 +86426,7 @@ function free$7(gl) {
 		_buffer$22 = null;
 	}
 	_shadowMap = null;
+	_lighting = null;
 	_vertCount$1 = 0;
 }
 /**
@@ -85986,6 +86436,28 @@ function free$7(gl) {
 * @param {number} y
 * @return {number} shadow factor
 */
+/**
+* RGB light of the walkable cell at a position, white with the lightmap off
+* (CRenderObject::PrepareSprite with GroundGeometry::Lighting)
+*
+* @param {number} x - GAT position, cell centres on whole numbers
+* @param {number} y
+* @param {Float32Array|Array} out - receives red, green, blue
+* @returns {Float32Array|Array} out
+*/
+function getLighting(x, y, out) {
+	out[0] = out[1] = out[2] = 1;
+	if (!_lighting || !Map_default.lightmap) return out;
+	const columns = _width * 2;
+	const column = Math.floor(x + .5);
+	const row = Math.floor(y + .5);
+	if (column < 0 || column >= columns || row < 0 || row >= _height * 2) return out;
+	const o = (column + row * columns) * 3;
+	out[0] = _lighting[o];
+	out[1] = _lighting[o + 1];
+	out[2] = _lighting[o + 2];
+	return out;
+}
 function getShadowFactor(x, y) {
 	if (!_shadowMap) return 1;
 	let _x, _y, factor = 0;
@@ -85998,7 +86470,7 @@ function getShadowFactor(x, y) {
 	for (y = -3; y < 3; ++y) for (x = -3; x < 3; ++x) factor += _shadowMap[_x + x + (_y + y) * _width * 8];
 	return factor / 36 / 255;
 }
-var procCanvas$2, procCtx$2, _program$37, _buffer$22, _lightmap, _tileColor, _textureAtlas, _shadowMap, _vertCount$1, _width, Ground_default;
+var procCanvas$2, procCtx$2, _program$41, _buffer$22, _lightmap, _tileColor, _textureAtlas, _shadowMap, _lighting, _vertCount$1, _width, _height, Ground_default;
 var init_Ground$1 = __esmMin((() => {
 	init_WebGL();
 	init_Texture();
@@ -86008,19 +86480,22 @@ var init_Ground$1 = __esmMin((() => {
 	init_Ground$2();
 	procCanvas$2 = document.createElement("canvas");
 	procCtx$2 = procCanvas$2.getContext("2d", { willReadFrequently: true });
-	_program$37 = null;
+	_program$41 = null;
 	_buffer$22 = null;
 	_lightmap = null;
 	_tileColor = null;
 	_textureAtlas = null;
 	_shadowMap = null;
+	_lighting = null;
 	_vertCount$1 = 0;
 	_width = 0;
+	_height = 0;
 	Ground_default = {
 		init: init$13,
-		free: free$7,
+		free: free$8,
 		render: render$13,
-		getShadowFactor
+		getShadowFactor,
+		getLighting
 	};
 }));
 // src/Renderer/SpriteAtlas.js
@@ -86078,10 +86553,10 @@ function pack(spr) {
 		for (const spot of placed) spot.frame._atlas = null;
 	};
 }
-var PALETTE_ROWS, UNIT_INDEX, UNIT_RGBA, UNIT_PALETTES, ArrayAtlas, _gl$6, _generation$2, _index$1, _rgba, _palettes, _paletteRows, _paletteNext, SpriteAtlas;
+var PALETTE_ROWS, UNIT_INDEX, UNIT_RGBA, UNIT_PALETTES, ArrayAtlas, _gl$7, _generation$2, _index$1, _rgba, _palettes, _paletteRows, _paletteNext, SpriteAtlas;
 var init_SpriteAtlas = __esmMin((() => {
 	init_Graphics();
-	PALETTE_ROWS = 512;
+	PALETTE_ROWS = 1024;
 	UNIT_INDEX = 5;
 	UNIT_RGBA = 6;
 	UNIT_PALETTES = 7;
@@ -86110,13 +86585,25 @@ var init_SpriteAtlas = __esmMin((() => {
 		}
 		/**
 		* Make the texture hold `layers` layers, keeping what the old one held.
+		*
+		* @param {number} layers
+		* @returns {boolean} true if the texture array was allocated
 		*/
 		allocate(layers) {
 			const gl = this.gl;
+			if (!layers || layers <= 0 || gl.isContextLost && gl.isContextLost()) return false;
 			const old = this.texture;
 			const texture = gl.createTexture();
+			if (!texture) return false;
+			let errGuard = 0;
+			while (gl.getError() !== gl.NO_ERROR && ++errGuard < 16);
 			gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
 			gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, this.rgba ? gl.RGBA8 : gl.R8, this.size, this.size, layers);
+			if (gl.getError() !== gl.NO_ERROR) {
+				gl.deleteTexture(texture);
+				gl.bindTexture(gl.TEXTURE_2D_ARRAY, old);
+				return false;
+			}
 			gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 			gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 			this.texture = texture;
@@ -86136,12 +86623,14 @@ var init_SpriteAtlas = __esmMin((() => {
 			}
 			for (let i = this.capacity; i < layers; i++) this.use[i] = 0;
 			this.capacity = layers;
+			return true;
 		}
 		/**
 		* RGBA frames are smoothed unless pixel perfect sprites are on; palette
 		* frames are read texel by texel.
 		*/
 		updateFilter() {
+			if (!this.texture) return;
 			const gl = this.gl;
 			const filter = this.rgba && !GraphicsSettings.pixelPerfectSprites ? gl.LINEAR : gl.NEAREST;
 			if (filter !== this.filter) {
@@ -86163,9 +86652,13 @@ var init_SpriteAtlas = __esmMin((() => {
 				break;
 			}
 			if (layer < 0) {
-				if (this.capacity >= this.maxLayers) return false;
-				layer = this.capacity;
-				this.allocate(Math.min(this.capacity * 2, this.maxLayers));
+				if (this.capacity === 0 || this.capacity >= this.maxLayers) return false;
+				const newLayer = this.capacity;
+				if (!this.allocate(Math.min(this.capacity * 2, this.maxLayers))) {
+					this.maxLayers = this.capacity;
+					return false;
+				}
+				layer = newLayer;
 			}
 			this.layer = layer;
 			this.x = 0;
@@ -86254,7 +86747,7 @@ var init_SpriteAtlas = __esmMin((() => {
 			}
 		}
 	};
-	_gl$6 = null;
+	_gl$7 = null;
 	_generation$2 = 0;
 	_index$1 = null;
 	_rgba = null;
@@ -86278,16 +86771,16 @@ var init_SpriteAtlas = __esmMin((() => {
 		* @param {WebGL2RenderingContext} gl
 		*/
 		static init(gl) {
-			if (_gl$6 === gl) return;
+			if (_gl$7 === gl) return;
 			if (_index$1) {
 				_index$1.destroy();
 				_rgba.destroy();
 			}
-			if (_palettes) _gl$6.deleteTexture(_palettes);
-			_gl$6 = gl;
+			if (_palettes) _gl$7.deleteTexture(_palettes);
+			_gl$7 = gl;
 			_generation$2++;
-			_index$1 = new ArrayAtlas(gl, false, 2048, 2, 16);
-			_rgba = new ArrayAtlas(gl, true, 1024, 1, 16);
+			_index$1 = new ArrayAtlas(gl, false, 2048, 8, 32);
+			_rgba = new ArrayAtlas(gl, true, 1024, 4, 32);
 			_palettes = gl.createTexture();
 			gl.activeTexture(gl.TEXTURE0 + UNIT_PALETTES);
 			gl.bindTexture(gl.TEXTURE_2D, _palettes);
@@ -86306,7 +86799,7 @@ var init_SpriteAtlas = __esmMin((() => {
 		* new generation makes every sprite file pack itself again.
 		*/
 		static contextRestored() {
-			_gl$6 = null;
+			_gl$7 = null;
 			_index$1 = null;
 			_rgba = null;
 			_palettes = null;
@@ -86345,7 +86838,7 @@ var init_SpriteAtlas = __esmMin((() => {
 			const known = _paletteRows.get(texture);
 			if (known !== void 0) return known;
 			if (_paletteNext >= PALETTE_ROWS || !data || data.length < 1024) return -1;
-			const gl = _gl$6;
+			const gl = _gl$7;
 			const row = _paletteNext++;
 			gl.activeTexture(gl.TEXTURE0 + UNIT_PALETTES);
 			gl.bindTexture(gl.TEXTURE_2D, _palettes);
@@ -86385,8 +86878,8 @@ var init_SpriteBatch$1 = __esmMin((() => {
 * @param {WebGL2RenderingContext} gl
 */
 function init$12(gl) {
-	_gl$5 = gl;
-	_program$36 = WebGL_default.createShaderProgram(gl, SpriteBatch_default$1, SpriteBatch_default);
+	_gl$6 = gl;
+	_program$40 = WebGL_default.createShaderProgram(gl, SpriteBatch_default$1, SpriteBatch_default);
 	_quad = gl.createBuffer();
 	gl.bindBuffer(gl.ARRAY_BUFFER, _quad);
 	gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
@@ -86407,16 +86900,16 @@ function init$12(gl) {
 		1,
 		1
 	]), gl.STATIC_DRAW);
-	_instanceBuffer = gl.createBuffer();
+	_instanceBuffer$3 = gl.createBuffer();
 	_vao = gl.createVertexArray();
-	const attribute = _program$36.attribute;
+	const attribute = _program$40.attribute;
 	gl.bindVertexArray(_vao);
 	gl.bindBuffer(gl.ARRAY_BUFFER, _quad);
 	gl.enableVertexAttribArray(attribute.aPosition);
 	gl.vertexAttribPointer(attribute.aPosition, 2, gl.FLOAT, false, 16, 0);
 	gl.enableVertexAttribArray(attribute.aTextureCoord);
 	gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 16, 8);
-	gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer);
+	gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer$3);
 	for (const name of [
 		"aPositionZIndex",
 		"aOffsetSize",
@@ -86438,8 +86931,8 @@ function init$12(gl) {
 * @param {number} first - index of the run's first sprite in the buffer
 */
 function pointInstances(first) {
-	const gl = _gl$5;
-	const attribute = _program$36.attribute;
+	const gl = _gl$6;
+	const attribute = _program$40.attribute;
 	const base = first * STRIDE;
 	gl.vertexAttribPointer(attribute.aPositionZIndex, 4, gl.FLOAT, false, STRIDE, base);
 	gl.vertexAttribPointer(attribute.aOffsetSize, 4, gl.FLOAT, false, STRIDE, base + 16);
@@ -86448,14 +86941,14 @@ function pointInstances(first) {
 	gl.vertexAttribPointer(attribute.aAngleDepthShadowCap, 4, gl.FLOAT, false, STRIDE, base + 64);
 	gl.vertexAttribPointer(attribute.aSource, 3, gl.FLOAT, false, STRIDE, base + 80);
 }
-var mat4$23, FLOATS, STRIDE, SOURCE_OWN, SOURCE_INDEX, SOURCE_RGBA, PALETTE_NONE, PALETTE_OWN, QUEUE_SHADOW, QUEUE_MAIN, Queue$1, Run, _gl$5, _program$36, _vao, _quad, _instanceBuffer, _upload, _active$3, _queues, _modelView$2, _viewModel, _projection, _fogColor, _frame, _glState, SpriteBatch;
+var mat4$24, FLOATS, STRIDE, SOURCE_OWN, SOURCE_INDEX, SOURCE_RGBA, PALETTE_NONE, PALETTE_OWN, QUEUE_SHADOW, QUEUE_MAIN, Queue$1, Run, _gl$6, _program$40, _vao, _quad, _instanceBuffer$3, _upload, _active$3, _queues, _modelView$2, _viewModel, _projection, _fogColor, _frame, _glState, SpriteBatch;
 var init_SpriteBatch = __esmMin((() => {
 	init_WebGL();
 	init_gl_matrix();
 	init_SpriteAtlas();
 	init_SpriteBatch$2();
 	init_SpriteBatch$1();
-	mat4$23 = gl_matrix_default.mat4;
+	mat4$24 = gl_matrix_default.mat4;
 	FLOATS = 24;
 	STRIDE = 96;
 	SOURCE_OWN = 0;
@@ -86499,11 +86992,11 @@ var init_SpriteBatch = __esmMin((() => {
 			this.noCorrection = false;
 		}
 	};
-	_gl$5 = null;
-	_program$36 = null;
+	_gl$6 = null;
+	_program$40 = null;
 	_vao = null;
 	_quad = null;
-	_instanceBuffer = null;
+	_instanceBuffer$3 = null;
 	_upload = /* @__PURE__ */ new Float32Array(0);
 	_active$3 = false;
 	_queues = [new Queue$1(), new Queue$1()];
@@ -86553,7 +87046,7 @@ var init_SpriteBatch = __esmMin((() => {
 		static setFrame(modelView, projection, fog, zoom) {
 			_modelView$2.set(modelView);
 			_projection.set(projection);
-			mat4$23.invert(_viewModel, _modelView$2);
+			mat4$24.invert(_viewModel, _modelView$2);
 			_frame.fogUse = !!(fog.use && fog.exist);
 			_frame.fogNear = fog.near;
 			_frame.fogFar = fog.far;
@@ -86569,7 +87062,7 @@ var init_SpriteBatch = __esmMin((() => {
 		*/
 		static open(gl, state) {
 			if (!SpriteBatch.enabled || _active$3 || typeof gl.drawArraysInstanced !== "function") return false;
-			if (!_program$36 || _gl$5 !== gl) init$12(gl);
+			if (!_program$40 || _gl$6 !== gl) init$12(gl);
 			SpriteAtlas.init(gl);
 			SpriteAtlas.recyclePalettes();
 			_glState.depthTest = state.depthTest;
@@ -86622,11 +87115,11 @@ var init_SpriteBatch = __esmMin((() => {
 		* keep using them. Call from Renderer.onContextRestored.
 		*/
 		static contextRestored() {
-			_gl$5 = null;
-			_program$36 = null;
+			_gl$6 = null;
+			_program$40 = null;
 			_vao = null;
 			_quad = null;
-			_instanceBuffer = null;
+			_instanceBuffer$3 = null;
 			_active$3 = false;
 			_queues[QUEUE_SHADOW].clear();
 			_queues[QUEUE_MAIN].clear();
@@ -86683,14 +87176,14 @@ var init_SpriteBatch = __esmMin((() => {
 			const main = _queues[QUEUE_MAIN];
 			const total = shadow.count + main.count;
 			if (!_active$3 || !total) return 0;
-			const gl = _gl$5;
-			const uniform = _program$36.uniform;
+			const gl = _gl$6;
+			const uniform = _program$40.uniform;
 			if (_upload.length < total * FLOATS) _upload = new Float32Array(total * FLOATS * 2);
 			_upload.set(shadow.data.subarray(0, shadow.count * FLOATS), 0);
 			_upload.set(main.data.subarray(0, main.count * FLOATS), shadow.count * FLOATS);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer$3);
 			gl.bufferData(gl.ARRAY_BUFFER, _upload, gl.STREAM_DRAW, 0, total * FLOATS);
-			gl.useProgram(_program$36);
+			gl.useProgram(_program$40);
 			gl.bindVertexArray(_vao);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, _projection);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, _modelView$2);
@@ -86770,7 +87263,7 @@ var init_SpriteRenderer$2 = __esmMin((() => {
 // src/Renderer/SpriteRenderer.fs?raw
 var SpriteRenderer_default;
 var init_SpriteRenderer$1 = __esmMin((() => {
-	SpriteRenderer_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform sampler2D uPalette;\r\n\r\nuniform bool uUsePal;\r\nuniform vec4 uSpriteRendererColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform float uShadow;\r\nuniform vec2 uTextSize;\r\nuniform bool uIsRGBA;\r\n\r\n// With palette we don't have a good result because of the gl.NEAREST, so smooth it.\r\nvec4 bilinearSample(vec2 uv, sampler2D indexT, sampler2D LUT) {\r\n    vec2 TextInterval = 1.0 / uTextSize;\r\n\r\n    float tlLUT = texture(indexT, uv ).x;\r\n    float trLUT = texture(indexT, uv + vec2(TextInterval.x, 0.0)).x;\r\n    float blLUT = texture(indexT, uv + vec2(0.0, TextInterval.y)).x;\r\n    float brLUT = texture(indexT, uv + TextInterval).x;\r\n\r\n    vec4 transparent = vec4( 0.0, 0.0, 0.0, 0.0);\r\n\r\n    vec4 tl = tlLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(tlLUT,1.0)).rgb, 1.0);\r\n    vec4 tr = trLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(trLUT,1.0)).rgb, 1.0);\r\n    vec4 bl = blLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(blLUT,1.0)).rgb, 1.0);\r\n    vec4 br = brLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(brLUT,1.0)).rgb, 1.0);\r\n\r\n    vec2 f  = fract( uv.xy * uTextSize );\r\n    vec4 tA = mix( tl, tr, f.x );\r\n    vec4 tB = mix( bl, br, f.x );\r\n\r\n    return mix( tA, tB, f.y );\r\n}\r\n\r\n\r\nvoid main(void) {\r\n\r\n    // Don't render if it's not shown.\r\n    if (uSpriteRendererColor.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    // Calculate texture\r\n    vec4 textureSample;\r\n    if (uUsePal) {\r\n        textureSample = bilinearSample( vTextureCoord, uDiffuse, uPalette );\r\n    }\r\n    else {\r\n        textureSample = texture( uDiffuse, vTextureCoord.st );\r\n    }\r\n\r\n    // No alpha, skip.\r\n    if ( textureSample.a == 0.0 )\r\n        discard;\r\n\r\n    // Apply shadow, apply color\r\n    textureSample.rgb   *= uShadow;\r\n    fragColor   = textureSample * uSpriteRendererColor;\r\n\r\n    // Fog feature\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	SpriteRenderer_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform sampler2D uPalette;\r\n\r\nuniform bool uUsePal;\r\nuniform vec4 uSpriteRendererColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform float uShadow;\r\nuniform vec2 uTextSize;\r\nuniform bool uIsRGBA;\r\n\r\n// With palette we don't have a good result because of the gl.NEAREST, so smooth it.\r\nvec4 bilinearSample(vec2 uv, sampler2D indexT, sampler2D LUT) {\r\n    vec2 TextInterval = 1.0 / uTextSize;\r\n\r\n    float tlLUT = texture(indexT, uv ).x;\r\n    float trLUT = texture(indexT, uv + vec2(TextInterval.x, 0.0)).x;\r\n    float blLUT = texture(indexT, uv + vec2(0.0, TextInterval.y)).x;\r\n    float brLUT = texture(indexT, uv + TextInterval).x;\r\n\r\n    vec4 transparent = vec4( 0.0, 0.0, 0.0, 0.0);\r\n\r\n    vec4 tl = tlLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(tlLUT,1.0)).rgb, 1.0);\r\n    vec4 tr = trLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(trLUT,1.0)).rgb, 1.0);\r\n    vec4 bl = blLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(blLUT,1.0)).rgb, 1.0);\r\n    vec4 br = brLUT == 0.0 ? transparent : vec4( texture(LUT, vec2(brLUT,1.0)).rgb, 1.0);\r\n\r\n    vec2 f  = fract( uv.xy * uTextSize );\r\n    vec4 tA = mix( tl, tr, f.x );\r\n    vec4 tB = mix( bl, br, f.x );\r\n\r\n    return mix( tA, tB, f.y );\r\n}\r\n\r\n\r\nvoid main(void) {\r\n\r\n    // Don't render if it's not shown.\r\n    if (uSpriteRendererColor.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    // Calculate texture\r\n    vec4 textureSample;\r\n    if (uUsePal) {\r\n        textureSample = bilinearSample( vTextureCoord, uDiffuse, uPalette );\r\n    }\r\n    else {\r\n        textureSample = texture( uDiffuse, vTextureCoord.st );\r\n    }\r\n\r\n    // No alpha, skip.\r\n    if ( textureSample.a == 0.0 )\r\n        discard;\r\n\r\n    // Apply shadow, apply color\r\n    textureSample.rgb   *= uShadow;\r\n    fragColor   = textureSample * uSpriteRendererColor;\r\n\r\n    // Fog feature\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/SpriteRenderer.js
 /**
@@ -86782,8 +87275,8 @@ function RenderCanvas3D(isBlendModeOne) {
 		RecordCanvas3D.call(this, isBlendModeOne);
 		return;
 	}
-	const uniform = _program$35.uniform;
-	const gl = _gl$4;
+	const uniform = _program$39.uniform;
+	const gl = _gl$5;
 	const use_pal = this.image.palette !== null;
 	if (isBlendModeOne) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
 	else if (isBlendModeOne === false) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -86806,9 +87299,9 @@ function RenderCanvas3D(isBlendModeOne) {
 	gl.uniform1f(uniform.uSpriteRendererZindex, this.zIndex++);
 	if (this.angle !== _angle) {
 		_angle = this.angle;
-		mat4$22.identity(_matrix$6);
-		if (_angle) mat4$22.rotateZ(_matrix$6, _matrix$6, -_angle / 180 * Math.PI);
-		gl.uniformMatrix4fv(uniform.uSpriteRendererAngle, false, _matrix$6);
+		mat4$23.identity(_matrix$7);
+		if (_angle) mat4$23.rotateZ(_matrix$7, _matrix$7, -_angle / 180 * Math.PI);
+		gl.uniformMatrix4fv(uniform.uSpriteRendererAngle, false, _matrix$7);
 	}
 	_offset[0] = this.offset[0] / 175 * this.xSize;
 	_offset[1] = this.offset[1] / 175 * this.ySize - .5;
@@ -86992,13 +87485,13 @@ function setDepth(depthTest, depthMask) {
 	if (_depthTest !== depthTest) {
 		_depthTest = depthTest;
 		if (direct) {
-			if (depthTest) _gl$4.enable(_gl$4.DEPTH_TEST);
-			else _gl$4.disable(_gl$4.DEPTH_TEST);
+			if (depthTest) _gl$5.enable(_gl$5.DEPTH_TEST);
+			else _gl$5.disable(_gl$5.DEPTH_TEST);
 		}
 	}
 	if (_depthMask !== depthMask) {
 		_depthMask = depthMask;
-		if (direct) _gl$4.depthMask(depthMask);
+		if (direct) _gl$5.depthMask(depthMask);
 	}
 }
 /**
@@ -87006,12 +87499,12 @@ function setDepth(depthTest, depthMask) {
 * the bound texture.
 */
 function syncAfterBatch() {
-	_gl$4.useProgram(_program$35);
-	_gl$4.activeTexture(_gl$4.TEXTURE0);
+	_gl$5.useProgram(_program$39);
+	_gl$5.activeTexture(_gl$5.TEXTURE0);
 	_texture$7 = null;
 	_groupId++;
 }
-var mat4$22, MAX_COLORS_PER_PALETTE, RenderCanvas2D, _program$35, _buffer$21, _ctx$4, _gl$4, _groupId, _lastGroupId, _shadow, _angle, _depth, _disableDepthCorrection, _depthMask, _depthTest, _blendOne, _texture$7, _usepal, _pos$8, _matrix$6, _size$7, _offset, SpriteRenderer;
+var mat4$23, MAX_COLORS_PER_PALETTE, RenderCanvas2D, _program$39, _buffer$21, _ctx$4, _gl$5, _groupId, _lastGroupId, _shadow, _angle, _depth, _disableDepthCorrection, _depthMask, _depthTest, _blendOne, _texture$7, _usepal, _pos$8, _matrix$7, _size$7, _offset, SpriteRenderer;
 var init_SpriteRenderer = __esmMin((() => {
 	init_WebGL();
 	init_gl_matrix();
@@ -87020,7 +87513,7 @@ var init_SpriteRenderer = __esmMin((() => {
 	init_SpriteBatch();
 	init_SpriteRenderer$2();
 	init_SpriteRenderer$1();
-	mat4$22 = gl_matrix_default.mat4;
+	mat4$23 = gl_matrix_default.mat4;
 	MAX_COLORS_PER_PALETTE = 8;
 	RenderCanvas2D = (function RenderCanvas2DClosure() {
 		const _cache = /* @__PURE__ */ new WeakMap();
@@ -87053,10 +87546,10 @@ var init_SpriteRenderer = __esmMin((() => {
 			_ctx$4.restore();
 		};
 	})();
-	_program$35 = null;
+	_program$39 = null;
 	_buffer$21 = null;
 	_ctx$4 = null;
-	_gl$4 = null;
+	_gl$5 = null;
 	_groupId = 0;
 	_lastGroupId = 0;
 	_shadow = null;
@@ -87069,12 +87562,12 @@ var init_SpriteRenderer = __esmMin((() => {
 	_texture$7 = null;
 	_usepal = null;
 	_pos$8 = /* @__PURE__ */ new Int16Array(2);
-	_matrix$6 = /* @__PURE__ */ new Float32Array(16);
+	_matrix$7 = /* @__PURE__ */ new Float32Array(16);
 	_size$7 = /* @__PURE__ */ new Float32Array(2);
 	_offset = /* @__PURE__ */ new Float32Array(2);
 	SpriteRenderer = class {
 		static get gl() {
-			return _gl$4;
+			return _gl$5;
 		}
 		static get is2D() {
 			return this.render === RenderCanvas2D;
@@ -87191,7 +87684,7 @@ var init_SpriteRenderer = __esmMin((() => {
 					1
 				]), gl.STATIC_DRAW);
 			}
-			if (!_program$35) _program$35 = WebGL_default.createShaderProgram(gl, SpriteRenderer_default$1, SpriteRenderer_default);
+			if (!_program$39) _program$39 = WebGL_default.createShaderProgram(gl, SpriteRenderer_default$1, SpriteRenderer_default);
 			SpriteBatch.enabled = Configs.get("spriteBatching", true) !== false;
 		}
 		/**
@@ -87203,17 +87696,17 @@ var init_SpriteRenderer = __esmMin((() => {
 		* @param {object} fog structure
 		*/
 		static bind3DContext(gl, modelView, projection, fog) {
-			const attribute = _program$35.attribute;
-			const uniform = _program$35.uniform;
+			const attribute = _program$39.attribute;
+			const uniform = _program$39.uniform;
 			if (SpriteBatch.active) {
 				this.flushBatch();
 				SpriteBatch.invalidate();
 			}
 			SpriteBatch.setFrame(modelView, projection, fog, Camera.zoom);
-			gl.useProgram(_program$35);
+			gl.useProgram(_program$39);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
-			gl.uniformMatrix4fv(uniform.uViewModelMat, false, mat4$22.invert(_matrix$6, modelView));
+			gl.uniformMatrix4fv(uniform.uViewModelMat, false, mat4$23.invert(_matrix$7, modelView));
 			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
 			gl.uniform1f(uniform.uFogNear, fog.near);
 			gl.uniform1f(uniform.uFogFar, fog.far);
@@ -87232,7 +87725,7 @@ var init_SpriteRenderer = __esmMin((() => {
 			this.render = RenderCanvas3D;
 			this.xSize = 5;
 			this.ySize = 5;
-			_gl$4 = gl;
+			_gl$5 = gl;
 			_depthMask = true;
 			_groupId++;
 		}
@@ -87242,7 +87735,7 @@ var init_SpriteRenderer = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		static unbind(gl) {
-			const attribute = _program$35.attribute;
+			const attribute = _program$39.attribute;
 			gl.disableVertexAttribArray(attribute.aPosition);
 			gl.disableVertexAttribArray(attribute.aTextureCoord);
 		}
@@ -87276,7 +87769,7 @@ var init_SpriteRenderer = __esmMin((() => {
 		* @param {function} execute function with this parameters before restore gl state.
 		*/
 		static runWithDepth(depthTest, depthMask, depthCorrection, fn) {
-			if (!_gl$4) {
+			if (!_gl$5) {
 				fn();
 				return;
 			}
@@ -87334,37 +87827,70 @@ var init_SpriteRenderer = __esmMin((() => {
 // src/Renderer/Map/Water.vs?raw
 var Water_default$2;
 var init_Water$2 = __esmMin((() => {
-	Water_default$2 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nuniform float uWaveHeight;\r\nuniform float uWavePitch;\r\nuniform float uWaterOffset;\r\n\r\nconst float PI = 3.14159265358979323846264;\r\n\r\nvoid main(void) {\r\n    float x       = mod( aPosition.x, 2.0);\r\n    float y       = mod( aPosition.z, 2.0);\r\n    float diff    = x < 1.0 ? y < 1.0 ? 1.0 : -1.0 : 0.0;\r\n    float Height  = sin((PI / 180.0) * (uWaterOffset + 0.5 * uWavePitch * (aPosition.x + aPosition.z + diff))) * uWaveHeight;\r\n\r\n    gl_Position   = uProjectionMat * uModelViewMat * vec4( aPosition.x, aPosition.y + Height, aPosition.z, 1.0);\r\n    vTextureCoord = aTextureCoord;\r\n}";
+	Water_default$2 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\nin float aGround;\r\nin float aDiagonal;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nuniform float uWaveHeight;\r\nuniform float uWavePitch;\r\nuniform float uWavePhase;\r\n\r\n// ClientSine: the sine table read at whole degrees\r\nfloat clientSine(float degrees) {\r\n    return sin(radians(trunc(degrees)));\r\n}\r\n\r\n// GroundGeometry::DrawWaterCell: the wave height at a diagonal (column + row)\r\nfloat waveHeight(float diagonal) {\r\n    return aPosition.y + clientSine(diagonal * uWavePitch + uWavePhase) * uWaveHeight;\r\n}\r\n\r\nvoid main(void) {\r\n    // The cell's corners at x + y = d, d + 1, d + 2 take the waves of d - 1, d and d + 1\r\n    float corner = (aPosition.x + aPosition.z) * 0.5 - aDiagonal;\r\n    float middle = waveHeight(aDiagonal);\r\n\r\n    // BuildWaterPrimitive: no water on the cell this frame when no ground corner is below the middle\r\n    if (!(aGround > middle)) {\r\n        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\r\n        vTextureCoord = aTextureCoord;\r\n        return;\r\n    }\r\n\r\n    float height = waveHeight(aDiagonal + corner - 1.0);\r\n    gl_Position   = uProjectionMat * uModelViewMat * vec4(aPosition.x, height, aPosition.z, 1.0);\r\n    vTextureCoord = aTextureCoord;\r\n}\r\n";
 }));
 // src/Renderer/Map/Water.fs?raw
 var Water_default$1;
 var init_Water$1 = __esmMin((() => {
-	Water_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3  uLightAmbient;\r\nuniform vec3  uLightDiffuse;\r\nuniform float uLightOpacity;\r\n\r\nuniform float uOpacity;\r\n\r\nvoid main(void) {\r\n    \r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    textureSample.a = uOpacity;\r\n    \r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n    \r\n    textureSample.a *= uOpacity;\r\n    \r\n    fragColor   = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	Water_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\n// the vertex colour: white at 0x90 alpha, or the map's ambient, opaque\r\nuniform vec4  uColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    fragColor = vec4(textureSample.rgb * uColor.rgb, uColor.a);\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}\r\n";
 }));
 // src/Renderer/Map/Water.js
+/**
+* The client's water frame and phase at a game tick (GroundGeometry::UpdateWater runs 60 times a second):
+* the phase adds the zone's speed each update and goes back by 360 above 180, the image moves on every
+* animSpeed updates
+*
+* @param {object} zone
+* @param {number} updates - the updates since the map loaded
+* @return {{image: number, phase: number}}
+*/
+function zoneState(zone, updates) {
+	const animation = zone.animSpeed > 0 ? zone.animSpeed : 1;
+	let phase = updates * zone.waveSpeed % 360;
+	if (phase > 180) phase -= 360;
+	else if (phase <= -180) phase += 360;
+	return {
+		image: Math.floor(updates / animation) % 32,
+		phase
+	};
+}
 /**
 * Initialize water data
 *
 * @param {object} gl context
-* @param {object} water data
+* @param {object} water data: zones, types, images (32 for each type), mesh, vertCount, ranges
 */
 function init$11(gl, water) {
 	_vertCount = water.vertCount;
-	_waveHeight = water.waveHeight;
-	_waveSpeed = water.waveSpeed;
-	water.level;
-	_animSpeed = water.animSpeed;
-	_wavePitch = water.wavePitch;
-	_waterOpacity = water.type !== 4 && water.type !== 6 ? .8 : 1;
+	_ambientLit = !!water.ambientLit;
 	if (!_vertCount) return;
-	if (!_program$34) _program$34 = WebGL_default.createShaderProgram(gl, Water_default$2, Water_default$1);
+	if (!_program$38) _program$38 = WebGL_default.createShaderProgram(gl, Water_default$2, Water_default$1);
 	_buffer$20 = gl.createBuffer();
 	gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$20);
 	gl.bufferData(gl.ARRAY_BUFFER, water.mesh, gl.STATIC_DRAW);
-	function onTextureLoaded(texture, index) {
-		_textures$6[index] = texture;
-	}
-	for (let i = 0; i < 32; ++i) WebGL_default.texture(gl, water.images[i], onTextureLoaded, i);
+	const types = water.types || [water.type];
+	const byType = /* @__PURE__ */ new Map();
+	_textures$6 = [];
+	types.forEach((type, t) => {
+		const list = new Array(32);
+		byType.set(type, list);
+		for (let i = 0; i < 32; ++i) WebGL_default.worldTexture(gl, water.images[t * 32 + i], false, (texture) => {
+			list[i] = texture;
+			_textures$6.push(texture);
+		}, i);
+	});
+	const zones = water.zones && water.zones.length ? water.zones : [water];
+	const ranges = water.ranges || [[0, _vertCount]];
+	_zones = zones.map((zone, i) => ({
+		level: zone.level,
+		waveHeight: zone.waveHeight,
+		waveSpeed: zone.waveSpeed,
+		wavePitch: zone.wavePitch,
+		animSpeed: zone.animSpeed,
+		first: ranges[i] ? ranges[i][0] : 0,
+		count: ranges[i] ? ranges[i][1] : 0,
+		textures: byType.get(zone.type) || []
+	})).filter((zone) => zone.count > 0);
 }
 /**
 * Render water
@@ -87378,86 +87904,94 @@ function init$11(gl, water) {
 */
 function render$12(gl, modelView, projection, fog, light, tick) {
 	if (!_vertCount) return;
-	const uniform = _program$34.uniform;
-	const attribute = _program$34.attribute;
-	const frame = tick / (1e3 / 60);
-	gl.useProgram(_program$34);
+	const uniform = _program$38.uniform;
+	const attribute = _program$38.attribute;
+	const updates = Math.floor(tick / 16);
+	gl.useProgram(_program$38);
 	gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 	gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
 	gl.uniform1f(uniform.uFogNear, fog.near);
 	gl.uniform1f(uniform.uFogFar, fog.far);
 	gl.uniform3fv(uniform.uFogColor, fog.color);
+	if (_ambientLit && light && light.ambient) gl.uniform4f(uniform.uColor, light.ambient[0], light.ambient[1], light.ambient[2], 1);
+	else gl.uniform4f(uniform.uColor, 1, 1, 1, 144 / 255);
 	gl.enableVertexAttribArray(attribute.aPosition);
 	gl.enableVertexAttribArray(attribute.aTextureCoord);
+	gl.enableVertexAttribArray(attribute.aGround);
+	gl.enableVertexAttribArray(attribute.aDiagonal);
 	gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$20);
-	gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
-	gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
+	gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 28, 0);
+	gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 28, 12);
+	gl.vertexAttribPointer(attribute.aGround, 1, gl.FLOAT, false, 28, 20);
+	gl.vertexAttribPointer(attribute.aDiagonal, 1, gl.FLOAT, false, 28, 24);
 	gl.activeTexture(gl.TEXTURE0);
 	gl.uniform1i(uniform.uDiffuse, 0);
-	gl.uniform1f(uniform.uWaveHeight, _waveHeight);
-	gl.uniform1f(uniform.uOpacity, _waterOpacity);
-	gl.uniform1f(uniform.uWavePitch, _wavePitch);
-	gl.uniform1f(uniform.uWaterOffset, frame * _waveSpeed % 360 - 180);
-	gl.bindTexture(gl.TEXTURE_2D, _textures$6[frame / _animSpeed % 32 | 0]);
 	gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 	SpriteRenderer.runWithDepth(true, false, false, function() {
-		gl.drawArrays(gl.TRIANGLES, 0, _vertCount);
+		for (const zone of _zones) {
+			const state = zoneState(zone, updates);
+			const texture = zone.textures[state.image];
+			if (!texture) continue;
+			gl.uniform1f(uniform.uWaveHeight, zone.waveHeight);
+			gl.uniform1f(uniform.uWavePitch, zone.wavePitch);
+			gl.uniform1f(uniform.uWavePhase, state.phase);
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.drawArrays(gl.TRIANGLES, zone.first, zone.count);
+		}
 	});
 	gl.disableVertexAttribArray(attribute.aPosition);
 	gl.disableVertexAttribArray(attribute.aTextureCoord);
+	gl.disableVertexAttribArray(attribute.aGround);
+	gl.disableVertexAttribArray(attribute.aDiagonal);
 }
 /**
 * Clean texture/buffer from memory
 *
 * @param {object} gl context
 */
-function free$6(gl) {
-	let i;
+function free$7(gl) {
 	if (_buffer$20) {
 		gl.deleteBuffer(_buffer$20);
 		_buffer$20 = null;
 	}
-	if (_program$34) {
-		gl.deleteProgram(_program$34);
-		_program$34 = null;
+	if (_program$38) {
+		gl.deleteProgram(_program$38);
+		_program$38 = null;
 	}
-	for (i = 0; i < 32; ++i) if (_textures$6[i]) {
-		gl.deleteTexture(_textures$6[i]);
-		_textures$6[i] = null;
-	}
+	_textures$6.forEach((texture) => gl.deleteTexture(texture));
+	_textures$6 = [];
+	_zones = [];
 	_vertCount = 0;
 }
-var _program$34, _buffer$20, _vertCount, _textures$6, _waveSpeed, _waveHeight, _wavePitch, _animSpeed, _waterOpacity, Water_default;
+var _program$38, _buffer$20, _vertCount, _zones, _ambientLit, _textures$6, Water_default;
 var init_Water = __esmMin((() => {
 	init_WebGL();
 	init_SpriteRenderer();
 	init_Water$2();
 	init_Water$1();
-	_program$34 = null;
+	_program$38 = null;
 	_buffer$20 = null;
 	_vertCount = 0;
-	_textures$6 = new Array(32);
-	_waveSpeed = 0;
-	_waveHeight = 0;
-	_wavePitch = 0;
-	_animSpeed = 0;
-	_waterOpacity = .9;
+	_zones = [];
+	_ambientLit = false;
+	_textures$6 = [];
 	Water_default = {
 		init: init$11,
-		free: free$6,
-		render: render$12
+		free: free$7,
+		render: render$12,
+		zoneState
 	};
 }));
 // src/Renderer/Effects/Shaders/GLSL/Models.vs?raw
 var Models_default$2;
 var init_Models$2 = __esmMin((() => {
-	Models_default$2 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec3 aVertexNormal;\r\nin vec2 aTextureCoord;\r\nin float aAlpha;\r\n\r\nout vec2 vTextureCoord;\r\nout float vLightWeighting;\r\nout float vAlpha;\r\nout vec3 vWorldPos;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nuniform vec3 uLightDirection;\r\n\r\nvoid main(void) {\r\n	gl_Position     = uProjectionMat * uModelViewMat * vec4( aPosition, 1.0);\r\n\r\n	vTextureCoord   = aTextureCoord;\r\n	vAlpha          = aAlpha;\r\n	vWorldPos       = aPosition;\r\n\r\n	float dotProduct = dot(aVertexNormal, uLightDirection );\r\n	vLightWeighting = max(dotProduct, 0.0);\r\n}";
+	Models_default$2 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec3 aVertexNormal; // the face colour MapLoader baked (ModelLighting.js), not a normal\r\nin vec2 aTextureCoord;\r\n\r\nout vec2 vTextureCoord;\r\nout vec3 vColor;\r\nout vec3 vWorldPos;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\n\r\nvoid main(void) {\r\n	gl_Position     = uProjectionMat * uModelViewMat * vec4( aPosition, 1.0);\r\n\r\n	vTextureCoord   = aTextureCoord;\r\n	vWorldPos       = aPosition;\r\n	// C3dActor::Prepare lights each face corner once, when the map loads\r\n	vColor          = aVertexNormal;\r\n}";
 }));
 // src/Renderer/Effects/Shaders/GLSL/Models.fs?raw
 var Models_default$1;
 var init_Models$1 = __esmMin((() => {
-	Models_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vLightWeighting;\r\nin float vAlpha;\r\nin vec3 vWorldPos;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3  uLightAmbient;\r\nuniform vec3  uLightDiffuse;\r\nuniform float uLightOpacity;\r\nuniform bool uLightMapUse;\r\nuniform vec3 uLightEnv;\r\n\r\n// #include OccluderFade.glsl\r\n\r\nvoid main(void) {\r\n	vec4 textureSample  = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n	if (textureSample.a == 0.0) {\r\n		discard;\r\n	}\r\n\r\n	if (!occluderFade(vWorldPos, textureSample.a)) {\r\n		discard;\r\n	}\r\n\r\n	vec3 color = ((uLightMapUse ? vLightWeighting : 1.0) * uLightDiffuse + uLightAmbient);\r\n	textureSample.rgb *= clamp(color, 0.0, 1.0);\r\n	textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);\r\n	textureSample.a *= vAlpha;\r\n\r\n	fragColor = textureSample;\r\n	\r\n	if (uFogUse) {\r\n		float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n		fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n	}\r\n\r\n}";
+	Models_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec3 vColor;\r\nin vec3 vWorldPos;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3 uLightEnv;\r\n\r\n// The client's alpha test (CRendererDX9::DrawQueues / DrawAlphaQueues), on the texture's 8-bit alpha:\r\n// fragments under uAlphaRef go, or with uAlphaBelow only those under it stay (the two-pass queue's second pass).\r\n// uAlphaOpaque: the opaque queue, drawn without blending.\r\nuniform float uAlphaRef;\r\nuniform bool  uAlphaBelow;\r\nuniform bool  uAlphaOpaque;\r\n\r\n// #include OccluderFade.glsl\r\n\r\nvoid main(void) {\r\n	vec4 textureSample  = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n	float alpha8 = floor(textureSample.a * 255.0 + 0.5);\r\n	if (alpha8 == 0.0 || (uAlphaBelow ? alpha8 >= uAlphaRef : alpha8 < uAlphaRef)) {\r\n		discard;\r\n	}\r\n	if (uAlphaOpaque) {\r\n		textureSample.a = 1.0;\r\n	}\r\n\r\n	if (!occluderFade(vWorldPos, textureSample.a)) {\r\n		discard;\r\n	}\r\n\r\n	textureSample.rgb *= vColor;\r\n	textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);\r\n	// no RSM alpha: the client colours a model with its actor's alpha (C3dNode::Draw), 255 unless faded\r\n	fragColor = textureSample;\r\n	\r\n	if (uFogUse) {\r\n		float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n	}\r\n\r\n}";
 }));
 // src/Renderer/Effects/Shaders/GLSL/OccluderFade.glsl?raw
 var OccluderFade_default;
@@ -87465,14 +87999,14 @@ var init_OccluderFade$1 = __esmMin((() => {
 	OccluderFade_default = "// Fades world geometry lying between the camera and the followed entity\r\n// (third person camera). Included by the model fragment shaders.\r\n//\r\n// uOccluderFadeMode:\r\n//   0 - disabled\r\n//   1 - dither (screen-door, single opaque pass)\r\n//   2 - alpha, opaque pass: discard fragments inside the fade capsule\r\n//   3 - alpha, blend pass: draw only fragments inside the fade capsule, translucent\r\n//   4 - line of sight query: keep only fragments inside the (narrow) capsule,\r\n//       used with an occlusion query to detect geometry covering the entity\r\n\r\nuniform int   uOccluderFadeMode;\r\nuniform vec3  uOccluderFadeEye;\r\nuniform vec3  uOccluderFadeFocus;\r\nuniform float uOccluderFadeRadius;\r\nuniform float uOccluderFadeOpacity;\r\nuniform float uOccluderFadeStrength;\r\n\r\nconst float OCCLUDER_FADE_BAYER[16] = float[16](\r\n	 0.0,  8.0,  2.0, 10.0,\r\n	12.0,  4.0, 14.0,  6.0,\r\n	 3.0, 11.0,  1.0,  9.0,\r\n	15.0,  7.0, 13.0,  5.0\r\n);\r\n\r\n// The faded region is a cylinder of constant radius from the eye to the focus,\r\n// cut by a vertical plane through the focus (so a raised camera never fades\r\n// anything behind the player); it closes over this distance (cells) before it.\r\nconst float OCCLUDER_FADE_END = 0.5;\r\n\r\n// x: distance to the eye->focus axis,\r\n// y: signed horizontal distance past the focus, along the view direction\r\nvec2 occluderFadeCylinder(vec3 worldPos) {\r\n	vec3 axis = uOccluderFadeFocus - uOccluderFadeEye;\r\n	vec3 rel  = worldPos - uOccluderFadeEye;\r\n	float len  = max(length(axis), 0.01);\r\n	float t    = clamp(dot(rel, axis) / (len * len), 0.0, 1.0);\r\n	// cut plane normal: horizontal view direction, tilting back to the view\r\n	// axis as the camera gets steep (a vertical plane is meaningless top-down)\r\n	vec3 level = vec3(axis.x, 0.0, axis.z);\r\n	float flatness = length(level) / len;\r\n	vec3 hdir  = level / max(length(level), 0.01);\r\n	vec3 cut   = normalize(mix(axis / len, hdir, smoothstep(0.3, 0.6, flatness)));\r\n	return vec2(length(rel - axis * t), dot(worldPos - uOccluderFadeFocus, cut));\r\n}\r\n\r\n// 0.0 = untouched, 1.0 = fully inside the cylinder between eye and focus\r\nfloat occluderFadeAmount(vec3 worldPos) {\r\n	vec2 c = occluderFadeCylinder(worldPos);\r\n	float radial = 1.0 - smoothstep(uOccluderFadeRadius * 0.5, uOccluderFadeRadius, c.x);\r\n	float along  = 1.0 - smoothstep(-OCCLUDER_FADE_END, 0.0, c.y);\r\n	return radial * along * uOccluderFadeStrength;\r\n}\r\n\r\n// Applies the fade to the fragment alpha. Returns false when the fragment must be discarded.\r\nbool occluderFade(vec3 worldPos, inout float alpha) {\r\n	if (uOccluderFadeMode == 0) {\r\n		return true;\r\n	}\r\n\r\n	if (uOccluderFadeMode == 4) {\r\n		vec2 c = occluderFadeCylinder(worldPos);\r\n		// stop short of the focus so the floor under the entity does not count\r\n		return c.x < uOccluderFadeRadius && c.y < -0.5;\r\n	}\r\n\r\n	float fade = occluderFadeAmount(worldPos);\r\n	float visibility = 1.0 - fade * (1.0 - uOccluderFadeOpacity);\r\n\r\n	if (uOccluderFadeMode == 1) {\r\n		ivec2 p = ivec2(gl_FragCoord.xy) & 3;\r\n		float threshold = (OCCLUDER_FADE_BAYER[p.x + p.y * 4] + 0.5) / 16.0;\r\n		return visibility > threshold;\r\n	}\r\n\r\n	if (uOccluderFadeMode == 2) {\r\n		return fade < 0.01;\r\n	}\r\n\r\n	if (fade < 0.01) {\r\n		return false;\r\n	}\r\n	alpha *= visibility;\r\n	return true;\r\n}\r\n";
 }));
 // src/Renderer/Map/OccluderFade.js
-var mat4$21, vec3$7, SHADER_INCLUDE, MODE, SETTING, QUERY, QUERY_RADIUS, FADE_IN_MS, FADE_OUT_MS, _inverse, _eye, _queries, _queryPending, _queryHit, _strength, _lastTick$1, OccluderFade;
+var mat4$22, vec3$7, SHADER_INCLUDE, MODE, SETTING, QUERY, QUERY_RADIUS, FADE_IN_MS, FADE_OUT_MS, _inverse, _eye, _queries, _queryPending, _queryHit, _strength, _lastTick$2, OccluderFade;
 var init_OccluderFade = __esmMin((() => {
 	init_OccluderFade$1();
 	init_Camera();
 	init_Graphics();
 	init_SpriteRenderer();
 	init_gl_matrix();
-	({mat4: mat4$21, vec3: vec3$7} = gl_matrix_default);
+	({mat4: mat4$22, vec3: vec3$7} = gl_matrix_default);
 	SHADER_INCLUDE = "// #include OccluderFade.glsl";
 	MODE = {
 		OFF: 0,
@@ -87493,13 +88027,13 @@ var init_OccluderFade = __esmMin((() => {
 	QUERY_RADIUS = .7;
 	FADE_IN_MS = 150;
 	FADE_OUT_MS = 300;
-	_inverse = mat4$21.create();
+	_inverse = mat4$22.create();
 	_eye = vec3$7.create();
 	_queries = [null, null];
 	_queryPending = [false, false];
 	_queryHit = [false, false];
 	_strength = 0;
-	_lastTick$1 = 0;
+	_lastTick$2 = 0;
 	OccluderFade = class OccluderFade {
 		static MODE = MODE;
 		static SETTING = SETTING;
@@ -87555,12 +88089,12 @@ var init_OccluderFade = __esmMin((() => {
 		* @param {number} tick
 		*/
 		static beginFrame(gl, modelView, tick) {
-			mat4$21.invert(_inverse, modelView);
+			mat4$22.invert(_inverse, modelView);
 			_eye[0] = _inverse[12];
 			_eye[1] = _inverse[13];
 			_eye[2] = _inverse[14];
-			const dt = _lastTick$1 ? Math.min(tick - _lastTick$1, 100) : 0;
-			_lastTick$1 = tick;
+			const dt = _lastTick$2 ? Math.min(tick - _lastTick$2, 100) : 0;
+			_lastTick$2 = tick;
 			if (!OccluderFade.isActive()) {
 				_strength = 0;
 				return;
@@ -87677,9 +88211,109 @@ var init_OccluderFade = __esmMin((() => {
 				_queryHit[i] = false;
 			}
 			_strength = 0;
-			_lastTick$1 = 0;
+			_lastTick$2 = 0;
 		}
 	};
+}));
+// src/Renderer/Map/ModelAlpha.js
+/**
+* @param {string} filename texture path
+* @returns {boolean} whether the client gives the texture an alpha channel (and the model part the alpha queue)
+*/
+function isAlphaTexture(filename) {
+	return /\.(tga|png)$/i.test(filename || "");
+}
+/**
+* @param {WebGLRenderingContext} gl
+* @param {object} uniform program uniforms
+* @param {number} ref 8-bit reference
+* @param {boolean} below keep only the fragments under the reference
+* @param {boolean} opaque drawn without blending
+*/
+function setAlphaTest(gl, uniform, ref, below, opaque) {
+	gl.uniform1f(uniform.uAlphaRef, ref);
+	gl.uniform1i(uniform.uAlphaBelow, below ? 1 : 0);
+	gl.uniform1i(uniform.uAlphaOpaque, opaque ? 1 : 0);
+}
+/**
+* The passes of the alpha queue
+*
+* @param {boolean} twoPass the RSW flag
+* @returns {Array<{depthWrite: function(number): boolean, ref: function(number): number, below: boolean}>}
+* each a function of the placement's flag
+*/
+function alphaPasses(twoPass) {
+	if (twoPass) {
+		const ref = (flag) => flag ? 1 : 240;
+		return [{
+			depthWrite: () => true,
+			ref,
+			below: false
+		}, {
+			depthWrite: () => false,
+			ref,
+			below: true,
+			skip: (flag) => !!flag
+		}];
+	}
+	return [{
+		depthWrite: (flag) => !!flag,
+		ref: () => 1,
+		below: false
+	}];
+}
+/**
+* The view depth of a point (the client's 1 / rhw)
+*
+* @param {mat4} modelView
+* @param {number} x
+* @param {number} y
+* @param {number} z
+* @returns {number} distance in front of the camera
+*/
+function viewDepth(modelView, x, y, z) {
+	return -(modelView[2] * x + modelView[6] * y + modelView[10] * z + modelView[14]);
+}
+/**
+* The client's alpha queue order: CRenderer::Submit keys each model draw (one node's faces of one texture) on its
+* first vertex's rhw and CRendererDX9::DrawAlphaQueues sorts the queue by it, smallest first: far to near.
+*
+* @param {Array<{depth: number}>} entries
+* @returns {Array} entries, sorted in place
+*/
+function sortFarToNear(entries) {
+	return entries.sort((a, b) => b.depth - a.depth);
+}
+/**
+* Draw one alpha queue for several model kinds, sorted far to near as the client does (queue_018C holds the static
+* and the animated models' parts together). Each entry: { depth, flag, owner, part }; an owner is
+* { uniform, begin(), draw(part), end() }, bound again whenever the owner changes along the queue.
+*
+* @param {WebGLRenderingContext} gl
+* @param {boolean} twoPass the RSW flag
+* @param {Array<object>} entries
+*/
+function drawSortedAlphaQueue(gl, twoPass, entries) {
+	if (!entries.length) return;
+	sortFarToNear(entries);
+	gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+	for (const pass of alphaPasses(twoPass)) {
+		let owner = null;
+		for (const entry of entries) {
+			if (pass.skip && pass.skip(entry.flag)) continue;
+			if (entry.owner !== owner) {
+				if (owner) owner.end();
+				owner = entry.owner;
+				owner.begin();
+			}
+			setAlphaTest(gl, owner.uniform, pass.ref(entry.flag), pass.below, false);
+			SpriteRenderer.runWithDepth(true, pass.depthWrite(entry.flag), true, () => owner.draw(entry.part));
+		}
+		if (owner) owner.end();
+	}
+}
+var init_ModelAlpha = __esmMin((() => {
+	init_SpriteRenderer();
 }));
 // src/Renderer/Map/Models.js
 /**
@@ -87688,18 +88322,21 @@ var init_OccluderFade = __esmMin((() => {
 * into a single draw call, reducing GPU state changes.
 */
 function buildBatches() {
-	_batches.length = 0;
+	_batches$1.length = 0;
 	let current = null;
 	for (let i = 0, count = _objects.length; i < count; ++i) {
 		if (!_objects[i].complete) continue;
-		if (current && current.texture === _objects[i].texture && current.vertOffset + current.vertCount === _objects[i].vertOffset) current.vertCount += _objects[i].vertCount;
+		if (current && !_objects[i].alphaTexture && current.texture === _objects[i].texture && current.flag === _objects[i].flag && current.vertOffset + current.vertCount === _objects[i].vertOffset) current.vertCount += _objects[i].vertCount;
 		else {
 			current = {
 				texture: _objects[i].texture,
+				alphaTexture: _objects[i].alphaTexture,
+				flag: _objects[i].flag,
+				sortPos: _objects[i].sortPos,
 				vertOffset: _objects[i].vertOffset,
 				vertCount: _objects[i].vertCount
 			};
-			_batches.push(current);
+			_batches$1.push(current);
 		}
 	}
 	_batchesReady = true;
@@ -87714,42 +88351,57 @@ function init$10(gl, data) {
 	const count = data.infos.length;
 	_objects.length = count;
 	_batchesReady = false;
-	_pendingTextures = count;
+	_pendingTextures$1 = count;
 	if (!_buffer$19) _buffer$19 = gl.createBuffer();
-	if (!_program$33) _program$33 = WebGL_default.createShaderProgram(gl, Models_default$2, OccluderFade.injectShader(Models_default$1));
+	if (!_program$37) _program$37 = WebGL_default.createShaderProgram(gl, Models_default$2, OccluderFade.injectShader(Models_default$1));
 	gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$19);
 	gl.bufferData(gl.ARRAY_BUFFER, data.buffer, gl.STATIC_DRAW);
-	function onTextureLoaded(texture, index) {
-		_objects[index].texture = texture;
-		_objects[index].complete = true;
-		_pendingTextures--;
-		if (_pendingTextures <= 0) buildBatches();
+	const users = /* @__PURE__ */ new Map();
+	function onTextureLoaded(texture, key) {
+		for (const index of users.get(key)) {
+			_objects[index].texture = texture;
+			_objects[index].complete = true;
+			_pendingTextures$1--;
+		}
+		if (_pendingTextures$1 <= 0) buildBatches();
 	}
 	for (let i = 0; i < count; ++i) {
 		if (!_objects[i]) _objects[i] = {};
 		_objects[i].vertCount = data.infos[i].vertCount;
 		_objects[i].vertOffset = data.infos[i].vertOffset;
+		_objects[i].alphaTexture = isAlphaTexture(data.infos[i].filename);
+		_objects[i].flag = data.infos[i].flag | 0;
+		_objects[i].sortPos = data.infos[i].sortPos || null;
+		_objects[i].alphaEntry = null;
 		_objects[i].complete = false;
-		WebGL_default.texture(gl, data.infos[i].texture, onTextureLoaded, i);
+		const key = data.infos[i].filename ?? i;
+		if (users.has(key)) users.get(key).push(i);
+		else users.set(key, [i]);
+	}
+	for (const [key, indices] of users) {
+		const first = indices[0];
+		WebGL_default.worldTexture(gl, data.infos[first].texture, _objects[first].alphaTexture, onTextureLoaded, key);
 	}
 }
 /**
 * Issue the draw calls for every loaded mesh
 *
 * @param {object} gl context
+* @param {function(object): boolean} [filter] which batches/meshes to draw, all by default
 */
-function drawMeshes(gl) {
+function drawMeshes(gl, filter) {
 	let i, count;
 	if (_batchesReady) {
 		let lastTexture = null;
-		for (i = 0, count = _batches.length; i < count; ++i) {
-			if (_batches[i].texture !== lastTexture) {
-				gl.bindTexture(gl.TEXTURE_2D, _batches[i].texture);
-				lastTexture = _batches[i].texture;
+		for (i = 0, count = _batches$1.length; i < count; ++i) {
+			if (filter && !filter(_batches$1[i])) continue;
+			if (_batches$1[i].texture !== lastTexture) {
+				gl.bindTexture(gl.TEXTURE_2D, _batches$1[i].texture);
+				lastTexture = _batches$1[i].texture;
 			}
-			gl.drawArrays(gl.TRIANGLES, _batches[i].vertOffset, _batches[i].vertCount);
+			gl.drawArrays(gl.TRIANGLES, _batches$1[i].vertOffset, _batches$1[i].vertCount);
 		}
-	} else for (i = 0, count = _objects.length; i < count; ++i) if (_objects[i].complete) {
+	} else for (i = 0, count = _objects.length; i < count; ++i) if (_objects[i].complete && (!filter || filter(_objects[i]))) {
 		gl.bindTexture(gl.TEXTURE_2D, _objects[i].texture);
 		gl.drawArrays(gl.TRIANGLES, _objects[i].vertOffset, _objects[i].vertCount);
 	}
@@ -87764,17 +88416,12 @@ function drawMeshes(gl) {
 * @param {object} light structure
 */
 function bind$1(gl, modelView, projection, fog, light) {
-	const uniform = _program$33.uniform;
-	const attribute = _program$33.attribute;
-	gl.useProgram(_program$33);
+	const uniform = _program$37.uniform;
+	const attribute = _program$37.attribute;
+	gl.useProgram(_program$37);
 	gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
-	gl.uniform3fv(uniform.uLightDirection, light.direction);
-	gl.uniform1f(uniform.uLightOpacity, light.opacity);
-	gl.uniform3fv(uniform.uLightAmbient, light.ambient);
-	gl.uniform3fv(uniform.uLightDiffuse, light.diffuse);
 	gl.uniform3fv(uniform.uLightEnv, light.env);
-	gl.uniform1i(uniform.uLightMapUse, Map_default.lightmap);
 	gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
 	gl.uniform1f(uniform.uFogNear, fog.near);
 	gl.uniform1f(uniform.uFogFar, fog.far);
@@ -87782,12 +88429,10 @@ function bind$1(gl, modelView, projection, fog, light) {
 	gl.enableVertexAttribArray(attribute.aPosition);
 	gl.enableVertexAttribArray(attribute.aVertexNormal);
 	gl.enableVertexAttribArray(attribute.aTextureCoord);
-	gl.enableVertexAttribArray(attribute.aAlpha);
 	gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$19);
 	gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 36, 0);
 	gl.vertexAttribPointer(attribute.aVertexNormal, 3, gl.FLOAT, false, 36, 12);
 	gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 36, 24);
-	gl.vertexAttribPointer(attribute.aAlpha, 1, gl.FLOAT, false, 36, 32);
 	gl.activeTexture(gl.TEXTURE0);
 	gl.uniform1i(uniform.uDiffuse, 0);
 }
@@ -87797,11 +88442,10 @@ function bind$1(gl, modelView, projection, fog, light) {
 * @param {object} gl context
 */
 function unbind(gl) {
-	const attribute = _program$33.attribute;
+	const attribute = _program$37.attribute;
 	gl.disableVertexAttribArray(attribute.aPosition);
 	gl.disableVertexAttribArray(attribute.aVertexNormal);
 	gl.disableVertexAttribArray(attribute.aTextureCoord);
-	gl.disableVertexAttribArray(attribute.aAlpha);
 }
 /**
 * Render models (opaque pass)
@@ -87814,10 +88458,71 @@ function unbind(gl) {
 * @param {object} light structure
 */
 function render$11(gl, modelView, projection, normalMat, fog, light) {
+	const uniform = _program$37.uniform;
 	bind$1(gl, modelView, projection, fog, light);
-	OccluderFade.renderOpaque(gl, _program$33.uniform, () => drawMeshes(gl));
-	OccluderFade.renderQuery(gl, _program$33.uniform, () => drawMeshes(gl), OccluderFade.QUERY.MODELS);
+	setAlphaTest(gl, uniform, 207, false, true);
+	OccluderFade.renderOpaque(gl, uniform, () => drawMeshes(gl, isOpaque$1));
+	setAlphaTest(gl, uniform, 1, false, false);
+	OccluderFade.renderQuery(gl, uniform, () => drawMeshes(gl), OccluderFade.QUERY.MODELS);
 	unbind(gl);
+}
+/**
+* Render the models' alpha queue (TGA/PNG textures), after the sprites as the client draws it
+*
+* @param {object} gl context
+* @param {mat4} modelView
+* @param {mat4} projection
+* @param {mat3} normalMat
+* @param {object} fog structure
+* @param {object} light structure
+* @param {boolean} twoPass the RSW flag
+*/
+function renderAlpha$1(gl, modelView, projection, normalMat, fog, light, twoPass) {
+	const entries = [];
+	collectAlpha$1(gl, modelView, projection, normalMat, fog, light, entries);
+	drawSortedAlphaQueue(gl, twoPass, entries);
+}
+/**
+* Add the models' alpha parts (TGA/PNG textures) to this frame's alpha queue, each keyed on its view depth
+*
+* @param {object} gl context
+* @param {mat4} modelView
+* @param {mat4} projection
+* @param {mat3} normalMat
+* @param {object} fog structure
+* @param {object} light structure
+* @param {Array<object>} out the queue
+*/
+function collectAlpha$1(gl, modelView, projection, normalMat, fog, light, out) {
+	if (!_program$37) return;
+	const parts = _batchesReady ? _batches$1 : _objects;
+	_alphaOwner$1.gl = gl;
+	_alphaOwner$1.uniform = _program$37.uniform;
+	_alphaOwner$1.frame = {
+		modelView,
+		projection,
+		fog,
+		light
+	};
+	for (let i = 0, count = parts.length; i < count; ++i) {
+		const part = parts[i];
+		if (!part.alphaTexture || !_batchesReady && !part.complete) continue;
+		const p = part.sortPos;
+		if (!part.alphaEntry) part.alphaEntry = {
+			depth: 0,
+			flag: part.flag,
+			owner: _alphaOwner$1,
+			part
+		};
+		part.alphaEntry.depth = p ? viewDepth(modelView, p[0], p[1], p[2]) : 0;
+		out.push(part.alphaEntry);
+	}
+}
+function isOpaque$1(part) {
+	return !part.alphaTexture;
+}
+function isAlpha$1(part) {
+	return part.alphaTexture;
 }
 /**
 * Render the faded (see-through) part of the models, translucent.
@@ -87832,8 +88537,14 @@ function render$11(gl, modelView, projection, normalMat, fog, light) {
 */
 function renderFaded$1(gl, modelView, projection, normalMat, fog, light) {
 	if (!OccluderFade.needsBlendPass()) return;
+	const uniform = _program$37.uniform;
 	bind$1(gl, modelView, projection, fog, light);
-	OccluderFade.renderBlend(gl, _program$33.uniform, () => drawMeshes(gl));
+	OccluderFade.renderBlend(gl, uniform, () => {
+		setAlphaTest(gl, uniform, 207, false, true);
+		drawMeshes(gl, isOpaque$1);
+		setAlphaTest(gl, uniform, 1, false, false);
+		drawMeshes(gl, isAlpha$1);
+	});
 	unbind(gl);
 }
 /**
@@ -87841,96 +88552,2073 @@ function renderFaded$1(gl, modelView, projection, normalMat, fog, light) {
 *
 * @param {object} gl context
 */
-function free$5(gl) {
+function free$6(gl) {
 	let i, count;
 	if (_buffer$19) {
 		gl.deleteBuffer(_buffer$19);
 		_buffer$19 = null;
 	}
-	if (_program$33) {
-		gl.deleteProgram(_program$33);
-		_program$33 = null;
+	if (_program$37) {
+		gl.deleteProgram(_program$37);
+		_program$37 = null;
 	}
 	for (i = 0, count = _objects.length; i < count; ++i) gl.deleteTexture(_objects[i].texture);
 	_objects.length = 0;
-	_batches.length = 0;
+	_batches$1.length = 0;
 	_batchesReady = false;
 }
-var _program$33, _buffer$19, _objects, _batches, _batchesReady, _pendingTextures, Models_default;
+var _program$37, _buffer$19, _objects, _batches$1, _batchesReady, _pendingTextures$1, _alphaOwner$1, Models_default;
 var init_Models = __esmMin((() => {
 	init_Models$2();
 	init_Models$1();
 	init_WebGL();
-	init_Map();
 	init_OccluderFade();
-	_program$33 = null;
+	init_ModelAlpha();
+	_program$37 = null;
 	_buffer$19 = null;
 	_objects = [];
-	_batches = [];
+	_batches$1 = [];
 	_batchesReady = false;
-	_pendingTextures = 0;
+	_pendingTextures$1 = 0;
+	_alphaOwner$1 = {
+		gl: null,
+		uniform: null,
+		frame: null,
+		begin() {
+			const { gl, frame } = this;
+			gl.bindVertexArray(null);
+			bind$1(gl, frame.modelView, frame.projection, frame.fog, frame.light);
+			OccluderFade.setUniforms(gl, this.uniform, OccluderFade.opaqueMode());
+		},
+		draw(part) {
+			this.gl.bindTexture(this.gl.TEXTURE_2D, part.texture);
+			this.gl.drawArrays(this.gl.TRIANGLES, part.vertOffset, part.vertCount);
+		},
+		end() {
+			unbind(this.gl);
+		}
+	};
 	Models_default = {
 		init: init$10,
 		render: render$11,
+		renderAlpha: renderAlpha$1,
+		collectAlpha: collectAlpha$1,
 		renderFaded: renderFaded$1,
-		free: free$5
+		free: free$6
 	};
 }));
 // src/Renderer/Map/AnimatedModels.vs?raw
 var AnimatedModels_default$2;
 var init_AnimatedModels$2 = __esmMin((() => {
-	AnimatedModels_default$2 = "#version 300 es  \r\nprecision highp float;  \r\n  \r\nin vec3 aPosition;  \r\nin vec3 aNormal;  \r\nin vec2 aTextureCoord;  \r\nin float aAlpha;  \r\nin float aMatrixIndex;  \r\n  \r\nout vec2 vTextureCoord;  \r\nout float vLightWeighting;  \r\nout float vAlpha;  \r\nout float vFogFactor;  \r\nout vec3 vWorldPos;  \r\n  \r\nuniform mat4 uModelViewMat;  \r\nuniform mat4 uProjectionMat;  \r\nuniform mat3 uNormalMat;  \r\n  \r\nuniform vec3 uLightDirection;  \r\nuniform float uLightOpacity;  \r\nuniform vec3 uLightAmbient;  \r\nuniform vec3 uLightDiffuse;  \r\n  \r\nuniform bool uFogUse;  \r\nuniform float uFogNear;  \r\nuniform float uFogFar;  \r\n  \r\nuniform highp sampler2D uMatrixTexture;  \r\n  \r\nmat4 fetchMatrix(int index) {  \r\n    int width = textureSize(uMatrixTexture, 0).x;  \r\n    int pixelIndex = index * 4;  \r\n    ivec2 base = ivec2(pixelIndex % width, pixelIndex / width);  \r\n    vec4 row0 = texelFetch(uMatrixTexture, base, 0);  \r\n    vec4 row1 = texelFetch(uMatrixTexture, base + ivec2(1, 0), 0);  \r\n    vec4 row2 = texelFetch(uMatrixTexture, base + ivec2(2, 0), 0);  \r\n    vec4 row3 = texelFetch(uMatrixTexture, base + ivec2(3, 0), 0);  \r\n    return mat4(row0, row1, row2, row3);  \r\n}  \r\n  \r\nvoid main(void) {  \r\n    mat4 M = fetchMatrix(int(aMatrixIndex));  \r\n    vec4 worldPos = M * vec4(aPosition, 1.0);  \r\n    vec4 position = uModelViewMat * worldPos;  \r\n    gl_Position = uProjectionMat * position;  \r\n  \r\n    vTextureCoord = aTextureCoord;  \r\n    vAlpha = aAlpha;  \r\n    vWorldPos = worldPos.xyz;  \r\n  \r\n    vec3 c0 = normalize(M[0].xyz);  \r\n    vec3 c1 = normalize(M[1].xyz);  \r\n    vec3 c2 = normalize(M[2].xyz);  \r\n    mat3 rotMat = mat3(c0, c1, c2);  \r\n    vec3 normal = normalize(rotMat * aNormal);  \r\n  \r\n    float lightWeight = max(dot(normal, uLightDirection), 0.0);  \r\n    vLightWeighting = (1.0 - uLightOpacity) + lightWeight * uLightOpacity;  \r\n  \r\n    if (uFogUse) {  \r\n        float depth = length(position.xyz);  \r\n        vFogFactor = clamp((uFogFar - depth) / (uFogFar - uFogNear), 0.0, 1.0);  \r\n    } else {  \r\n        vFogFactor = 1.0;  \r\n    }  \r\n}";
+	AnimatedModels_default$2 = "#version 300 es  \r\nprecision highp float;  \r\n  \r\nin vec3 aPosition;  \r\nin vec3 aNormal;  \r\nin vec2 aTextureCoord;  \r\nin float aAlpha;  \r\nin float aMatrixIndex;  \r\n  \r\nout vec2 vTextureCoord;  \r\nout vec3 vColor;\r\nout float vAlpha;  \r\nout float vFogFactor;  \r\nout vec3 vWorldPos;  \r\n  \r\nuniform mat4 uModelViewMat;  \r\nuniform mat4 uProjectionMat;  \r\nuniform mat3 uNormalMat;  \r\n  \r\nuniform vec3 uLightDirection;  \r\nuniform bool uUnlit;\r\nuniform vec3 uLightAmbient;  \r\nuniform vec3 uLightDiffuse;  \r\n  \r\nuniform bool uFogUse;  \r\nuniform float uFogNear;  \r\nuniform float uFogFar;  \r\n  \r\nuniform highp sampler2D uMatrixTexture;  \r\n// the frame-0 matrices: C3dActor::Assign animates to frame 0 and Prepare lights the model once from there\r\nuniform highp sampler2D uLitMatrixTexture;\r\n  \r\nmat4 fetchMatrix(highp sampler2D matrices, int index) {  \r\n    int width = textureSize(matrices, 0).x;  \r\n    int pixelIndex = index * 4;  \r\n    ivec2 base = ivec2(pixelIndex % width, pixelIndex / width);  \r\n    vec4 row0 = texelFetch(matrices, base, 0);  \r\n    vec4 row1 = texelFetch(matrices, base + ivec2(1, 0), 0);  \r\n    vec4 row2 = texelFetch(matrices, base + ivec2(2, 0), 0);  \r\n    vec4 row3 = texelFetch(matrices, base + ivec2(3, 0), 0);  \r\n    return mat4(row0, row1, row2, row3);  \r\n}  \r\n  \r\nvoid main(void) {  \r\n    mat4 M = fetchMatrix(uMatrixTexture, int(aMatrixIndex));  \r\n    // the placement's colour rides in the fourth row, which an affine matrix leaves 0\r\n    vec3 placement = vec3(M[0].w, M[1].w, M[2].w);\r\n    M[0].w = 0.0;\r\n    M[1].w = 0.0;\r\n    M[2].w = 0.0;\r\n    vec4 worldPos = M * vec4(aPosition, 1.0);  \r\n    vec4 position = uModelViewMat * worldPos;  \r\n    gl_Position = uProjectionMat * position;  \r\n  \r\n    vTextureCoord = aTextureCoord;  \r\n    // an alpha of 1.5 or more is alpha + 2: the vertex takes half the light (RSM.vertexAlpha)\r\n    float halved = step(1.5, aAlpha);\r\n    vAlpha = aAlpha - 2.0 * halved;\r\n    float shade = 1.0 - 0.5 * halved;\r\n    vWorldPos = worldPos.xyz;  \r\n  \r\n    mat4 L = fetchMatrix(uLitMatrixTexture, int(aMatrixIndex));\r\n    vec3 c0 = normalize(L[0].xyz);  \r\n    vec3 c1 = normalize(L[1].xyz);  \r\n    vec3 c2 = normalize(L[2].xyz);  \r\n    mat3 rotMat = mat3(c0, c1, c2);  \r\n    vec3 normal = normalize(rotMat * aNormal);  \r\n  \r\n    // C3dActor::Prepare's LitColor: min(dot x diffuse + ambient, 1), halved on a shaded vertex, times the placement\r\n    // colour; unlit models take the colour alone. The client reads the RSW light opacity and never uses it.\r\n    float lightWeight = max(dot(normal, uLightDirection), 0.0);  \r\n    vColor = uUnlit ? placement : min(lightWeight * uLightDiffuse + uLightAmbient, vec3(1.0)) * shade * placement;\r\n  \r\n    if (uFogUse) {  \r\n        float depth = length(position.xyz);  \r\n        vFogFactor = clamp((uFogFar - depth) / (uFogFar - uFogNear), 0.0, 1.0);  \r\n    } else {  \r\n        vFogFactor = 1.0;  \r\n    }  \r\n}";
 }));
 // src/Renderer/Map/AnimatedModels.fs?raw
 var AnimatedModels_default$1;
 var init_AnimatedModels$1 = __esmMin((() => {
-	AnimatedModels_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;  \r\nin float vLightWeighting;  \r\nin float vAlpha;  \r\nin vec3 vWorldPos;\r\nout vec4 fragColor;  \r\n  \r\nuniform sampler2D uDiffuse;  \r\n  \r\nuniform bool  uFogUse;  \r\nuniform float uFogNear;  \r\nuniform float uFogFar;  \r\nuniform vec3  uFogColor;  \r\n  \r\nuniform vec3  uLightAmbient;  \r\nuniform vec3  uLightDiffuse;  \r\nuniform float uLightOpacity;  \r\nuniform vec3  uLightEnv;\r\n\r\n// #include OccluderFade.glsl\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);  \r\n    if (textureSample.a == 0.0) {  \r\n        discard;  \r\n    }  \r\n\r\n    if (!occluderFade(vWorldPos, textureSample.a)) {\r\n        discard;\r\n    }\r\n  \r\n    vec3 color = (vLightWeighting * uLightDiffuse + uLightAmbient);  \r\n    textureSample.rgb *= clamp(color, 0.0, 1.0);  \r\n    textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);  \r\n    textureSample.a *= vAlpha;  \r\n  \r\n    fragColor = textureSample;  \r\n  \r\n    if (uFogUse) {  \r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;  \r\n        float fogFactor = smoothstep(uFogNear, uFogFar, depth);  \r\n        fragColor    = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);  \r\n    } \r\n}";
+	AnimatedModels_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;  \r\nin vec3 vColor;\r\nin float vAlpha;  \r\nin vec3 vWorldPos;\r\nout vec4 fragColor;  \r\n  \r\nuniform sampler2D uDiffuse;  \r\n  \r\nuniform bool  uFogUse;  \r\nuniform float uFogNear;  \r\nuniform float uFogFar;  \r\nuniform vec3  uFogColor;  \r\n  \r\nuniform vec3  uLightEnv;\r\n\r\n// The client's alpha test (CRendererDX9::DrawQueues / DrawAlphaQueues), on the texture's 8-bit alpha:\r\n// fragments under uAlphaRef go, or with uAlphaBelow only those under it stay (the two-pass queue's second pass).\r\n// uAlphaOpaque: the opaque queue, drawn without blending.\r\nuniform float uAlphaRef;\r\nuniform bool  uAlphaBelow;\r\nuniform bool  uAlphaOpaque;\r\n\r\n// #include OccluderFade.glsl\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);  \r\n    float alpha8 = floor(textureSample.a * 255.0 + 0.5);\r\n	if (alpha8 == 0.0 || (uAlphaBelow ? alpha8 >= uAlphaRef : alpha8 < uAlphaRef)) {\r\n		discard;\r\n	}\r\n	if (uAlphaOpaque) {\r\n		textureSample.a = 1.0;\r\n	}  \r\n\r\n    if (!occluderFade(vWorldPos, textureSample.a)) {\r\n        discard;\r\n    }\r\n  \r\n    textureSample.rgb *= vColor;\r\n    textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);  \r\n	// no RSM alpha: the client colours a model with its actor's alpha (C3dNode::Draw), 255 unless faded\r\n	fragColor = textureSample;  \r\n  \r\n    if (uFogUse) {  \r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;  \r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);  \r\n        fragColor    = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);  \r\n    } \r\n}";
+}));
+// src/Loaders/Model.js
+/**
+* Interpolate rotation keyframes using SLERP
+*
+* @param {Array} keyframes
+* @param {number} frame
+* @param {number} animLen
+* @returns {Array|null} quaternion or null
+*/
+function getRotationAtFrame$2(keyframes, frame, animLen) {
+	if (!keyframes || keyframes.length === 0) return null;
+	if (keyframes.length === 1) return keyframes[0].q;
+	let prev = keyframes[0];
+	let next = null;
+	for (let i = 0; i < keyframes.length; i++) {
+		if (keyframes[i].frame > frame) {
+			next = keyframes[i];
+			break;
+		}
+		prev = keyframes[i];
+	}
+	if (!next) return prev.q;
+	const frameDiff = next.frame - prev.frame;
+	if (frameDiff === 0) return prev.q;
+	const t = (frame - prev.frame) / frameDiff;
+	return slerpQuat$1(prev.q, next.q, t);
+}
+/**
+* SLERP quaternion interpolation
+*/
+function slerpQuat$1(q1, q2, t) {
+	const result = /* @__PURE__ */ new Float32Array(4);
+	let dot = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
+	let q2Sign = 1;
+	if (dot < 0) {
+		dot = -dot;
+		q2Sign = -1;
+	}
+	let scale0, scale1;
+	if (dot > .9995) {
+		scale0 = 1 - t;
+		scale1 = t * q2Sign;
+	} else {
+		const theta = Math.acos(dot);
+		const sinTheta = Math.sin(theta);
+		scale0 = Math.sin((1 - t) * theta) / sinTheta;
+		scale1 = Math.sin(t * theta) / sinTheta * q2Sign;
+	}
+	result[0] = scale0 * q1[0] + scale1 * q2[0];
+	result[1] = scale0 * q1[1] + scale1 * q2[1];
+	result[2] = scale0 * q1[2] + scale1 * q2[2];
+	result[3] = scale0 * q1[3] + scale1 * q2[3];
+	return result;
+}
+/**
+* Interpolate position keyframes
+*
+* @param {Array} keyframes
+* @param {number} frame
+* @param {number} animLen
+* @returns {Array|null} position or null
+*/
+function getPositionAtFrame$2(keyframes, frame, animLen) {
+	if (!keyframes || keyframes.length === 0) return null;
+	if (keyframes.length === 1) return [
+		keyframes[0].px,
+		keyframes[0].py,
+		keyframes[0].pz
+	];
+	let prev = keyframes[0];
+	let next = null;
+	for (let i = 0; i < keyframes.length; i++) {
+		if (keyframes[i].frame > frame) {
+			next = keyframes[i];
+			break;
+		}
+		prev = keyframes[i];
+	}
+	if (!next) return [
+		prev.px,
+		prev.py,
+		prev.pz
+	];
+	const frameDiff = next.frame - prev.frame;
+	if (frameDiff === 0) return [
+		prev.px,
+		prev.py,
+		prev.pz
+	];
+	const t = (frame - prev.frame) / frameDiff;
+	return [
+		prev.px + (next.px - prev.px) * t,
+		prev.py + (next.py - prev.py) * t,
+		prev.pz + (next.pz - prev.pz) * t
+	];
+}
+/**
+* Interpolate scale keyframes
+*
+* @param {Array} keyframes
+* @param {number} frame
+* @param {number} animLen
+* @returns {Array|null} scale or null
+*/
+function getScaleAtFrame$2(keyframes, frame, animLen) {
+	if (!keyframes || keyframes.length === 0) return null;
+	if (keyframes.length === 1) return keyframes[0].Scale;
+	let prev = keyframes[0];
+	let next = null;
+	for (let i = 0; i < keyframes.length; i++) {
+		if (keyframes[i].Frame > frame) {
+			next = keyframes[i];
+			break;
+		}
+		prev = keyframes[i];
+	}
+	if (!next) return prev.Scale;
+	const frameDiff = next.Frame - prev.Frame;
+	if (frameDiff === 0) return prev.Scale;
+	const t = (frame - prev.Frame) / frameDiff;
+	return [
+		prev.Scale[0] + (next.Scale[0] - prev.Scale[0]) * t,
+		prev.Scale[1] + (next.Scale[1] - prev.Scale[1]) * t,
+		prev.Scale[2] + (next.Scale[2] - prev.Scale[2]) * t
+	];
+}
+var vec3$6, mat3$4, mat4$21, Box, Node, RSM;
+var init_Model = __esmMin((() => {
+	init_BinaryReader();
+	init_gl_matrix();
+	vec3$6 = gl_matrix_default.vec3;
+	mat3$4 = gl_matrix_default.mat3;
+	mat4$21 = gl_matrix_default.mat4;
+	Box = class {
+		constructor() {
+			this.max = vec3$6.fromValues(-1e400, -1e400, -1e400);
+			this.min = vec3$6.fromValues(1e400, 1e400, 1e400);
+			this.offset = vec3$6.create();
+			this.range = vec3$6.create();
+			this.center = vec3$6.create();
+		}
+	};
+	Node = class {
+		/**
+		* Node Constructor
+		*
+		* @param {object} rsm
+		* @param {object} fp BinaryReader
+		* @param {boolean} only
+		*/
+		constructor(rsm, fp, only) {
+			let i, j, k, count;
+			const version = rsm.version;
+			let posKeyframes, scaleKeyFrames, textureKeyFrameGroup;
+			let textures = [];
+			this.main = rsm;
+			this.is_only = only;
+			if (version >= 2.2) {
+				this.name = fp.readBinaryString(fp.readLong());
+				this.parentname = fp.readBinaryString(fp.readLong());
+			} else {
+				this.name = fp.readBinaryString(40);
+				this.parentname = fp.readBinaryString(40);
+			}
+			count = fp.readLong();
+			textures = new Array(count);
+			for (i = 0; i < count; i++) textures[i] = version >= 2.3 ? fp.readBinaryString(fp.readLong()) : fp.readLong();
+			this.mat3 = [
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat()
+			];
+			this.offset = [
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat()
+			];
+			if (version >= 2.2) {
+				this.pos = [
+					0,
+					0,
+					0
+				];
+				this.rotangle = 0;
+				this.rotaxis = [
+					0,
+					0,
+					0
+				];
+				this.scale = [
+					1,
+					1,
+					1
+				];
+				this.flip = [
+					1,
+					-1,
+					1
+				];
+			} else {
+				this.pos = [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				];
+				this.rotangle = fp.readFloat();
+				this.rotaxis = [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				];
+				this.scale = [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				];
+				this.flip = [
+					1,
+					1,
+					1
+				];
+			}
+			count = fp.readLong();
+			const vertices = new Array(count);
+			for (i = 0; i < count; ++i) vertices[i] = [
+				fp.readFloat(),
+				fp.readFloat(),
+				fp.readFloat()
+			];
+			count = fp.readLong();
+			const tvertices = new Float32Array(count * 6);
+			for (i = 0, j = 0; i < count; ++i, j += 6) {
+				if (version >= 1.2) {
+					tvertices[j + 0] = fp.readUByte() / 255;
+					tvertices[j + 1] = fp.readUByte() / 255;
+					tvertices[j + 2] = fp.readUByte() / 255;
+					tvertices[j + 3] = fp.readUByte() / 255;
+				} else tvertices[j + 0] = tvertices[j + 1] = tvertices[j + 2] = tvertices[j + 3] = 1;
+				tvertices[j + 4] = fp.readFloat();
+				tvertices[j + 5] = fp.readFloat();
+			}
+			count = fp.readLong();
+			const faces = new Array(count);
+			for (i = 0; i < count; ++i) {
+				let len = -1;
+				if (version >= 2.2) len = fp.readLong();
+				faces[i] = {
+					vertidx: [
+						fp.readUShort(),
+						fp.readUShort(),
+						fp.readUShort()
+					],
+					tvertidx: [
+						fp.readUShort(),
+						fp.readUShort(),
+						fp.readUShort()
+					],
+					texid: fp.readUShort(),
+					padding: fp.readUShort(),
+					twoSide: fp.readLong()
+				};
+				if (version >= 1.2) {
+					faces[i].smoothGroup = fp.readLong();
+					if (len > 24) faces[i].smoothGroup_1 = fp.readLong();
+					if (len > 28) faces[i].smoothGroup_2 = fp.readLong();
+					if (len > 32) fp.seek(len - 32, SEEK_CUR);
+				}
+			}
+			if (version >= 1.6) {
+				count = fp.readLong();
+				scaleKeyFrames = new Array(count);
+				for (i = 0; i < count; i++) scaleKeyFrames[i] = {
+					Frame: fp.readLong(),
+					Scale: [
+						fp.readFloat(),
+						fp.readFloat(),
+						fp.readFloat()
+					],
+					Data: fp.readFloat()
+				};
+			}
+			count = fp.readLong();
+			const rotKeyframes = new Array(count);
+			for (i = 0; i < count; ++i) rotKeyframes[i] = {
+				frame: fp.readLong(),
+				q: [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				]
+			};
+			if (version >= 2.2) {
+				count = fp.readLong();
+				posKeyframes = new Array(count);
+				for (i = 0; i < count; ++i) posKeyframes[i] = {
+					frame: fp.readLong(),
+					px: fp.readFloat(),
+					py: fp.readFloat(),
+					pz: fp.readFloat(),
+					Data: fp.readLong()
+				};
+			}
+			if (version >= 2.3) {
+				count = fp.readLong();
+				textureKeyFrameGroup = new Array(count);
+				for (i = 0; i < count; ++i) {
+					const textureId = fp.readLong();
+					const amountTextureAnimations = fp.readLong();
+					if (!textureKeyFrameGroup[i]) textureKeyFrameGroup[i] = [];
+					if (!textureKeyFrameGroup[i][textureId]) textureKeyFrameGroup[i][textureId] = [];
+					for (j = 0; j < amountTextureAnimations; ++j) {
+						const type = fp.readLong();
+						const amountFrames = fp.readLong();
+						if (!textureKeyFrameGroup[i][textureId][type]) textureKeyFrameGroup[i][textureId][type] = [];
+						for (k = 0; k < amountFrames; ++k) textureKeyFrameGroup[i][textureId][type].push({
+							frame: fp.readLong(),
+							offset: fp.readFloat()
+						});
+					}
+				}
+			}
+			this.box = new RSM.Box();
+			this.matrix = mat4$21.create();
+			this.textures = textures;
+			this.vertices = vertices;
+			this.tvertices = tvertices;
+			this.faces = faces;
+			this.rotKeyframes = rotKeyframes;
+			this.posKeyframes = posKeyframes;
+			this.scaleKeyFrames = scaleKeyFrames;
+			this.textureKeyFrameGroup = textureKeyFrameGroup;
+		}
+		/**
+		* Calculate node bounding box
+		*
+		* @param {mat4} _matrix
+		*/
+		calcBoundingBox(_matrix) {
+			let i, j, count;
+			const v = vec3$6.create();
+			const box = this.box;
+			const nodes = this.main.nodes;
+			const matrix = mat4$21.create();
+			const vertices = this.vertices;
+			const max = Math.max, min = Math.min;
+			let x, y, z;
+			mat4$21.copy(this.matrix, _matrix);
+			if (this.baseMatrix) mat4$21.multiply(this.matrix, this.matrix, this.baseMatrix);
+			mat4$21.translate(this.matrix, this.matrix, this.pos);
+			if (!this.rotKeyframes.length) mat4$21.rotate(this.matrix, this.matrix, this.rotangle, this.rotaxis);
+			else mat4$21.rotateQuat(this.matrix, this.matrix, this.rotKeyframes[0].q);
+			mat4$21.scale(this.matrix, this.matrix, this.scale);
+			mat4$21.copy(matrix, this.matrix);
+			if (!this.is_only) mat4$21.translate(matrix, matrix, this.offset);
+			mat4$21.multiply(matrix, matrix, mat3$4.toMat4(this.mat3));
+			for (i = 0, count = vertices.length; i < count; ++i) {
+				x = vertices[i][0];
+				y = vertices[i][1];
+				z = vertices[i][2];
+				v[0] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+				v[1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+				v[2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
+				for (j = 0; j < 3; j++) {
+					box.min[j] = min(v[j], box.min[j]);
+					box.max[j] = max(v[j], box.max[j]);
+				}
+			}
+			for (i = 0; i < 3; i++) {
+				box.offset[i] = (box.max[i] + box.min[i]) / 2;
+				box.range[i] = (box.max[i] - box.min[i]) / 2;
+				box.center[i] = box.min[i] + box.range[i];
+			}
+			for (i = 0, count = nodes.length; i < count; ++i) {
+				if (this.absoluteTransform) break;
+				if (nodes[i].parentname === this.name && this.name !== this.parentname) nodes[i].calcBoundingBox(this.matrix);
+			}
+		}
+		/**
+		* Compile Node
+		*
+		* @param {mat4} instance_matrix
+		*/
+		compile(instance_matrix) {
+			const modelViewMat = mat4$21.create();
+			const normalMat = mat4$21.create();
+			const textures = this.textures;
+			const faces = this.faces;
+			const vertices = this.vertices;
+			const mesh = {};
+			const mesh_size = [];
+			const shadeGroup = new Array(32);
+			const shadeGroupUsed = new Array(32);
+			let i, x, y, z, count;
+			const matrix = mat4$21.create();
+			mat4$21.identity(matrix);
+			mat4$21.translate(matrix, matrix, [
+				-this.main.box.center[0],
+				-this.main.box.max[1],
+				-this.main.box.center[2]
+			]);
+			mat4$21.multiply(matrix, matrix, this.matrix);
+			if (!this.is_only) mat4$21.translate(matrix, matrix, this.offset);
+			mat4$21.multiply(matrix, matrix, mat3$4.toMat4(this.mat3));
+			mat4$21.multiply(modelViewMat, instance_matrix, matrix);
+			mat4$21.extractRotation(normalMat, modelViewMat);
+			count = vertices.length;
+			const vert = new Float32Array(count * 3);
+			for (i = 0; i < count; ++i) {
+				x = vertices[i][0];
+				y = vertices[i][1];
+				z = vertices[i][2];
+				vert[i * 3 + 0] = modelViewMat[0] * x + modelViewMat[4] * y + modelViewMat[8] * z + modelViewMat[12];
+				vert[i * 3 + 1] = modelViewMat[1] * x + modelViewMat[5] * y + modelViewMat[9] * z + modelViewMat[13];
+				vert[i * 3 + 2] = modelViewMat[2] * x + modelViewMat[6] * y + modelViewMat[10] * z + modelViewMat[14];
+			}
+			const face_normal = new Float32Array(faces.length * 3);
+			for (i = 0, count = textures.length; i < count; ++i) mesh_size[textures[i]] = 0;
+			for (i = 0, count = faces.length; i < count; ++i) mesh_size[textures[faces[i].texid]]++;
+			for (i = 0, count = textures.length; i < count; ++i) mesh[textures[i]] = new Float32Array(mesh_size[textures[i]] * 9 * 3);
+			switch (this.main.shadeType) {
+				default:
+				case RSM.SHADING.NONE:
+					this.calcNormal_NONE(face_normal);
+					this.generate_mesh_FLAT(vert, face_normal, mesh);
+					break;
+				case RSM.SHADING.FLAT:
+					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
+					this.generate_mesh_FLAT(vert, face_normal, mesh);
+					break;
+				case RSM.SHADING.SMOOTH:
+					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
+					this.calcNormal_SMOOTH(face_normal, shadeGroupUsed, shadeGroup);
+					this.generate_mesh_SMOOTH(vert, shadeGroup, mesh);
+			}
+			return mesh;
+		}
+		/**
+		* Compile Node at a specific animation frame
+		*
+		* @param {mat4} instance_matrix
+		* @param {number} frame - Animation frame
+		* @param {number} animLen - Total animation length
+		*/
+		compileAtFrame(instance_matrix, frame, animLen) {
+			const modelViewMat = mat4$21.create();
+			const normalMat = mat4$21.create();
+			const textures = this.textures;
+			const faces = this.faces;
+			const vertices = this.vertices;
+			const mesh = {};
+			const mesh_size = [];
+			const shadeGroup = new Array(32);
+			const shadeGroupUsed = new Array(32);
+			let i, x, y, z, count;
+			const matrix = mat4$21.create();
+			mat4$21.identity(matrix);
+			mat4$21.translate(matrix, matrix, [
+				-this.main.box.center[0],
+				-this.main.box.max[1],
+				-this.main.box.center[2]
+			]);
+			const nodeMatrix = mat4$21.create();
+			mat4$21.identity(nodeMatrix);
+			if (this.baseMatrix) mat4$21.multiply(nodeMatrix, nodeMatrix, this.baseMatrix);
+			const animPos = getPositionAtFrame$2(this.posKeyframes, frame, animLen);
+			if (animPos) mat4$21.translate(nodeMatrix, nodeMatrix, animPos);
+			else mat4$21.translate(nodeMatrix, nodeMatrix, this.pos);
+			const animRot = getRotationAtFrame$2(this.rotKeyframes, frame, animLen);
+			if (animRot) mat4$21.rotateQuat(nodeMatrix, nodeMatrix, animRot);
+			else if (this.rotKeyframes && this.rotKeyframes.length > 0) mat4$21.rotateQuat(nodeMatrix, nodeMatrix, this.rotKeyframes[0].q);
+			else mat4$21.rotate(nodeMatrix, nodeMatrix, this.rotangle, this.rotaxis);
+			const animScale = getScaleAtFrame$2(this.scaleKeyFrames, frame, animLen);
+			if (animScale) mat4$21.scale(nodeMatrix, nodeMatrix, animScale);
+			else mat4$21.scale(nodeMatrix, nodeMatrix, this.scale);
+			mat4$21.multiply(matrix, matrix, nodeMatrix);
+			if (!this.is_only) mat4$21.translate(matrix, matrix, this.offset);
+			mat4$21.multiply(matrix, matrix, mat3$4.toMat4(this.mat3));
+			mat4$21.multiply(modelViewMat, instance_matrix, matrix);
+			mat4$21.extractRotation(normalMat, modelViewMat);
+			count = vertices.length;
+			const vert = new Float32Array(count * 3);
+			for (i = 0; i < count; ++i) {
+				x = vertices[i][0];
+				y = vertices[i][1];
+				z = vertices[i][2];
+				vert[i * 3 + 0] = modelViewMat[0] * x + modelViewMat[4] * y + modelViewMat[8] * z + modelViewMat[12];
+				vert[i * 3 + 1] = modelViewMat[1] * x + modelViewMat[5] * y + modelViewMat[9] * z + modelViewMat[13];
+				vert[i * 3 + 2] = modelViewMat[2] * x + modelViewMat[6] * y + modelViewMat[10] * z + modelViewMat[14];
+			}
+			const face_normal = new Float32Array(faces.length * 3);
+			for (i = 0, count = textures.length; i < count; ++i) mesh_size[textures[i]] = 0;
+			for (i = 0, count = faces.length; i < count; ++i) mesh_size[textures[faces[i].texid]]++;
+			for (i = 0, count = textures.length; i < count; ++i) mesh[textures[i]] = new Float32Array(mesh_size[textures[i]] * 9 * 3);
+			switch (this.main.shadeType) {
+				default:
+				case RSM.SHADING.NONE:
+					this.calcNormal_NONE(face_normal);
+					this.generate_mesh_FLAT(vert, face_normal, mesh);
+					break;
+				case RSM.SHADING.FLAT:
+					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
+					this.generate_mesh_FLAT(vert, face_normal, mesh);
+					break;
+				case RSM.SHADING.SMOOTH:
+					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
+					this.calcNormal_SMOOTH(face_normal, shadeGroupUsed, shadeGroup);
+					this.generate_mesh_SMOOTH(vert, shadeGroup, mesh);
+			}
+			return mesh;
+		}
+		/**
+		* Generate default normals
+		*
+		* @param {Float32Array[]} out
+		*/
+		calcNormal_NONE(out) {
+			let i, count;
+			for (i = 1, count = out.length; i < count; i += 3) out[i] = -1;
+		}
+		/**
+		* Generate FLAT normals
+		*
+		* @param {Float32Array[]} out
+		* @param {mat4} normalMat
+		* @param {Array} groupUsed
+		*/
+		calcNormal_FLAT(out, normalMat, groupUsed) {
+			let i, j, count;
+			let face;
+			const temp_vec = vec3$6.create();
+			const faces = this.faces;
+			const vertices = this.vertices;
+			for (i = 0, j = 0, count = faces.length; i < count; ++i, j += 3) {
+				face = faces[i];
+				vec3$6.calcNormal(vertices[face.vertidx[0]], vertices[face.vertidx[1]], vertices[face.vertidx[2]], temp_vec);
+				out[j] = normalMat[0] * temp_vec[0] + normalMat[4] * temp_vec[1] + normalMat[8] * temp_vec[2] + normalMat[12];
+				out[j + 1] = normalMat[1] * temp_vec[0] + normalMat[5] * temp_vec[1] + normalMat[9] * temp_vec[2] + normalMat[13];
+				out[j + 2] = normalMat[2] * temp_vec[0] + normalMat[6] * temp_vec[1] + normalMat[10] * temp_vec[2] + normalMat[14];
+				groupUsed[face.smoothGroup] = true;
+			}
+		}
+		/**
+		* Generate smooth normals
+		*
+		* @param {Float32Array[]} normal
+		* @param {Array} groupUsed
+		* @param {Array} group
+		*/
+		calcNormal_SMOOTH(normal, groupUsed, group) {
+			let i, j, k, l, v, x, y, z, len;
+			const size = this.vertices.length;
+			const faces = this.faces;
+			let face, norm;
+			const count = faces.length;
+			for (j = 0; j < 32; ++j) {
+				if (!groupUsed[j]) continue;
+				group[j] = new Float32Array(size * 3);
+				norm = group[j];
+				for (v = 0, l = 0; v < size; ++v, l += 3) {
+					x = 0;
+					y = 0;
+					z = 0;
+					for (i = 0, k = 0; i < count; ++i, k += 3) {
+						face = faces[i];
+						if (face.smoothGroup === j && (face.vertidx[0] === v || face.vertidx[1] === v || face.vertidx[2] === v)) {
+							x += normal[k];
+							y += normal[k + 1];
+							z += normal[k + 2];
+						}
+					}
+					len = 1 / Math.sqrt(x * x + y * y + z * z);
+					norm[l] = x * len;
+					norm[l + 1] = y * len;
+					norm[l + 2] = z * len;
+				}
+			}
+		}
+		/**
+		* Generate Mesh (with normals type FLAT)
+		*
+		* @param {Float32Array[]} vert
+		* @param {Float32Array[]} norm
+		* @param {Array} mesh
+		*/
+		generate_mesh_FLAT(vert, norm, mesh) {
+			let a, b, o, i, j, k, t, count;
+			const faces = this.faces;
+			const textures = this.textures;
+			const tver = this.tvertices;
+			const alpha = this.main.alpha;
+			const shadeType = this.main.shadeType;
+			const offset = [];
+			let face, idx, tidx, out;
+			for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
+			for (i = 0, o = 0, k = 0, count = faces.length; i < count; ++i, k += 3) {
+				face = faces[i];
+				idx = face.vertidx;
+				tidx = face.tvertidx;
+				t = textures[face.texid];
+				out = mesh[t];
+				o = offset[t];
+				for (j = 0; j < 3; j++, o += 9) {
+					a = idx[j] * 3;
+					b = tidx[j] * 6;
+					out[o + 0] = vert[a + 0];
+					out[o + 1] = vert[a + 1];
+					out[o + 2] = vert[a + 2];
+					out[o + 3] = norm[k + 0];
+					out[o + 4] = norm[k + 1];
+					out[o + 5] = norm[k + 2];
+					out[o + 6] = tver[b + 4];
+					out[o + 7] = tver[b + 5];
+					out[o + 8] = RSM.vertexAlpha(alpha, tver, tidx[j], shadeType);
+				}
+				offset[t] = o;
+			}
+		}
+		/**
+		* Generate Mesh (with normals type SMOOTH)
+		*
+		* @param {Float32Array[]} vert
+		* @param {Array} shadeGroup
+		* @param {Array} mesh
+		*/
+		generate_mesh_SMOOTH(vert, shadeGroup, mesh) {
+			let a, b, o, i, j, t, count;
+			const faces = this.faces;
+			const textures = this.textures;
+			const tver = this.tvertices;
+			const alpha = this.main.alpha;
+			const shadeType = this.main.shadeType;
+			const offset = [];
+			let norm, face, idx, tidx, out;
+			for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
+			for (i = 0, o = 0, count = faces.length; i < count; ++i) {
+				face = faces[i];
+				norm = shadeGroup[face.smoothGroup];
+				idx = face.vertidx;
+				tidx = face.tvertidx;
+				t = textures[face.texid];
+				out = mesh[t];
+				o = offset[t];
+				for (j = 0; j < 3; j++, o += 9) {
+					a = idx[j] * 3;
+					b = tidx[j] * 6;
+					out[o + 0] = vert[a + 0];
+					out[o + 1] = vert[a + 1];
+					out[o + 2] = vert[a + 2];
+					out[o + 3] = norm[a + 0];
+					out[o + 4] = norm[a + 1];
+					out[o + 5] = norm[a + 2];
+					out[o + 6] = tver[b + 4];
+					out[o + 7] = tver[b + 5];
+					out[o + 8] = RSM.vertexAlpha(alpha, tver, tidx[j], shadeType);
+				}
+				offset[t] = o;
+			}
+		}
+	};
+	RSM = class RSM {
+		constructor(data) {
+			if (data) this.load(data);
+		}
+		/**
+		* Model Shading type
+		*/
+		static SHADING = {
+			NONE: 0,
+			FLAT: 1,
+			SMOOTH: 2
+		};
+		/**
+		* Bounding Box
+		*/
+		static Box = Box;
+		/**
+		* A mesh vertex's alpha, carrying C3dNode::Prepare's half light: a lit (flat or smooth) model takes
+		* half the light at a texture vertex whose colour is not 0. The model shaders read an alpha of 1.5 or
+		* more as that flag (alpha + 2), which keeps the mesh at 9 floats a vertex.
+		*
+		* @param {number} alpha model alpha (0-1)
+		* @param {Float32Array} tvertices texture vertices, 6 floats each (colour bytes / 255, u, v)
+		* @param {number} index texture vertex index
+		* @param {number} shadeType RSM.SHADING
+		* @returns {number}
+		*/
+		static vertexAlpha(alpha, tvertices, index, shadeType) {
+			const b = index * 6;
+			const coloured = tvertices[b] || tvertices[b + 1] || tvertices[b + 2] || tvertices[b + 3];
+			return shadeType !== RSM.SHADING.NONE && coloured ? alpha + 2 : alpha;
+		}
+		/**
+		* Loading RSM file
+		*
+		* @param {ArrayBuffer} data
+		*/
+		load(data) {
+			let i, count;
+			let posKeyframes;
+			let mainNodeName = null;
+			const textures = [];
+			const additionalTextures = [];
+			const fp = new BinaryReader(data);
+			const header = fp.readBinaryString(4);
+			if (header !== "GRSM" && header !== "GRSX") throw new Error(`RSM::load() - Incorrect header "${header}", must be "GRSM"`);
+			const major = fp.readByte();
+			const minor = fp.readByte();
+			this.version = major + minor / 10;
+			if (major === 2) {
+				this.loadRsm2(fp, minor);
+				return;
+			}
+			this.animLen = fp.readLong();
+			this.shadeType = fp.readLong();
+			this.main_node = null;
+			this.alpha = this.version >= 1.4 ? fp.readUByte() / 255 : 1;
+			if (this.version >= 2.3) {
+				this.frameRatePerSecond = fp.readFloat();
+				count = fp.readLong();
+				for (i = 0; i < count; i++) textures.push(fp.readBinaryString(fp.readLong()));
+			} else if (this.version >= 2.2) {
+				this.frameRatePerSecond = fp.readFloat();
+				count = fp.readLong();
+				for (i = 0; i < count; ++i) additionalTextures.push(fp.readBinaryString(fp.readLong()));
+				count = fp.readLong();
+				for (i = 0; i < count; i++) textures.push(fp.readBinaryString(fp.readLong()));
+			} else {
+				fp.seek(16, SEEK_CUR);
+				count = fp.readLong();
+				for (i = 0; i < count; ++i) additionalTextures.push(fp.readBinaryString(40));
+				mainNodeName = fp.readBinaryString(40);
+				textures.push(mainNodeName);
+			}
+			count = fp.readLong();
+			const nodes = new Array(count);
+			if (nodes.length === 0) throw new Error("RSM::load() - Model contains no nodes");
+			for (i = 0; i < count; ++i) {
+				nodes[i] = new RSM.Node(this, fp, count === 1);
+				if (mainNodeName && nodes[i].name === mainNodeName) this.main_node = nodes[i];
+			}
+			if (this.main_node === null) this.main_node = nodes[0];
+			if (this.version < 1.6) {
+				count = fp.readLong();
+				posKeyframes = new Array(count);
+				for (i = 0; i < count; ++i) posKeyframes[i] = {
+					frame: fp.readLong(),
+					px: fp.readFloat(),
+					py: fp.readFloat(),
+					pz: fp.readFloat(),
+					data: fp.readFloat()
+				};
+				this.posKeyframes = posKeyframes;
+			} else this.posKeyframes = [];
+			count = fp.offset >= fp.length ? 0 : fp.readLong();
+			const volumebox = new Array(count);
+			for (i = 0; i < count; ++i) volumebox[i] = {
+				size: [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				],
+				pos: [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				],
+				rot: [
+					fp.readFloat(),
+					fp.readFloat(),
+					fp.readFloat()
+				],
+				flag: this.version >= 1.3 ? fp.readLong() : 0
+			};
+			this.textures = additionalTextures;
+			this.nodes = nodes;
+			if (this.version >= 2.3) {
+				for (i = 0; i < this.main_node.textures.length; i++) if (!this.textures.includes(this.main_node.textures[i])) {
+					const texture = this.main_node.textures[i];
+					this.textures.push(texture);
+					this.main_node.textures[i] = this.textures.indexOf(texture);
+				}
+				this.nodes.forEach((node) => {
+					for (i = 0; i < node.textures.length; i++) if (typeof node.textures[i] !== "number") {
+						const texture = node.textures[i];
+						if (!this.textures.includes(texture)) this.textures.push(texture);
+						node.textures[i] = this.textures.indexOf(texture);
+					}
+				});
+			}
+			this.volumebox = volumebox;
+			this.instances = [];
+			this.box = new RSM.Box();
+			this.calcBoundingBox();
+		}
+		/**
+		* Load an RSM2 model.
+		*
+		* RSM2 stores an absolute 3x4 world transform per node and uses
+		* length-prefixed strings. Versions 2.2 and 2.3 also use different face
+		* encodings, so they cannot be parsed by the legacy Node constructor.
+		* The transform is baked into the vertices here while retaining the
+		* existing Node/renderer mesh API.
+		*
+		* @param {object} fp BinaryReader
+		* @param {number} minor RSM2 minor version
+		*/
+		loadRsm2(fp, minor) {
+			let i;
+			const readString = () => fp.readBinaryString(fp.readLong());
+			this.animLen = fp.readLong();
+			this.shadeType = fp.readLong();
+			this.alpha = fp.readUByte() / 255;
+			this.frameRatePerSecond = fp.readFloat();
+			const sharedTextures = [];
+			if (minor <= 2) {
+				const textureCount = fp.readLong();
+				for (i = 0; i < textureCount; i++) sharedTextures.push(readString());
+			}
+			const rootNodeCount = fp.readLong();
+			const rootNodeNames = new Array(rootNodeCount);
+			for (i = 0; i < rootNodeCount; i++) rootNodeNames[i] = readString();
+			const nodeCount = fp.readLong();
+			const nodes = new Array(nodeCount);
+			const allTextures = sharedTextures.slice();
+			const addTexture = (texture) => {
+				let index = allTextures.indexOf(texture);
+				if (index === -1) {
+					index = allTextures.length;
+					allTextures.push(texture);
+				}
+				return index;
+			};
+			for (i = 0; i < nodeCount; i++) {
+				const name = readString();
+				const parentname = readString();
+				const textureCount = fp.readLong();
+				const nodeTextures = new Array(textureCount);
+				for (let j = 0; j < textureCount; j++) {
+					const texture = minor <= 2 ? sharedTextures[fp.readLong()] : readString();
+					nodeTextures[j] = addTexture(texture || "");
+				}
+				const transform = new Array(12);
+				for (let j = 0; j < transform.length; j++) transform[j] = fp.readFloat();
+				const vertexCount = fp.readLong();
+				const vertices = new Array(vertexCount);
+				for (let j = 0; j < vertexCount; j++) {
+					const x = fp.readFloat();
+					const y = fp.readFloat();
+					const z = fp.readFloat();
+					vertices[j] = [
+						x,
+						y,
+						z
+					];
+				}
+				const tvertexCount = fp.readLong();
+				const tvertices = new Float32Array(tvertexCount * 6);
+				for (let j = 0; j < tvertexCount; j++) {
+					const offset = j * 6;
+					tvertices[offset + 0] = fp.readUByte() / 255;
+					tvertices[offset + 1] = fp.readUByte() / 255;
+					tvertices[offset + 2] = fp.readUByte() / 255;
+					tvertices[offset + 3] = fp.readUByte() / 255;
+					tvertices[offset + 4] = fp.readFloat();
+					tvertices[offset + 5] = fp.readFloat();
+				}
+				const faceCount = fp.readLong();
+				const faces = new Array(faceCount);
+				for (let j = 0; j < faceCount; j++) {
+					let faceLength = 24;
+					if (minor >= 2) faceLength = fp.readLong();
+					const face = {
+						vertidx: [
+							fp.readUShort(),
+							fp.readUShort(),
+							fp.readUShort()
+						],
+						tvertidx: [
+							fp.readUShort(),
+							fp.readUShort(),
+							fp.readUShort()
+						],
+						texid: fp.readUShort(),
+						padding: fp.readUShort(),
+						twoSide: fp.readLong(),
+						smoothGroup: 0
+					};
+					if (minor === 1 || minor >= 2) face.smoothGroup = fp.readLong();
+					const consumed = minor >= 2 ? 24 : 24;
+					if (minor >= 2 && faceLength > consumed) fp.seek(faceLength - consumed, SEEK_CUR);
+					faces[j] = face;
+				}
+				const scaleCount = fp.readLong();
+				const scaleKeyFrames = new Array(scaleCount);
+				for (let j = 0; j < scaleCount; j++) scaleKeyFrames[j] = {
+					Frame: fp.readLong(),
+					Scale: [
+						fp.readFloat(),
+						fp.readFloat(),
+						fp.readFloat()
+					],
+					Data: fp.readFloat()
+				};
+				const rotationCount = fp.readLong();
+				const rotationKeyFrames = new Array(rotationCount);
+				for (let j = 0; j < rotationCount; j++) rotationKeyFrames[j] = {
+					frame: fp.readLong(),
+					q: [
+						fp.readFloat(),
+						fp.readFloat(),
+						fp.readFloat(),
+						fp.readFloat()
+					]
+				};
+				const positionCount = fp.readLong();
+				const positionKeyFrames = new Array(positionCount);
+				for (let j = 0; j < positionCount; j++) positionKeyFrames[j] = {
+					frame: fp.readLong(),
+					px: fp.readFloat(),
+					py: fp.readFloat(),
+					pz: fp.readFloat(),
+					Data: fp.readLong()
+				};
+				const textureAnimations = {};
+				if (minor === 3) {
+					const uvAnimationCount = fp.readLong();
+					for (let j = 0; j < uvAnimationCount; j++) {
+						const slot = fp.readLong();
+						const channels = textureAnimations[slot] || (textureAnimations[slot] = {});
+						const typeCount = fp.readLong();
+						for (let k = 0; k < typeCount; k++) {
+							const channel = fp.readLong();
+							const keys = channels[channel] || (channels[channel] = []);
+							const keyCount = fp.readLong();
+							for (let key = 0; key < keyCount; key++) keys.push({
+								frame: fp.readLong(),
+								value: fp.readFloat()
+							});
+						}
+					}
+				}
+				const node = Object.create(Node.prototype);
+				node.main = this;
+				node.is_only = true;
+				node.name = name;
+				node.parentname = parentname || null;
+				node.textures = nodeTextures;
+				node.mat3 = [
+					1,
+					0,
+					0,
+					0,
+					1,
+					0,
+					0,
+					0,
+					1
+				];
+				node.offset = [
+					0,
+					0,
+					0
+				];
+				node.pos = [
+					0,
+					0,
+					0
+				];
+				node.rotangle = 0;
+				node.rotaxis = [
+					0,
+					0,
+					0
+				];
+				node.scale = [
+					1,
+					1,
+					1
+				];
+				node.flip = [
+					1,
+					-1,
+					1
+				];
+				node.box = new RSM.Box();
+				node.matrix = mat4$21.create();
+				node.vertices = vertices;
+				node.tvertices = tvertices;
+				node.faces = faces;
+				node.rotKeyframes = rotationKeyFrames;
+				node.posKeyframes = positionKeyFrames;
+				node.scaleKeyFrames = scaleKeyFrames;
+				node.textureKeyFrameGroup = [];
+				node.textureAnimations = textureAnimations;
+				node.absoluteTransform = true;
+				node.baseMatrix = mat4$21.create();
+				node.baseMatrix[0] = transform[0];
+				node.baseMatrix[1] = transform[1];
+				node.baseMatrix[2] = transform[2];
+				node.baseMatrix[4] = transform[3];
+				node.baseMatrix[5] = transform[4];
+				node.baseMatrix[6] = transform[5];
+				node.baseMatrix[8] = transform[6];
+				node.baseMatrix[9] = transform[7];
+				node.baseMatrix[10] = transform[8];
+				node.baseMatrix[12] = transform[9];
+				node.baseMatrix[13] = transform[10];
+				node.baseMatrix[14] = transform[11];
+				nodes[i] = node;
+			}
+			if (fp.offset + 4 <= fp.length) {
+				const volumeBoxCount = fp.readLong();
+				const remaining = fp.length - fp.offset;
+				const volumeBoxSize = remaining === volumeBoxCount * 40 || remaining < volumeBoxCount * 232 ? 40 : 232;
+				if (volumeBoxCount >= 0 && fp.offset + volumeBoxCount * volumeBoxSize <= fp.length) fp.seek(volumeBoxCount * volumeBoxSize, SEEK_CUR);
+			}
+			this.textures = allTextures;
+			this.nodes = nodes;
+			if (nodes.length === 0) throw new Error("RSM::load() - Model contains no nodes");
+			this.main_node = rootNodeNames.map((name) => nodes.find((node) => node.name === name)).find(Boolean) || nodes[0];
+			this.posKeyframes = [];
+			this.volumebox = [];
+			this.instances = [];
+			this.box = new RSM.Box();
+			this.calcBoundingBox();
+		}
+		/**
+		* Create a model instance
+		*
+		* @param {object} model
+		* @param {number} width
+		* @param {number} height
+		*/
+		createInstance(model, width, height) {
+			const matrix = mat4$21.create();
+			mat4$21.identity(matrix);
+			mat4$21.translate(matrix, matrix, [
+				model.position[0] + width,
+				model.position[1],
+				model.position[2] + height
+			]);
+			mat4$21.rotateZ(matrix, matrix, model.rotation[2] / 180 * Math.PI);
+			mat4$21.rotateX(matrix, matrix, model.rotation[0] / 180 * Math.PI);
+			mat4$21.rotateY(matrix, matrix, model.rotation[1] / 180 * Math.PI);
+			mat4$21.scale(matrix, matrix, model.scale);
+			if (this.main_node.main.version >= 2) {
+				mat4$21.scale(matrix, matrix, this.main_node.flip);
+				mat4$21.translate(matrix, matrix, this.main_node.offset);
+				mat4$21.translate(matrix, matrix, [
+					0,
+					this.box.range[1],
+					0
+				]);
+				mat4$21.translate(matrix, matrix, this.box.offset);
+			}
+			this.instances.push(matrix);
+			if (!this.instancePlayback) this.instancePlayback = [];
+			const speed = Number(model.animSpeed);
+			this.instancePlayback.push({
+				type: model.animType | 0,
+				speed: speed > 0 && speed <= 100 ? speed : 1
+			});
+			if (!this.instanceFlags) this.instanceFlags = [];
+			this.instanceFlags.push(model.UnknownByte ? 1 : 0);
+			if (!this.instanceColors) this.instanceColors = [];
+			this.instanceColors.push(model.UnknownByte2 === void 0 ? -1 : model.UnknownByte2);
+		}
+		/**
+		* Calculate model bounding box
+		*/
+		calcBoundingBox() {
+			let i, j;
+			const box = this.box;
+			const matrix = mat4$21.create();
+			const nodes = this.nodes;
+			const min = Math.min, max = Math.max;
+			const count = nodes.length;
+			mat4$21.identity(matrix);
+			if (this.main_node.absoluteTransform) for (j = 0; j < count; ++j) nodes[j].calcBoundingBox(matrix);
+			else this.main_node.calcBoundingBox(matrix);
+			for (i = 0; i < 3; ++i) {
+				for (j = 0; j < count; ++j) {
+					box.max[i] = max(box.max[i], nodes[j].box.max[i]);
+					box.min[i] = min(box.min[i], nodes[j].box.min[i]);
+				}
+				box.offset[i] = (box.max[i] + box.min[i]) / 2;
+				box.range[i] = (box.max[i] - box.min[i]) / 2;
+				box.center[i] = box.min[i] + box.range[i];
+			}
+		}
+		/**
+		* Compile Model
+		*/
+		compile() {
+			const nodes = this.nodes;
+			const instances = this.instances;
+			const node_count = nodes.length;
+			const instance_count = instances.length;
+			let i, j, k;
+			const meshes = new Array(node_count * instance_count);
+			for (i = 0, k = 0; i < node_count; ++i) for (j = 0; j < instance_count; ++j, k++) meshes[k] = nodes[i].compile(instances[j]);
+			return {
+				meshes,
+				textures: this.textures
+			};
+		}
+		/**
+		* Check if this model has animation keyframes
+		*
+		* @return {boolean}
+		*/
+		hasAnimation() {
+			if (this._hasanimation) return true;
+			for (let i = 0; i < this.nodes.length; i++) {
+				const node = this.nodes[i];
+				if (node.rotKeyframes && node.rotKeyframes.length > 0 || node.posKeyframes && node.posKeyframes.length > 0 || node.scaleKeyFrames && node.scaleKeyFrames.length > 0 || node.textureAnimations && Object.keys(node.textureAnimations).length > 0) {
+					this._hasanimation = true;
+					return true;
+				}
+			}
+			return false;
+		}
+		static Node = Node;
+		/**
+		* Compile Model at a specific animation frame
+		*
+		* @param {number} frame - Animation frame
+		*/
+		compileAtFrame(frame) {
+			const nodes = this.nodes;
+			const instances = this.instances;
+			const animLen = this.animLen || 1;
+			const node_count = nodes.length;
+			const instance_count = instances.length;
+			let i, j, k;
+			const meshes = new Array(node_count * instance_count);
+			for (i = 0, k = 0; i < node_count; ++i) for (j = 0; j < instance_count; ++j, k++) meshes[k] = nodes[i].compileAtFrame(instances[j], frame, animLen);
+			return {
+				meshes,
+				textures: this.textures
+			};
+		}
+	};
+}));
+// src/Renderer/Map/ModelLighting.js
+/**
+* The RSW placement colour as r, g, b in 0..1
+*
+* @param {number} value the record's int (B, G, R, A bytes, low to high)
+* @returns {number[]} rgb
+*/
+function placementColor(value) {
+	const v = value | 0;
+	return [
+		(v >>> 16 & 255) / 255,
+		(v >>> 8 & 255) / 255,
+		(v & 255) / 255
+	];
+}
+var init_ModelLighting = __esmMin((() => {
+	init_gl_matrix();
+	gl_matrix_default.mat4;
+}));
+// src/Renderer/Effects/RsmEffect.vs?raw
+var RsmEffect_default$1;
+var init_RsmEffect$2 = __esmMin((() => {
+	RsmEffect_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec3 aVertexNormal;\r\nin vec2 aTextureCoord;\r\nin float aAlpha;\r\n\r\nout vec2 vTextureCoord;\r\nout float vLightWeighting;\r\nout float vAlpha;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uModelMat;\r\nuniform mat3 uNodeNormalMat;\r\nuniform float uApplyNodeNormal;\r\n\r\nuniform vec3 uLightDirection;\r\nuniform mat3 uNormalMat;\r\n\r\nuniform vec3 uPosition;\r\nuniform float uSize;\r\n\r\nvoid main(void) {\r\n\r\n	vec4 position  = vec4(uPosition.x + 0.55, -uPosition.z - 0.5, uPosition.y, 1.0);\r\n	vec3 wp = (uModelMat * vec4(aPosition, 1.0)).xyz;  \r\n	position += vec4(wp.x * uSize, wp.y * -uSize, wp.z * uSize, 0.0);\r\n\r\n	gl_Position	 = uProjectionMat * uModelViewMat * position;\r\n\r\n	vTextureCoord   = aTextureCoord;\r\n	vAlpha		  = aAlpha;\r\n\r\n	vec4 lDirection  = uModelViewMat * vec4( uLightDirection, 0.0);\r\n	vec3 dirVector   = normalize(lDirection.xyz);\r\n	vec3 worldNormal = uApplyNodeNormal > 0.5 ? (uNodeNormalMat * aVertexNormal) : aVertexNormal;\r\n	vec3 viewNormal  = uNormalMat * worldNormal;\r\n	float dotProduct = dot( viewNormal, dirVector );\r\n	vLightWeighting  = max( dotProduct, 0.5 );\r\n}";
+}));
+// src/Renderer/Effects/RsmEffect.fs?raw
+var RsmEffect_default;
+var init_RsmEffect$1 = __esmMin((() => {
+	RsmEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vLightWeighting;\r\nin float vAlpha;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3  uLightAmbient;\r\nuniform vec3  uLightDiffuse;\r\nuniform float uLightOpacity;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample  = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n	if (textureSample.a == 0.0) {\r\n		discard;\r\n	}\r\n\r\n	vec3 Ambient	= uLightAmbient * uLightOpacity;\r\n	vec3 Diffuse	= uLightDiffuse * vLightWeighting;\r\n	vec4 LightColor = vec4( Ambient + Diffuse, 1.0);\r\n\r\n	fragColor	= textureSample * clamp(LightColor, 0.0, 1.0);\r\n	fragColor.a *= vAlpha;\r\n\r\n	if (uFogUse) {\r\n		float depth	 = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor	= mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n	}\r\n}";
+}));
+// src/Renderer/Effects/RsmEffect.js
+/**
+* Create a per-effect scratchpad context to avoid shared mutable state
+* across effect instances.
+*/
+function createScratch() {
+	return {
+		matrix: mat4$19.create(),
+		nodeMatrix: mat4$19.create(),
+		mat4Node: mat4$19.create(),
+		quat: quat$1.create(),
+		vec3Pos: vec3$5.create(),
+		vec3Scale: vec3$5.create(),
+		vec3BoxCenter: vec3$5.create(),
+		normalMat: mat4$19.create(),
+		tempVec: vec3$5.create()
+	};
+}
+/**
+* Interpolate between two quaternions using SLERP
+*/
+function slerpQuat(ctx, q1, q2, t) {
+	quat$1.slerp(ctx.quat, q1, q2, t);
+	return ctx.quat;
+}
+/**
+* Interpolate between two vec3 using linear interpolation
+*/
+function lerpVec3(ctx, v1, v2, t) {
+	vec3$5.lerp(ctx.vec3Scale, v1, v2, t);
+	return ctx.vec3Scale;
+}
+/**
+* Get rotation at a specific frame from keyframes
+*/
+function getRotationAtFrame$1(ctx, rotKeyframes, frame, animLen) {
+	if (!rotKeyframes || rotKeyframes.length === 0) return null;
+	if (rotKeyframes.length === 1) return rotKeyframes[0].q;
+	let prevIdx = 0;
+	let nextIdx = 0;
+	for (let i = 0; i < rotKeyframes.length; i++) {
+		if (rotKeyframes[i].frame <= frame) prevIdx = i;
+		if (rotKeyframes[i].frame >= frame) {
+			nextIdx = i;
+			break;
+		}
+	}
+	if (nextIdx === 0 || rotKeyframes[nextIdx].frame < frame) {
+		prevIdx = rotKeyframes.length - 1;
+		nextIdx = 0;
+	}
+	if (prevIdx === nextIdx) return rotKeyframes[prevIdx].q;
+	const prevFrame = rotKeyframes[prevIdx].frame;
+	let nextFrame = rotKeyframes[nextIdx].frame;
+	if (nextFrame < prevFrame) nextFrame += animLen;
+	if (frame < prevFrame) frame += animLen;
+	let t = nextFrame - prevFrame > 0 ? (frame - prevFrame) / (nextFrame - prevFrame) : 0;
+	t = Math.max(0, Math.min(1, t));
+	return slerpQuat(ctx, rotKeyframes[prevIdx].q, rotKeyframes[nextIdx].q, t);
+}
+/**
+* A C3dNodeV1's rotation keys as the client samples them (LegacyRotationTrack::Sample, ModelAnimation.cpp): the pair
+* around the frame by an amount it does not clamp (a frame before the second key extrapolates from the first two:
+* a trap's frame 3), and no rotation past the last key, with ModelRotationKey::Interpolate's weights
+*
+* @return {Float32Array|null} null for no rotation
+*/
+function getClientRotationAtFrame(ctx, keys, frame) {
+	if (keys.length === 1) return keys[0].q;
+	let next = 1;
+	while (next < keys.length && !(keys[next].frame > frame)) next++;
+	if (next === keys.length) return null;
+	const a = keys[next - 1].q;
+	const b = keys[next].q;
+	if (a[3] === 1 && b[3] === 1) return null;
+	const amount = Math.fround((frame - keys[next - 1].frame) / (keys[next].frame - keys[next - 1].frame));
+	let magnitude = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+	let flip = false;
+	if (magnitude < 0) {
+		magnitude = -magnitude;
+		flip = true;
+	}
+	let first, second;
+	if (1e-6 > 1 - magnitude) {
+		second = amount;
+		first = 1 - amount;
+	} else {
+		const angle = Math.acos(magnitude);
+		const denominator = Math.sin(angle);
+		const phase = angle * amount;
+		first = Math.sin(angle - phase) / denominator;
+		second = Math.sin(phase) / denominator;
+	}
+	if (flip) second = -second;
+	const out = ctx.quat;
+	for (let i = 0; i < 4; i++) out[i] = a[i] * first + b[i] * second;
+	return out;
+}
+/**
+* Get position at a specific frame from keyframes
+*/
+function getPositionAtFrame$1(ctx, posKeyframes, frame, animLen) {
+	if (!posKeyframes || posKeyframes.length === 0) return null;
+	if (posKeyframes.length === 1) {
+		ctx.vec3Pos[0] = posKeyframes[0].px;
+		ctx.vec3Pos[1] = posKeyframes[0].py;
+		ctx.vec3Pos[2] = posKeyframes[0].pz;
+		return ctx.vec3Pos;
+	}
+	let prevIdx = 0;
+	let nextIdx = 0;
+	for (let i = 0; i < posKeyframes.length; i++) {
+		if (posKeyframes[i].frame <= frame) prevIdx = i;
+		if (posKeyframes[i].frame >= frame) {
+			nextIdx = i;
+			break;
+		}
+	}
+	if (nextIdx === 0 || posKeyframes[nextIdx].frame < frame) {
+		prevIdx = posKeyframes.length - 1;
+		nextIdx = 0;
+	}
+	if (prevIdx === nextIdx) {
+		const kf = posKeyframes[prevIdx];
+		ctx.vec3Pos[0] = kf.px;
+		ctx.vec3Pos[1] = kf.py;
+		ctx.vec3Pos[2] = kf.pz;
+		return ctx.vec3Pos;
+	}
+	const prevFrame = posKeyframes[prevIdx].frame;
+	let nextFrame = posKeyframes[nextIdx].frame;
+	if (nextFrame < prevFrame) nextFrame += animLen;
+	if (frame < prevFrame) frame += animLen;
+	let t = nextFrame - prevFrame > 0 ? (frame - prevFrame) / (nextFrame - prevFrame) : 0;
+	t = Math.max(0, Math.min(1, t));
+	const p1 = posKeyframes[prevIdx];
+	const p2 = posKeyframes[nextIdx];
+	ctx.vec3Pos[0] = p1.px + (p2.px - p1.px) * t;
+	ctx.vec3Pos[1] = p1.py + (p2.py - p1.py) * t;
+	ctx.vec3Pos[2] = p1.pz + (p2.pz - p1.pz) * t;
+	return ctx.vec3Pos;
+}
+/**
+* Get scale at a specific frame from keyframes
+*/
+function getScaleAtFrame$1(ctx, scaleKeyFrames, frame, animLen) {
+	if (!scaleKeyFrames || scaleKeyFrames.length === 0) return null;
+	if (scaleKeyFrames.length === 1) return scaleKeyFrames[0].Scale;
+	let prevIdx = 0;
+	let nextIdx = 0;
+	for (let i = 0; i < scaleKeyFrames.length; i++) {
+		if (scaleKeyFrames[i].Frame <= frame) prevIdx = i;
+		if (scaleKeyFrames[i].Frame >= frame) {
+			nextIdx = i;
+			break;
+		}
+	}
+	if (nextIdx === 0 || scaleKeyFrames[nextIdx].Frame < frame) {
+		prevIdx = scaleKeyFrames.length - 1;
+		nextIdx = 0;
+	}
+	if (prevIdx === nextIdx) return scaleKeyFrames[prevIdx].Scale;
+	const prevFrame = scaleKeyFrames[prevIdx].Frame;
+	let nextFrame = scaleKeyFrames[nextIdx].Frame;
+	if (nextFrame < prevFrame) nextFrame += animLen;
+	if (frame < prevFrame) frame += animLen;
+	let t = nextFrame - prevFrame > 0 ? (frame - prevFrame) / (nextFrame - prevFrame) : 0;
+	t = Math.max(0, Math.min(1, t));
+	return lerpVec3(ctx, scaleKeyFrames[prevIdx].Scale, scaleKeyFrames[nextIdx].Scale, t);
+}
+/**
+* Calculate normals (NONE type)
+*/
+function calcNormal_NONE(out) {
+	for (let i = 1, count = out.length; i < count; i += 3) out[i] = -1;
+}
+/**
+* Calculate normals (FLAT type) - uses identity normalMat (local space)
+*/
+function calcNormal_FLAT(node, out, groupUsed, tempVec) {
+	let i, j, count;
+	let face;
+	const faces = node.faces;
+	const vertices = node.vertices;
+	for (i = 0, j = 0, count = faces.length; i < count; ++i, j += 3) {
+		face = faces[i];
+		vec3$5.calcNormal(vertices[face.vertidx[0]], vertices[face.vertidx[1]], vertices[face.vertidx[2]], tempVec);
+		out[j] = tempVec[0];
+		out[j + 1] = tempVec[1];
+		out[j + 2] = tempVec[2];
+		if (face.smoothGroup !== void 0) groupUsed[face.smoothGroup] = true;
+	}
+}
+/**
+* Calculate normals (SMOOTH type)
+*/
+function calcNormal_SMOOTH(node, normal, groupUsed, group) {
+	let i, j, k, l, v, x, y, z, len;
+	const size = node.vertices.length;
+	const faces = node.faces;
+	let face, norm;
+	const count = faces.length;
+	for (j = 0; j < 32; ++j) {
+		if (!groupUsed[j]) continue;
+		group[j] = new Float32Array(size * 3);
+		norm = group[j];
+		for (v = 0, l = 0; v < size; ++v, l += 3) {
+			x = 0;
+			y = 0;
+			z = 0;
+			for (i = 0, k = 0; i < count; ++i, k += 3) {
+				face = faces[i];
+				if (face.smoothGroup === j && (face.vertidx[0] === v || face.vertidx[1] === v || face.vertidx[2] === v)) {
+					x += normal[k];
+					y += normal[k + 1];
+					z += normal[k + 2];
+				}
+			}
+			len = 1 / Math.sqrt(x * x + y * y + z * z);
+			if (!isFinite(len)) len = 1;
+			norm[l] = x * len;
+			norm[l + 1] = y * len;
+			norm[l + 2] = z * len;
+		}
+	}
+}
+/**
+* Generate mesh (FLAT normals)
+*/
+function generate_mesh_FLAT(node, vert, norm, mesh) {
+	let a, b, o, i, j, k, t, count;
+	const faces = node.faces;
+	const textures = node.textures;
+	const tver = node.tvertices;
+	const alpha = node.main.alpha;
+	const offset = [];
+	let face, idx, tidx, out;
+	for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
+	for (i = 0, o = 0, k = 0, count = faces.length; i < count; ++i, k += 3) {
+		face = faces[i];
+		idx = face.vertidx;
+		tidx = face.tvertidx;
+		t = textures[face.texid];
+		out = mesh[t];
+		o = offset[t];
+		for (j = 0; j < 3; j++, o += 9) {
+			a = idx[j] * 3;
+			b = tidx[j] * 6;
+			out[o + 0] = vert[a + 0];
+			out[o + 1] = vert[a + 1];
+			out[o + 2] = vert[a + 2];
+			out[o + 3] = norm[k + 0];
+			out[o + 4] = norm[k + 1];
+			out[o + 5] = norm[k + 2];
+			out[o + 6] = tver[b + 4];
+			out[o + 7] = tver[b + 5];
+			out[o + 8] = alpha;
+		}
+		offset[t] = o;
+	}
+}
+/**
+* Generate mesh (SMOOTH normals)
+*/
+function generate_mesh_SMOOTH(node, vert, shadeGroup, mesh) {
+	let a, b, o, i, j, t, count;
+	const faces = node.faces;
+	const textures = node.textures;
+	const tver = node.tvertices;
+	const alpha = node.main.alpha;
+	const offset = [];
+	let norm, face, idx, tidx, out;
+	for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
+	for (i = 0, o = 0, count = faces.length; i < count; ++i) {
+		face = faces[i];
+		norm = shadeGroup[face.smoothGroup];
+		idx = face.vertidx;
+		tidx = face.tvertidx;
+		t = textures[face.texid];
+		out = mesh[t];
+		o = offset[t];
+		for (j = 0; j < 3; j++, o += 9) {
+			a = idx[j] * 3;
+			b = tidx[j] * 6;
+			out[o + 0] = vert[a + 0];
+			out[o + 1] = vert[a + 1];
+			out[o + 2] = vert[a + 2];
+			out[o + 3] = norm[a + 0];
+			out[o + 4] = norm[a + 1];
+			out[o + 5] = norm[a + 2];
+			out[o + 6] = tver[b + 4];
+			out[o + 7] = tver[b + 5];
+			out[o + 8] = alpha;
+		}
+		offset[t] = o;
+	}
+}
+/**
+* A node's transform at a frame, after its parent's: C3dNodeV1::Draw draws each child with its parent's transform
+* composed in (combined.Compose(this->transform, parent)), as the static Node.calcBoundingBox chains node.matrix.
+* Without it an animated model's child stood apart from its parent (Skid Trap's sign off its plank).
+*
+* @param {object} ctx scratch
+* @param {object} node
+* @param {mat4|null} parentMatrix the parent's transform at this frame
+* @param {number} frame
+* @param {number} animLen
+* @param {boolean} client the client's legacy key sampling (a trap's held frame, CSkill::ShowModel)
+* @param {mat4} nodeMatrix out
+*/
+function getNodeTransformAtFrame(ctx, node, parentMatrix, frame, animLen, client, nodeMatrix) {
+	if (parentMatrix) mat4$19.copy(nodeMatrix, parentMatrix);
+	else if (node._parentMatrix) mat4$19.copy(nodeMatrix, node._parentMatrix);
+	else mat4$19.identity(nodeMatrix);
+	if (node.baseMatrix) mat4$19.multiply(nodeMatrix, nodeMatrix, node.baseMatrix);
+	const animPos = getPositionAtFrame$1(ctx, node.posKeyframes, frame, animLen);
+	if (animPos) mat4$19.translate(nodeMatrix, nodeMatrix, animPos);
+	else mat4$19.translate(nodeMatrix, nodeMatrix, node.pos);
+	const legacyKeys = client && node.main.version < 2 && node.rotKeyframes && node.rotKeyframes.length > 0;
+	const animRot = legacyKeys ? getClientRotationAtFrame(ctx, node.rotKeyframes, frame) : getRotationAtFrame$1(ctx, node.rotKeyframes, frame, animLen);
+	if (animRot) mat4$19.rotateQuat(nodeMatrix, nodeMatrix, animRot);
+	else if (legacyKeys) {} else if (node.rotKeyframes && node.rotKeyframes.length > 0) mat4$19.rotateQuat(nodeMatrix, nodeMatrix, node.rotKeyframes[0].q);
+	else mat4$19.rotate(nodeMatrix, nodeMatrix, node.rotangle, node.rotaxis);
+	const animScale = getScaleAtFrame$1(ctx, node.scaleKeyFrames, frame, animLen);
+	if (animScale) mat4$19.scale(nodeMatrix, nodeMatrix, animScale);
+	else mat4$19.scale(nodeMatrix, nodeMatrix, node.scale);
+}
+/**
+* Get node matrix from its transform at a frame (world space, no camera view)
+*/
+function getNodeMatrixAtFrame(ctx, node, instanceMatrix, nodeMatrix, outMat, outNormalMat) {
+	const matrix = ctx.matrix;
+	mat4$19.identity(matrix);
+	ctx.vec3BoxCenter[0] = -node.main.box.center[0];
+	ctx.vec3BoxCenter[1] = -node.main.box.max[1];
+	ctx.vec3BoxCenter[2] = -node.main.box.center[2];
+	mat4$19.translate(matrix, matrix, ctx.vec3BoxCenter);
+	mat4$19.multiply(matrix, matrix, nodeMatrix);
+	if (!node.is_only) mat4$19.translate(matrix, matrix, node.offset);
+	mat4$19.multiply(matrix, matrix, mat3$3.toMat4(node.mat3, ctx.mat4Node));
+	mat4$19.multiply(outMat, instanceMatrix, matrix);
+	mat4$19.extractRotation(ctx.normalMat, outMat);
+	mat3$3.fromMat4(outNormalMat, ctx.normalMat);
+}
+/**
+* Compile a node in LOCAL space (no modelViewMat, no instance matrix)
+*/
+function compileNodeLocal(ctx, node) {
+	const textures = node.textures;
+	const faces = node.faces;
+	const vertices = node.vertices;
+	const mesh = {};
+	const mesh_size = [];
+	const shadeGroup = new Array(32).fill(null);
+	const shadeGroupUsed = new Array(32).fill(false);
+	let i, x, y, z, count;
+	count = vertices.length;
+	const vert = new Float32Array(count * 3);
+	for (i = 0; i < count; ++i) {
+		x = vertices[i][0];
+		y = vertices[i][1];
+		z = vertices[i][2];
+		vert[i * 3 + 0] = x;
+		vert[i * 3 + 1] = y;
+		vert[i * 3 + 2] = z;
+	}
+	const face_normal = new Float32Array(faces.length * 3);
+	for (i = 0, count = textures.length; i < count; ++i) mesh_size[textures[i]] = 0;
+	for (i = 0, count = faces.length; i < count; ++i) mesh_size[textures[faces[i].texid]]++;
+	for (i = 0, count = textures.length; i < count; ++i) mesh[textures[i]] = new Float32Array(mesh_size[textures[i]] * 9 * 3);
+	switch (node.main.shadeType) {
+		default:
+		case 0:
+			calcNormal_NONE(face_normal);
+			generate_mesh_FLAT(node, vert, face_normal, mesh);
+			break;
+		case 1:
+			calcNormal_FLAT(node, face_normal, shadeGroupUsed, ctx.tempVec);
+			generate_mesh_FLAT(node, vert, face_normal, mesh);
+			break;
+		case 2:
+			calcNormal_FLAT(node, face_normal, shadeGroupUsed, ctx.tempVec);
+			calcNormal_SMOOTH(node, face_normal, shadeGroupUsed, shadeGroup);
+			generate_mesh_SMOOTH(node, vert, shadeGroup, mesh);
+	}
+	return mesh;
+}
+/**
+* Get node matrix for non-animated model (mirrors Node.compile in Loaders/Model.js)
+*/
+function getNodeMatrixStatic(ctx, node, instanceMatrix, outMat, outNormalMat) {
+	const matrix = ctx.matrix;
+	mat4$19.identity(matrix);
+	ctx.vec3BoxCenter[0] = -node.main.box.center[0];
+	ctx.vec3BoxCenter[1] = -node.main.box.max[1];
+	ctx.vec3BoxCenter[2] = -node.main.box.center[2];
+	mat4$19.translate(matrix, matrix, ctx.vec3BoxCenter);
+	mat4$19.multiply(matrix, matrix, node.matrix);
+	if (!node.is_only) mat4$19.translate(matrix, matrix, node.offset);
+	mat4$19.multiply(matrix, matrix, mat3$3.toMat4(node.mat3, ctx.mat4Node));
+	mat4$19.multiply(outMat, instanceMatrix, matrix);
+	mat4$19.extractRotation(ctx.normalMat, outMat);
+	mat3$3.fromMat4(outNormalMat, ctx.normalMat);
+}
+function initModel(gl, data) {
+	const self = this;
+	const count = data.infos.length;
+	this.objects.length = count;
+	if (!this.buffer) this.buffer = gl.createBuffer();
+	gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+	gl.bufferData(gl.ARRAY_BUFFER, data.buffer, gl.STATIC_DRAW);
+	const glTextureCache = /* @__PURE__ */ new Map();
+	const pending = /* @__PURE__ */ new Map();
+	for (let i = 0; i < count; ++i) {
+		if (!this.objects[i]) this.objects[i] = {};
+		const info = data.infos[i];
+		const obj = this.objects[i];
+		obj.vertCount = info.vertCount;
+		obj.vertOffset = info.vertOffset;
+		obj.complete = false;
+		obj.modelMat = info.modelMat;
+		obj.normalMat = info.normalMat;
+		obj.nodeIndex = info.nodeIndex;
+		obj.instIndex = info.instIndex;
+		obj.applyNodeNormal = info.shadeType === 1 || info.shadeType === 2;
+		if (!info.textureData) continue;
+		const texPath = info.texPath;
+		if (glTextureCache.has(texPath)) {
+			obj.texture = glTextureCache.get(texPath);
+			obj.complete = true;
+			continue;
+		}
+		if (pending.has(texPath)) {
+			pending.get(texPath).push(i);
+			continue;
+		}
+		const waiting = [i];
+		pending.set(texPath, waiting);
+		WebGL_default.texture(gl, info.textureData, function(texture) {
+			glTextureCache.set(texPath, texture);
+			pending.delete(texPath);
+			for (let k = 0; k < waiting.length; ++k) {
+				self.objects[waiting[k]].texture = texture;
+				self.objects[waiting[k]].complete = true;
+			}
+		});
+	}
+}
+/**
+* Update node matrices for current animation frame
+*/
+function updateNodeMatrices(self, frame, client) {
+	const ctx = self._scratch;
+	const model = self.model;
+	const nodes = model.nodes;
+	const instances = model.instances;
+	if (!self._nodeTransforms) {
+		self._nodeTransforms = nodes.map(() => mat4$19.create());
+		self._nodeParents = nodes.map((node) => {
+			if (!node.parentname || node.parentname === node.name || node.absoluteTransform) return -1;
+			const parent = nodes.findIndex((other) => other.name === node.parentname);
+			return parent >= 0 && !nodes[parent].absoluteTransform ? parent : -1;
+		});
+	}
+	const transforms = self._nodeTransforms;
+	const parents = self._nodeParents;
+	const state = new Uint8Array(nodes.length);
+	const transformOf = (n) => {
+		if (state[n] === 0) {
+			state[n] = 1;
+			const parent = parents[n] >= 0 && state[parents[n]] !== 1 ? transformOf(parents[n]) : null;
+			getNodeTransformAtFrame(ctx, nodes[n], parent, frame, model.animLen, client, transforms[n]);
+			state[n] = 2;
+		}
+		return transforms[n];
+	};
+	for (let i = 0, count = self.objects.length; i < count; ++i) {
+		const obj = self.objects[i];
+		getNodeMatrixAtFrame(ctx, nodes[obj.nodeIndex], instances[obj.instIndex], transformOf(obj.nodeIndex), obj.modelMat, obj.normalMat);
+	}
+}
+var _program$36, _normalMat, mat4$19, mat3$3, quat$1, vec3$5, _light, RsmEffect;
+var init_RsmEffect = __esmMin((() => {
+	init_RsmEffect$2();
+	init_RsmEffect$1();
+	init_WebGL();
+	init_gl_matrix();
+	init_Client();
+	init_Model();
+	_program$36 = null;
+	_normalMat = /* @__PURE__ */ new Float32Array(9);
+	mat4$19 = gl_matrix_default.mat4;
+	mat3$3 = gl_matrix_default.mat3;
+	quat$1 = gl_matrix_default.quat;
+	vec3$5 = gl_matrix_default.vec3;
+	_light = {
+		opacity: 1,
+		ambient: new Float32Array([
+			Math.PI,
+			Math.PI,
+			Math.PI
+		]),
+		diffuse: new Float32Array([
+			0,
+			0,
+			0
+		]),
+		direction: new Float32Array([
+			0,
+			1,
+			0
+		])
+	};
+	RsmEffect = class {
+		constructor(params) {
+			this.position = params.Inst.position;
+			this.size = params.effect.size || 1;
+			this.filename = "data\\model\\" + params.effect.file + (/\.rsm2?$/i.test(params.effect.file) ? "" : ".rsm");
+			this.objects = [];
+			this.buffer = null;
+			this.model = null;
+			this.startTick = params.Inst.startTick || 0;
+			this.lastFrame = -1;
+			this.isAnimated = false;
+			this.animLen = 0;
+			this.fps = 30;
+			this.globalParameters = {
+				position: /* @__PURE__ */ new Float32Array(3),
+				rotation: /* @__PURE__ */ new Float32Array(3),
+				scale: ((k) => new Float32Array([
+					-k,
+					-k,
+					k
+				]))(params.effect.scale || .075),
+				filename: null
+			};
+			this._Params = params;
+			this._scratch = createScratch();
+			this.modelFrame = params.effect.modelFrame;
+			this.playTick = -1;
+		}
+		/**
+		* CSkill::SendMsg AM_SKILL / AM_SETJOB (the trap goes off): m_model->playback = MODEL_PLAYBACK_ONCE
+		*
+		* @param {number} tick
+		*/
+		playOnce(tick) {
+			if (this.modelFrame !== void 0 && this.playTick < 0) this.playTick = tick;
+		}
+		/**
+		* The frame CSkill's model is at (C3dActorV1/V2::Update, MODEL_PLAYBACK_ONCE). V1 steps its frame from 0 by
+		* speed * 100 (SetSpeed(1) keeps 1/3: 33) an update, an update a GetTickCount change (15.625 ms), and holds
+		* animationLength - 1; V2 is (tick - startTick) ms, the actor made when the model showed, up to its duration - 1,
+		* at framesPerSecond.
+		*
+		* @param {number} tick
+		* @return {number}
+		*/
+		clientModelFrame(tick) {
+			if (this.model.version < 2) {
+				if (this.playTick < 0) return this.modelFrame;
+				const updates = Math.floor((tick - this.playTick) / 15.625);
+				return Math.min(updates * 33, this.animLen - 1);
+			}
+			const duration = Math.fround(1e3 * this.animLen / this.fps);
+			const ms = this.playTick < 0 ? this.modelFrame : Math.min(Math.max(0, Math.trunc(tick - this.startTick)), Math.trunc(duration - 1));
+			return this.fps * ms / 1e3;
+		}
+		static init(gl) {
+			_program$36 = WebGL_default.createShaderProgram(gl, RsmEffect_default$1, RsmEffect_default);
+			this.ready = true;
+		}
+		init(gl, tick) {
+			const self = this;
+			let count, total, offset, length;
+			Client.getFile(this.filename, function(buf) {
+				self.model = new RSM(buf);
+				self.isAnimated = false;
+				self.animLen = self.model.animLen || 0;
+				self.fps = self.model.frameRatePerSecond || 30;
+				for (let n = 0; n < self.model.nodes.length; n++) {
+					const node = self.model.nodes[n];
+					if (node.rotKeyframes && node.rotKeyframes.length > 0 || node.posKeyframes && node.posKeyframes.length > 0 || node.scaleKeyFrames && node.scaleKeyFrames.length > 0) {
+						self.isAnimated = true;
+						break;
+					}
+				}
+				const objects = [];
+				let object;
+				self.globalParameters.filename = self.filename.replace("data/model/", "") + Math.floor(Math.random() * 15);
+				self.model.createInstance(self.globalParameters, 0, 0);
+				const nodes = self.model.nodes;
+				const instances = self.model.instances;
+				if (self.animLen <= 0) for (let ni = 0; ni < nodes.length; ni++) {
+					const node = nodes[ni];
+					node._parentMatrix = null;
+					if (node.parentname && node.parentname !== node.name) {
+						const parent = nodes.find((n) => n.name === node.parentname);
+						if (parent && !parent.absoluteTransform) node._parentMatrix = parent.matrix;
+					}
+				}
+				for (let ni = 0; ni < nodes.length; ni++) {
+					const localMesh = compileNodeLocal(self._scratch, nodes[ni]);
+					const textureKeys = Object.keys(localMesh);
+					for (let ki = 0; ki < textureKeys.length; ki++) {
+						const texIdx = textureKeys[ki];
+						objects.push({
+							texture: self.model.textures[texIdx],
+							alpha: self.model.alpha,
+							mesh: localMesh[texIdx],
+							nodeIndex: ni
+						});
+					}
+				}
+				total = 0;
+				const objCount = objects.length;
+				for (let i = 0; i < objCount; ++i) {
+					object = objects[i];
+					length = object.mesh.length;
+					object.vertOffset = total / 9;
+					object.vertCount = length / 9;
+					total += length;
+				}
+				const buffer = new Float32Array(total);
+				offset = 0;
+				for (let i = 0; i < objCount; ++i) {
+					object = objects[i];
+					length = object.mesh.length;
+					buffer.set(object.mesh, offset);
+					offset += length;
+				}
+				const drawInfos = [];
+				for (let ii = 0; ii < instances.length; ii++) for (let oi = 0; oi < objCount; oi++) {
+					const obj = objects[oi];
+					drawInfos.push({
+						texPath: `data/texture/${obj.texture}`,
+						textureData: null,
+						vertOffset: obj.vertOffset,
+						vertCount: obj.vertCount,
+						nodeIndex: obj.nodeIndex,
+						instIndex: ii,
+						modelMat: mat4$19.create(),
+						normalMat: mat3$3.create(),
+						shadeType: nodes[obj.nodeIndex].main.shadeType
+					});
+				}
+				count = drawInfos.length;
+				const textureDataCache = /* @__PURE__ */ new Map();
+				let i = -1;
+				function loadNextTexture() {
+					if (++i === count) {
+						initModel.call(self, gl, {
+							buffer,
+							infos: drawInfos
+						});
+						if (self.isAnimated) updateNodeMatrices(self, self.modelFrame !== void 0 ? self.clientModelFrame(0) : 0, self.modelFrame !== void 0);
+						else for (let k = 0; k < count; ++k) {
+							const obj = self.objects[k];
+							getNodeMatrixStatic(self._scratch, nodes[obj.nodeIndex], instances[obj.instIndex], obj.modelMat, obj.normalMat);
+						}
+						self.ready = true;
+						return;
+					}
+					const info = drawInfos[i];
+					const texPath = info.texPath;
+					if (textureDataCache.has(texPath)) {
+						info.textureData = textureDataCache.get(texPath);
+						loadNextTexture();
+						return;
+					}
+					Client.loadFile(texPath, (_data) => {
+						textureDataCache.set(texPath, _data);
+						info.textureData = _data;
+						loadNextTexture();
+					}, () => {
+						loadNextTexture();
+					});
+				}
+				loadNextTexture();
+			});
+			this.needInit = false;
+		}
+		free(gl) {
+			const deletedTextures = /* @__PURE__ */ new Set();
+			for (let i = 0, count = this.objects.length; i < count; ++i) {
+				const obj = this.objects[i];
+				if (obj && obj.texture && !deletedTextures.has(obj.texture)) {
+					deletedTextures.add(obj.texture);
+					gl.deleteTexture(obj.texture);
+				}
+			}
+			if (this.buffer) {
+				gl.deleteBuffer(this.buffer);
+				this.buffer = null;
+			}
+			this.objects.length = 0;
+			this.ready = false;
+		}
+		static free(gl) {
+			if (_program$36) {
+				gl.deleteProgram(_program$36);
+				_program$36 = null;
+			}
+			this.ready = false;
+		}
+		static beforeRender(gl, modelView, projection, fog, tick) {
+			mat4$19.toInverseMat3(modelView, _normalMat);
+			mat3$3.transpose(_normalMat, _normalMat);
+			const uniform = _program$36.uniform;
+			const attribute = _program$36.attribute;
+			gl.useProgram(_program$36);
+			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
+			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.uniformMatrix3fv(uniform.uNormalMat, false, _normalMat);
+			gl.uniform3fv(uniform.uLightDirection, _light.direction);
+			gl.uniform1f(uniform.uLightOpacity, _light.opacity);
+			gl.uniform3fv(uniform.uLightAmbient, _light.ambient);
+			gl.uniform3fv(uniform.uLightDiffuse, _light.diffuse);
+			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
+			gl.uniform1f(uniform.uFogNear, fog.near);
+			gl.uniform1f(uniform.uFogFar, fog.far);
+			gl.uniform3fv(uniform.uFogColor, fog.color);
+			gl.enableVertexAttribArray(attribute.aPosition);
+			gl.enableVertexAttribArray(attribute.aVertexNormal);
+			gl.enableVertexAttribArray(attribute.aTextureCoord);
+			gl.enableVertexAttribArray(attribute.aAlpha);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.uniform1i(uniform.uDiffuse, 0);
+		}
+		render(gl, tick) {
+			const uniform = _program$36.uniform;
+			if (this.modelFrame !== void 0 && this.isAnimated && this.model && this.animLen > 0) {
+				const frame = this.clientModelFrame(tick);
+				if (frame !== this.lastFrame) {
+					updateNodeMatrices(this, frame, true);
+					this.lastFrame = frame;
+				}
+			} else if (this.isAnimated && this.model && this.animLen > 0) {
+				const elapsed = tick - this.startTick;
+				const frame = Math.floor(elapsed * this.fps / 1e3 % this.animLen);
+				if (frame !== this.lastFrame) {
+					updateNodeMatrices(this, frame);
+					this.lastFrame = frame;
+				}
+			}
+			gl.uniform3fv(uniform.uPosition, this.position);
+			gl.uniform1f(uniform.uSize, this.size);
+			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+			const attribute = _program$36.attribute;
+			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 36, 0);
+			gl.vertexAttribPointer(attribute.aVertexNormal, 3, gl.FLOAT, false, 36, 12);
+			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 36, 24);
+			gl.vertexAttribPointer(attribute.aAlpha, 1, gl.FLOAT, false, 36, 32);
+			for (let i = 0, count = this.objects.length; i < count; ++i) {
+				const obj = this.objects[i];
+				if (obj && obj.complete) {
+					gl.bindTexture(gl.TEXTURE_2D, obj.texture);
+					gl.uniformMatrix4fv(uniform.uModelMat, false, obj.modelMat);
+					gl.uniformMatrix3fv(uniform.uNodeNormalMat, false, obj.normalMat);
+					gl.uniform1f(uniform.uApplyNodeNormal, obj.applyNodeNormal ? 1 : 0);
+					gl.drawArrays(gl.TRIANGLES, obj.vertOffset, obj.vertCount);
+				}
+			}
+		}
+		static afterRender(gl) {
+			const attribute = _program$36.attribute;
+			gl.disableVertexAttribArray(attribute.aPosition);
+			gl.disableVertexAttribArray(attribute.aVertexNormal);
+			gl.disableVertexAttribArray(attribute.aTextureCoord);
+			gl.disableVertexAttribArray(attribute.aAlpha);
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+		}
+	};
 }));
 // src/Renderer/Map/AnimatedModels.js
 /**
 * Initialize shader program
 */
 function init$9(gl) {
-	_program$32 = WebGL_default.createShaderProgram(gl, AnimatedModels_default$2, OccluderFade.injectShader(AnimatedModels_default$1));
-	_program$32.uniform = {
-		uModelViewMat: gl.getUniformLocation(_program$32, "uModelViewMat"),
-		uProjectionMat: gl.getUniformLocation(_program$32, "uProjectionMat"),
-		uNormalMat: gl.getUniformLocation(_program$32, "uNormalMat"),
-		uLightDirection: gl.getUniformLocation(_program$32, "uLightDirection"),
-		uLightOpacity: gl.getUniformLocation(_program$32, "uLightOpacity"),
-		uLightAmbient: gl.getUniformLocation(_program$32, "uLightAmbient"),
-		uLightDiffuse: gl.getUniformLocation(_program$32, "uLightDiffuse"),
-		uLightEnv: gl.getUniformLocation(_program$32, "uLightEnv"),
-		uFogUse: gl.getUniformLocation(_program$32, "uFogUse"),
-		uFogNear: gl.getUniformLocation(_program$32, "uFogNear"),
-		uFogFar: gl.getUniformLocation(_program$32, "uFogFar"),
-		uFogColor: gl.getUniformLocation(_program$32, "uFogColor"),
-		uDiffuse: gl.getUniformLocation(_program$32, "uDiffuse"),
-		uMatrixTexture: gl.getUniformLocation(_program$32, "uMatrixTexture"),
-		uOccluderFadeMode: gl.getUniformLocation(_program$32, "uOccluderFadeMode"),
-		uOccluderFadeEye: gl.getUniformLocation(_program$32, "uOccluderFadeEye"),
-		uOccluderFadeFocus: gl.getUniformLocation(_program$32, "uOccluderFadeFocus"),
-		uOccluderFadeRadius: gl.getUniformLocation(_program$32, "uOccluderFadeRadius"),
-		uOccluderFadeOpacity: gl.getUniformLocation(_program$32, "uOccluderFadeOpacity"),
-		uOccluderFadeStrength: gl.getUniformLocation(_program$32, "uOccluderFadeStrength")
+	_program$35 = WebGL_default.createShaderProgram(gl, AnimatedModels_default$2, OccluderFade.injectShader(AnimatedModels_default$1));
+	_program$35.uniform = {
+		uModelViewMat: gl.getUniformLocation(_program$35, "uModelViewMat"),
+		uProjectionMat: gl.getUniformLocation(_program$35, "uProjectionMat"),
+		uNormalMat: gl.getUniformLocation(_program$35, "uNormalMat"),
+		uLightDirection: gl.getUniformLocation(_program$35, "uLightDirection"),
+		uLightOpacity: gl.getUniformLocation(_program$35, "uLightOpacity"),
+		uLightAmbient: gl.getUniformLocation(_program$35, "uLightAmbient"),
+		uLightDiffuse: gl.getUniformLocation(_program$35, "uLightDiffuse"),
+		uLightEnv: gl.getUniformLocation(_program$35, "uLightEnv"),
+		uUnlit: gl.getUniformLocation(_program$35, "uUnlit"),
+		uFogUse: gl.getUniformLocation(_program$35, "uFogUse"),
+		uFogNear: gl.getUniformLocation(_program$35, "uFogNear"),
+		uFogFar: gl.getUniformLocation(_program$35, "uFogFar"),
+		uFogColor: gl.getUniformLocation(_program$35, "uFogColor"),
+		uDiffuse: gl.getUniformLocation(_program$35, "uDiffuse"),
+		uMatrixTexture: gl.getUniformLocation(_program$35, "uMatrixTexture"),
+		uLitMatrixTexture: gl.getUniformLocation(_program$35, "uLitMatrixTexture"),
+		uOccluderFadeMode: gl.getUniformLocation(_program$35, "uOccluderFadeMode"),
+		uOccluderFadeEye: gl.getUniformLocation(_program$35, "uOccluderFadeEye"),
+		uOccluderFadeFocus: gl.getUniformLocation(_program$35, "uOccluderFadeFocus"),
+		uOccluderFadeRadius: gl.getUniformLocation(_program$35, "uOccluderFadeRadius"),
+		uOccluderFadeOpacity: gl.getUniformLocation(_program$35, "uOccluderFadeOpacity"),
+		uOccluderFadeStrength: gl.getUniformLocation(_program$35, "uOccluderFadeStrength")
 	};
-	_program$32.attribute = {
-		aPosition: gl.getAttribLocation(_program$32, "aPosition"),
-		aNormal: gl.getAttribLocation(_program$32, "aNormal"),
-		aTextureCoord: gl.getAttribLocation(_program$32, "aTextureCoord"),
-		aAlpha: gl.getAttribLocation(_program$32, "aAlpha"),
-		aMatrixIndex: gl.getAttribLocation(_program$32, "aMatrixIndex")
+	_program$35.attribute = {
+		aPosition: gl.getAttribLocation(_program$35, "aPosition"),
+		aNormal: gl.getAttribLocation(_program$35, "aNormal"),
+		aTextureCoord: gl.getAttribLocation(_program$35, "aTextureCoord"),
+		aAlpha: gl.getAttribLocation(_program$35, "aAlpha"),
+		aMatrixIndex: gl.getAttribLocation(_program$35, "aMatrixIndex")
 	};
 }
 /**
 * Free resources
 */
-function free$4(gl) {
+function free$5(gl) {
 	for (let i = 0; i < _animatedModels.length; i++) {
 		const model = _animatedModels[i];
 		if (model.vao) gl.deleteVertexArray(model.vao);
 		if (model.buffer) gl.deleteBuffer(model.buffer);
 		if (model.matrixTexture) gl.deleteTexture(model.matrixTexture);
+		if (model.litMatrixTexture && model.litMatrixTexture !== model.matrixTexture) gl.deleteTexture(model.litMatrixTexture);
 		for (const tex in model.textureObjects) if (model.textureObjects[tex]) gl.deleteTexture(model.textureObjects[tex]);
 	}
 	_animatedModels = [];
@@ -88023,11 +90711,11 @@ function isNodeStatic(node) {
 */
 function add$2(gl, modelData) {
 	if (!modelData || !modelData.nodes || modelData.nodes.length === 0) return;
-	if (!_program$32) init$9(gl);
+	if (!_program$35) init$9(gl);
 	const instances = [];
 	for (let i = 0; i < modelData.instances.length; i++) {
 		const instArray = modelData.instances[i];
-		const matrix = mat4$20.create();
+		const matrix = mat4$18.create();
 		for (let j = 0; j < 16; j++) matrix[j] = instArray[j];
 		instances.push(matrix);
 	}
@@ -88054,57 +90742,60 @@ function add$2(gl, modelData) {
 			rotKeyframes: srcNode.rotKeyframes || [],
 			posKeyframes: srcNode.posKeyframes || [],
 			scaleKeyFrames: srcNode.scaleKeyFrames || [],
+			textureAnimations: srcNode.textureAnimations || null,
+			baseMatrix: srcNode.baseMatrix ? new Float32Array(srcNode.baseMatrix) : null,
 			_isStatic: !hasAnyAnimation,
 			_index: n,
 			_cache: {
-				local: mat4$20.create(),
-				final: mat4$20.create(),
+				local: mat4$18.create(),
+				final: mat4$18.create(),
 				instances: new Array(instances.length)
 			}
 		};
 		if (node._isStatic) {
-			const local = mat4$20.create();
-			mat4$20.identity(local);
-			mat4$20.translate(local, local, node.pos);
-			mat4$20.rotate(local, local, node.rotangle, node.rotaxis);
-			mat4$20.scale(local, local, node.scale);
+			const local = mat4$18.create();
+			mat4$18.identity(local);
+			mat4$18.translate(local, local, node.pos);
+			mat4$18.rotate(local, local, node.rotangle, node.rotaxis);
+			mat4$18.scale(local, local, node.scale);
 			node._staticLocalMatrix = local;
 		}
-		for (let k = 0; k < instances.length; k++) node._cache.instances[k] = mat4$20.create();
+		for (let k = 0; k < instances.length; k++) node._cache.instances[k] = mat4$18.create();
 		if (node.rotKeyframes) for (let rk = 0; rk < node.rotKeyframes.length; rk++) {
 			const kf = node.rotKeyframes[rk];
 			totalAnimationLength = Math.max(totalAnimationLength, kf.frame || 0);
-			if (kf.q) kf._quat = quat$1.fromValues(kf.q[0], kf.q[1], kf.q[2], kf.q[3]);
+			if (kf.q) kf._quat = quat.fromValues(kf.q[0], kf.q[1], kf.q[2], kf.q[3]);
 		}
 		if (node.posKeyframes) for (let pk = 0; pk < node.posKeyframes.length; pk++) {
 			const kf = node.posKeyframes[pk];
 			totalAnimationLength = Math.max(totalAnimationLength, kf.frame || 0);
-			kf._vec = vec3$6.fromValues(kf.px, kf.py, kf.pz);
+			kf._vec = vec3$4.fromValues(kf.px, kf.py, kf.pz);
 		}
 		if (node.scaleKeyFrames) for (let sk = 0; sk < node.scaleKeyFrames.length; sk++) {
 			const kf = node.scaleKeyFrames[sk];
 			totalAnimationLength = Math.max(totalAnimationLength, kf.Frame || 0);
-			kf._vec = vec3$6.fromValues(kf.Scale[0], kf.Scale[1], kf.Scale[2]);
+			kf._vec = vec3$4.fromValues(kf.Scale[0], kf.Scale[1], kf.Scale[2]);
 		}
-		const suffixMat = mat4$20.create();
-		mat4$20.identity(suffixMat);
-		if (!node.is_only) mat4$20.translate(suffixMat, suffixMat, node.offset);
-		mat4$20.multiply(suffixMat, suffixMat, mat3$4.toMat4(node.mat3, _tempMat4Node));
+		const suffixMat = mat4$18.create();
+		mat4$18.identity(suffixMat);
+		if (!node.is_only) mat4$18.translate(suffixMat, suffixMat, node.offset);
+		mat4$18.multiply(suffixMat, suffixMat, mat3$2.toMat4(node.mat3, _tempMat4Node));
 		node._cachedSuffix = suffixMat;
 		nodes.push(node);
 	}
-	let animLen = modelData.animLen || 0;
+	for (const node of nodes) {
+		if (!node.baseMatrix) continue;
+		const parent = node.parentname && node.parentname !== node.name && nodes.find((n) => n.name === node.parentname);
+		node._rsm2Local = mat4$18.create();
+		if (parent && parent.baseMatrix) {
+			mat4$18.invert(node._rsm2Local, parent.baseMatrix);
+			mat4$18.multiply(node._rsm2Local, node._rsm2Local, node.baseMatrix);
+		} else mat4$18.copy(node._rsm2Local, node.baseMatrix);
+	}
+	const animLen = modelData.animLen || 0;
 	const textureGroups = {};
 	let totalFloats = 0;
-	if (animLen === 0) {
-		for (let n = 0; n < nodes.length; n++) {
-			const node = nodes[n];
-			if (node.rotKeyframes) for (let rk = 0; rk < node.rotKeyframes.length; rk++) animLen = Math.max(animLen, node.rotKeyframes[rk].frame || 0);
-			if (node.posKeyframes) for (let pk = 0; pk < node.posKeyframes.length; pk++) animLen = Math.max(animLen, node.posKeyframes[pk].frame || 0);
-			if (node.scaleKeyFrames) for (let sk = 0; sk < node.scaleKeyFrames.length; sk++) animLen = Math.max(animLen, node.scaleKeyFrames[sk].Frame || 0);
-		}
-		animLen = animLen + 1;
-	}
+	const instanceFlags = modelData.instanceFlags || [];
 	for (let n = 0; n < nodes.length; n++) {
 		const node = nodes[n];
 		node._flatNormals = precalcFlatNormals(node);
@@ -88118,23 +90809,24 @@ function add$2(gl, modelData) {
 			if (!facesPerTex[tid]) facesPerTex[tid] = 0;
 			facesPerTex[tid]++;
 		}
-		for (const tid in facesPerTex) {
-			if (!textureGroups[tid]) textureGroups[tid] = {
+		for (const tid in facesPerTex) for (let inst = 0; inst < instances.length; inst++) {
+			const vertCount = facesPerTex[tid] * 3;
+			const floatCount = vertCount * 10;
+			const flag = instanceFlags[inst] ? 1 : 0;
+			const key = tid + ":" + flag;
+			if (!textureGroups[key]) textureGroups[key] = {
 				count: 0,
+				flag,
 				writePlan: []
 			};
-			for (let inst = 0; inst < instances.length; inst++) {
-				const vertCount = facesPerTex[tid] * 3;
-				const floatCount = vertCount * 10;
-				textureGroups[tid].writePlan.push({
-					nodeIndex: n,
-					instanceIndex: inst,
-					faceCount: facesPerTex[tid],
-					targetOffset: 0
-				});
-				textureGroups[tid].count += vertCount;
-				totalFloats += floatCount;
-			}
+			textureGroups[key].writePlan.push({
+				nodeIndex: n,
+				instanceIndex: inst,
+				faceCount: facesPerTex[tid],
+				targetOffset: 0
+			});
+			textureGroups[key].count += vertCount;
+			totalFloats += floatCount;
 		}
 	}
 	let currentOffset = 0;
@@ -88149,20 +90841,52 @@ function add$2(gl, modelData) {
 		}
 		meshInfos.push({
 			textureIdx: parseInt(tid),
+			alphaTexture: isAlphaTexture(modelData.textures[parseInt(tid)]),
+			flag: group.flag,
 			vertOffset: startOffset / 10,
 			vertCount: (currentOffset - startOffset) / 10
 		});
 	}
 	const staticBuffer = new Float32Array(totalFloats);
 	const numInstances = instances.length;
+	const uvPlans = [];
+	const uvTextures = /* @__PURE__ */ new Set();
+	const alphaParts = [];
 	for (const tid in textureGroups) {
-		const plans = textureGroups[tid].writePlan;
+		const group = textureGroups[tid];
+		const plans = group.writePlan;
 		const textureId = parseInt(tid);
 		for (let p = 0; p < plans.length; p++) {
 			const plan = plans[p];
 			const node = nodes[plan.nodeIndex];
 			const matrixIndex = plan.nodeIndex * numInstances + plan.instanceIndex;
 			writeNodeGeometry(node, textureId, plan.targetOffset, staticBuffer, modelData.alpha, matrixIndex, modelData.shadeType);
+			if (node.textureAnimations && nodeAnimatesTexture(node, textureId)) {
+				uvPlans.push({
+					node,
+					textureId,
+					instanceIndex: plan.instanceIndex,
+					offset: plan.targetOffset
+				});
+				uvTextures.add(textureId);
+			}
+			if (isAlphaTexture(modelData.textures[textureId])) {
+				const o = plan.targetOffset;
+				alphaParts.push({
+					textureIdx: textureId,
+					flag: group.flag,
+					vertOffset: o / 10,
+					vertCount: plan.faceCount * 3,
+					node,
+					instanceIndex: plan.instanceIndex,
+					sortPos: [
+						staticBuffer[o],
+						staticBuffer[o + 1],
+						staticBuffer[o + 2]
+					],
+					alphaEntry: null
+				});
+			}
 		}
 	}
 	const totalMatrices = nodes.length * numInstances;
@@ -88201,22 +90925,31 @@ function add$2(gl, modelData) {
 		matrixTexWidth,
 		matrixTexHeight,
 		meshInfos,
+		alphaParts,
+		major: modelData.major || 1,
+		instancePlayback: modelData.instancePlayback || [],
+		instanceColors: instances.map((_, i) => placementColor(modelData.instanceColors && modelData.instanceColors[i] !== void 0 ? modelData.instanceColors[i] : -1)),
+		instanceFrames: new Array(instances.length).fill(-1),
+		startTick: -1,
+		staticBuffer: uvPlans.length ? staticBuffer : null,
+		uvPlans,
+		uvTextures,
 		lastFrame: -1,
 		lastAnimFrame: -1,
 		staticModel: !hasAnyAnimation,
 		_nodeMap: {},
 		_globalMatrices: new Array(nodes.length)
 	};
-	animModel._boxMat = mat4$20.create();
-	mat4$20.identity(animModel._boxMat);
-	mat4$20.translate(animModel._boxMat, animModel._boxMat, [
+	animModel._boxMat = mat4$18.create();
+	mat4$18.identity(animModel._boxMat);
+	mat4$18.translate(animModel._boxMat, animModel._boxMat, [
 		-animModel.box.center[0],
 		-animModel.box.max[1],
 		-animModel.box.center[2]
 	]);
 	for (let n = 0; n < nodes.length; n++) {
 		animModel._nodeMap[nodes[n].name] = nodes[n];
-		animModel._globalMatrices[n] = mat4$20.create();
+		animModel._globalMatrices[n] = mat4$18.create();
 	}
 	gl.bindBuffer(gl.ARRAY_BUFFER, animModel.buffer);
 	gl.bufferData(gl.ARRAY_BUFFER, staticBuffer, gl.STATIC_DRAW);
@@ -88224,7 +90957,7 @@ function add$2(gl, modelData) {
 	animModel.vao = gl.createVertexArray();
 	gl.bindVertexArray(animModel.vao);
 	gl.bindBuffer(gl.ARRAY_BUFFER, animModel.buffer);
-	const attribute = _program$32.attribute;
+	const attribute = _program$35.attribute;
 	const stride = 40;
 	gl.enableVertexAttribArray(attribute.aPosition);
 	gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, stride, 0);
@@ -88239,22 +90972,40 @@ function add$2(gl, modelData) {
 	gl.bindVertexArray(null);
 	_animatedModels.push(animModel);
 	updateModelBuffer(gl, animModel, 0, true);
+	animModel.litMatrixTexture = matrixTexture;
+	if (hasAnyAnimation) {
+		animModel.litMatrixTexture = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, animModel.litMatrixTexture);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, matrixTexWidth, matrixTexHeight, 0, gl.RGBA, gl.FLOAT, animModel.matrixData);
+		gl.bindTexture(gl.TEXTURE_2D, null);
+	}
 }
 /**
 * Load a texture for a model
 */
 function loadTexture$7(gl, model, path, index) {
 	Client.loadFile(path, function(data) {
-		WebGL_default.texture(gl, data, function(texture) {
+		WebGL_default.worldTexture(gl, data, isAlphaTexture(path), function(texture) {
+			if (model.uvTextures && model.uvTextures.has(index)) {
+				gl.bindTexture(gl.TEXTURE_2D, texture);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+				gl.bindTexture(gl.TEXTURE_2D, null);
+			}
 			model.textureObjects[index] = texture;
 		});
 	}, function() {
 		model.textureObjects[index] = null;
 	});
 }
-function getPositionAtFrame$2(keyframes, frame, out) {
+function getPositionAtFrame(keyframes, frame, out, start) {
 	if (!keyframes || keyframes.length === 0) return null;
 	if (keyframes.length === 1) return keyframes[0]._vec;
+	if (frame < keyframes[0].frame) return start && keyframes[0].frame > 0 ? vec3$4.lerp(out, start, keyframes[0]._vec, frame / keyframes[0].frame) : keyframes[0]._vec;
 	let prev = keyframes[0], next = null;
 	for (let i = 0; i < keyframes.length; i++) {
 		if (keyframes[i].frame > frame) {
@@ -88265,11 +91016,12 @@ function getPositionAtFrame$2(keyframes, frame, out) {
 	}
 	if (!next) return prev._vec;
 	const t = (frame - prev.frame) / (next.frame - prev.frame);
-	return vec3$6.lerp(out, prev._vec, next._vec, t);
+	return vec3$4.lerp(out, prev._vec, next._vec, t);
 }
-function getRotationAtFrame$2(keyframes, frame, out) {
+function getRotationAtFrame(keyframes, frame, out, start) {
 	if (!keyframes || keyframes.length === 0) return null;
 	if (keyframes.length === 1) return keyframes[0]._quat;
+	if (frame < keyframes[0].frame) return start && keyframes[0].frame > 0 ? quat.slerp(out, start, keyframes[0]._quat, frame / keyframes[0].frame) : keyframes[0]._quat;
 	let prev = keyframes[0], next = null;
 	for (let i = 0; i < keyframes.length; i++) {
 		if (keyframes[i].frame > frame) {
@@ -88280,11 +91032,13 @@ function getRotationAtFrame$2(keyframes, frame, out) {
 	}
 	if (!next) return prev._quat;
 	const t = (frame - prev.frame) / (next.frame - prev.frame);
-	return quat$1.slerp(out, prev._quat, next._quat, t);
+	return quat.slerp(out, prev._quat, next._quat, t);
 }
-function getScaleAtFrame$2(keyframes, frame, out) {
+function getScaleAtFrame(keyframes, frame, out, start) {
 	if (!keyframes || keyframes.length === 0) return null;
 	if (keyframes.length === 1) return keyframes[0]._vec;
+	const f0 = typeof keyframes[0].Frame !== "undefined" ? keyframes[0].Frame : keyframes[0].frame;
+	if (frame < f0) return start && f0 > 0 ? vec3$4.lerp(out, start, keyframes[0]._vec, frame / f0) : keyframes[0]._vec;
 	let prev = keyframes[0], next = null;
 	for (let i = 0; i < keyframes.length; i++) {
 		if ((typeof keyframes[i].Frame !== "undefined" ? keyframes[i].Frame : keyframes[i].frame) > frame) {
@@ -88297,7 +91051,120 @@ function getScaleAtFrame$2(keyframes, frame, out) {
 	const fPrev = typeof prev.Frame !== "undefined" ? prev.Frame : prev.frame;
 	const fNext = typeof next.Frame !== "undefined" ? next.Frame : next.frame;
 	const t = (frame - fPrev) / (fNext - fPrev);
-	return vec3$6.lerp(out, prev._vec, next._vec, t);
+	return vec3$4.lerp(out, prev._vec, next._vec, t);
+}
+/**
+* The keyframe a placement shows (C3dActorV1/V2::Update and Animate). Type 1 plays once, 2 loops, anything
+* else stays on frame 0. RSM2 runs on the clock: elapsed ms times the speed, in frames at the model's
+* fps, restarting after animLen frames. RSM1 moves on by trunc(speed / 3 * 100) frames at each update
+* (a 16 ms game tick), back to 0 once past animLen.
+*
+* @param {object} model - major, fps, animLen
+* @param {object} playback - type, speed
+* @param {number} elapsed - ms since the model was placed
+* @return {number} frame
+*/
+function playbackFrame(model, playback, elapsed) {
+	if (!playback || playback.type !== 1 && playback.type !== 2) return 0;
+	const length = model.animLen || 0;
+	if (model.major >= 2) {
+		const fps = model.fps || 0;
+		const duration = fps > 0 ? 1e3 * length / fps : 0;
+		let ms = Math.floor(elapsed * playback.speed);
+		if (duration <= 0 || ms < 0) return 0;
+		ms = playback.type === 1 ? Math.min(ms, Math.floor(duration - 1)) : ms % duration;
+		return fps * Math.floor(ms) / 1e3;
+	}
+	const step = Math.trunc(playback.speed / 3 * 100);
+	if (step <= 0 || length <= 0) return 0;
+	const updates = Math.floor(elapsed / 16);
+	if (playback.type === 1) return Math.min(updates * step, length - 1);
+	return updates % Math.ceil(length / step) * step;
+}
+/**
+* Whether a node animates the texture coordinates of the faces drawn with a texture
+*/
+function nodeAnimatesTexture(node, textureId) {
+	for (const slot in node.textureAnimations) if (node.textures[slot] === textureId) return true;
+	return false;
+}
+/**
+* ModelTextureChannels::Sample: each channel (u offset, v offset, u scale, v scale, rotation) between its
+* keys, the last value after the last key
+*
+* @param {object} channels - {channel: [{frame, value}]}
+* @param {number} frame
+* @param {Array<number>} out - [0, 0, 1, 1, 0] when no key moves it
+*/
+function sampleTextureChannels(channels, frame, out) {
+	out[0] = 0;
+	out[1] = 0;
+	out[2] = 1;
+	out[3] = 1;
+	out[4] = 0;
+	for (let channel = 0; channel < 5; ++channel) {
+		const keys = channels[channel];
+		if (!keys || keys.length === 0) continue;
+		const last = keys[keys.length - 1];
+		if (frame >= last.frame || keys.length === 1) {
+			out[channel] = keys.length === 1 && frame < last.frame ? keys[0].value : last.value;
+			continue;
+		}
+		let next = 1;
+		while (next < keys.length && frame >= keys[next].frame) ++next;
+		const previous = keys[next - 1];
+		const amount = (frame - previous.frame) / (keys[next].frame - previous.frame);
+		out[channel] = (1 - amount) * previous.value + amount * keys[next].value;
+	}
+	return out;
+}
+/**
+* TransformModelUV: rotate around the texture centre, scale, then offset
+*
+* @param {number} u
+* @param {number} v
+* @param {Array<number>} t - sampled channels
+* @param {Array<number>} out - [u, v]
+*/
+function transformUV(u, v, t, out) {
+	const cos = Math.cos(t[4]);
+	const sin = Math.sin(t[4]);
+	out[0] = (cos * (u - .5) - sin * (v - .5)) * t[2] + .5 + t[0];
+	out[1] = (sin * (u - .5) + cos * (v - .5)) * t[3] + .5 + t[1];
+	return out;
+}
+/**
+* Rewrite the moving texture coordinates of a model for its placements' frames and upload them
+*/
+function updateTextureAnimation(gl, model) {
+	const buffer = model.staticBuffer;
+	gl.bindBuffer(gl.ARRAY_BUFFER, model.buffer);
+	for (let p = 0; p < model.uvPlans.length; p++) {
+		const plan = model.uvPlans[p];
+		const node = plan.node;
+		const frame = model.instanceFrames[plan.instanceIndex];
+		let o = plan.offset;
+		const start = o;
+		for (let f = 0; f < node.faces.length; f++) {
+			const face = node.faces[f];
+			if (node.textures[face.texid] !== plan.textureId) continue;
+			const channels = node.textureAnimations[face.texid];
+			if (channels) sampleTextureChannels(channels, frame, _uvChannels);
+			for (let vi = 0; vi < 3; vi++) {
+				const tIdx = face.tvertidx[vi];
+				const u = node.tvertices[tIdx * 6 + 4];
+				const v = node.tvertices[tIdx * 6 + 5];
+				if (channels) {
+					transformUV(u, v, _uvChannels, _uv);
+					buffer[o + 6] = _uv[0];
+					buffer[o + 7] = _uv[1];
+				}
+				o += 10;
+			}
+		}
+		gl.bufferSubData(gl.ARRAY_BUFFER, start * 4, buffer, start, o - start);
+	}
+	gl.bindBuffer(gl.ARRAY_BUFFER, null);
 }
 /**
 * Write static geometry (model space positions, precomputed normals, UVs, alpha, matrixIndex)
@@ -88343,22 +91210,48 @@ function writeNodeGeometry(node, textureId, offset, buffer, alpha, matrixIndex, 
 			}
 			buffer[o++] = tvertices[tIdx * 6 + 4];
 			buffer[o++] = tvertices[tIdx * 6 + 5];
-			buffer[o++] = alpha;
+			buffer[o++] = RSM.vertexAlpha(alpha, tvertices, tIdx, shadeType);
 			buffer[o++] = matrixIndex;
 		}
 	}
 }
 /**
-* Update model buffer at frame
+* C3dNodeV2::Animate: the scale keys', then the rotation keys' (or, without any, the node's own transform),
+* then the position keys' translation (or the node's own); the parent's is chained in after
+*
+* @param {object} node
+* @param {number} frame
+* @param {mat4} out
+* @return {mat4} out
 */
-function updateModelBuffer(gl, model, frame, force) {
-	const frameDuration = 1e3 / (model.fps / (GraphicsSettings.performanceMode ? 2 : 1.14));
-	const currentAnimFrame = Math.floor(frame / frameDuration);
-	if (!force && model.lastAnimFrame === currentAnimFrame && !model.staticModel) return;
-	if (model.staticModel && model.lastAnimFrame !== -1 && !force) return;
-	model.lastAnimFrame = currentAnimFrame;
-	model.lastFrame = frame;
-	model.box;
+function rsm2NodeTransform(node, frame, out) {
+	const local = node._rsm2Local;
+	if (!node._rsm2Base) {
+		const rot = quat.create();
+		quat.fromMat3(rot, mat3$2.fromMat4(mat3$2.create(), local));
+		quat.normalize(rot, rot);
+		node._rsm2Base = {
+			rotation: rot,
+			position: vec3$4.fromValues(local[12], local[13], local[14]),
+			scale: vec3$4.fromValues(1, 1, 1)
+		};
+	}
+	const base = node._rsm2Base;
+	const rotation = getRotationAtFrame(node.rotKeyframes, frame, _tempQuat, base.rotation);
+	if (rotation) mat4$18.fromQuat(out, rotation);
+	else mat4$18.copy(out, local);
+	const scale = getScaleAtFrame(node.scaleKeyFrames, frame, _tempVec3Scale, base.scale);
+	if (scale) mat4$18.scale(out, out, scale);
+	const position = getPositionAtFrame(node.posKeyframes, frame, _tempVec3, base.position);
+	out[12] = position ? position[0] : local[12];
+	out[13] = position ? position[1] : local[13];
+	out[14] = position ? position[2] : local[14];
+	return out;
+}
+/**
+* The node matrices at a frame (model space, box-centred), into finals
+*/
+function computeNodeFinals(model, frame, finals) {
 	const nodeMap = model._nodeMap;
 	const globalMatrices = model._globalMatrices;
 	for (let n = 0; n < model.nodes.length; n++) {
@@ -88366,52 +91259,117 @@ function updateModelBuffer(gl, model, frame, force) {
 		const globalMatrix = globalMatrices[n];
 		if (node.parentname && nodeMap[node.parentname] && node.parentname !== node.name) {
 			const parentIdx = nodeMap[node.parentname]._index;
-			mat4$20.copy(globalMatrix, globalMatrices[parentIdx]);
-		} else mat4$20.identity(globalMatrix);
-		if (node._isStatic) mat4$20.multiply(globalMatrix, globalMatrix, node._staticLocalMatrix);
+			mat4$18.copy(globalMatrix, globalMatrices[parentIdx]);
+		} else mat4$18.identity(globalMatrix);
+		if (node._rsm2Local) {
+			rsm2NodeTransform(node, frame, _tempMat4);
+			mat4$18.multiply(globalMatrix, globalMatrix, _tempMat4);
+		} else if (node._isStatic) mat4$18.multiply(globalMatrix, globalMatrix, node._staticLocalMatrix);
 		else {
-			const animPos = getPositionAtFrame$2(node.posKeyframes, frame, _tempVec3);
-			mat4$20.translate(globalMatrix, globalMatrix, animPos || node.pos);
-			const animRot = getRotationAtFrame$2(node.rotKeyframes, frame, _tempQuat);
-			if (animRot) {
-				mat4$20.fromQuat(_tempMat4, animRot);
-				mat4$20.multiply(globalMatrix, globalMatrix, _tempMat4);
-			} else mat4$20.rotate(globalMatrix, globalMatrix, node.rotangle, node.rotaxis);
-			const animScale = getScaleAtFrame$2(node.scaleKeyFrames, frame, _tempVec3Scale);
-			mat4$20.scale(globalMatrix, globalMatrix, animScale || node.scale);
+			const animPos = getPositionAtFrame(node.posKeyframes, frame, _tempVec3);
+			mat4$18.translate(globalMatrix, globalMatrix, animPos || node.pos);
+			if (node.rotKeyframes && node.rotKeyframes.length) {
+				const animRot = getClientRotationAtFrame(_legacyCtx, node.rotKeyframes, Math.floor(frame));
+				if (animRot) {
+					mat4$18.fromQuat(_tempMat4, animRot);
+					mat4$18.multiply(globalMatrix, globalMatrix, _tempMat4);
+				}
+			} else mat4$18.rotate(globalMatrix, globalMatrix, node.rotangle, node.rotaxis);
+			const animScale = getScaleAtFrame(node.scaleKeyFrames, frame, _tempVec3Scale);
+			mat4$18.scale(globalMatrix, globalMatrix, animScale || node.scale);
 		}
-		const finalNodeMatrix = node._cache.final;
-		mat4$20.copy(finalNodeMatrix, model._boxMat);
-		mat4$20.multiply(finalNodeMatrix, finalNodeMatrix, globalMatrix);
-		mat4$20.multiply(finalNodeMatrix, finalNodeMatrix, node._cachedSuffix);
-		node.finalMatrix = finalNodeMatrix;
+		const finalNodeMatrix = finals[n];
+		mat4$18.copy(finalNodeMatrix, model._boxMat);
+		mat4$18.multiply(finalNodeMatrix, finalNodeMatrix, globalMatrix);
+		mat4$18.multiply(finalNodeMatrix, finalNodeMatrix, node._cachedSuffix);
 	}
-	const matrixData = model.matrixData;
+}
+/**
+* The time the model has played: its clock starts on the first render (the renderer's tick), not on the set-up
+* call that samples frame 0 when the model is added
+*
+* @param {object} model
+* @param {number} tick - game tick (ms)
+* @param {boolean} setup - the set-up call
+* @returns {number} elapsed ms
+*/
+function animationElapsed(model, tick, setup) {
+	if (model.startTick < 0) {
+		if (setup) return 0;
+		model.startTick = tick;
+	}
+	return tick - model.startTick;
+}
+/**
+* Update the model's matrices (and moving texture coordinates) for each placement's frame
+*
+* @param {object} gl
+* @param {object} model
+* @param {number} tick - game tick (ms)
+* @param {boolean} force
+*/
+function updateModelBuffer(gl, model, tick, force) {
+	let elapsed = animationElapsed(model, tick, force);
+	if (GraphicsSettings.performanceMode) elapsed = Math.floor(elapsed / 66) * 66;
+	let changed = force || model.lastAnimFrame === -1;
 	const numInstances = model.instances.length;
-	for (let n = 0; n < model.nodes.length; n++) {
-		const node = model.nodes[n];
-		for (let i = 0; i < numInstances; i++) {
-			const destMat = node._cache.instances[i];
-			mat4$20.multiply(destMat, model.instances[i], node.finalMatrix);
-			const matrixIndex = n * numInstances + i;
-			matrixData.set(destMat, matrixIndex * 16);
+	for (let i = 0; i < numInstances; i++) {
+		const frame = playbackFrame(model, model.instancePlayback[i], elapsed);
+		if (frame !== model.instanceFrames[i]) {
+			model.instanceFrames[i] = frame;
+			changed = true;
+		}
+	}
+	if (!changed) return;
+	model.lastAnimFrame = elapsed;
+	model.lastFrame = elapsed;
+	if (!model._finalsByFrame) {
+		model._finalsByFrame = /* @__PURE__ */ new Map();
+		model._finalsPool = [];
+	}
+	const byFrame = model._finalsByFrame;
+	byFrame.clear();
+	let used = 0;
+	const matrixData = model.matrixData;
+	for (let i = 0; i < numInstances; i++) {
+		const frame = model.instanceFrames[i];
+		let finals = byFrame.get(frame);
+		if (!finals) {
+			finals = model._finalsPool[used];
+			if (!finals) {
+				finals = model.nodes.map(() => mat4$18.create());
+				model._finalsPool[used] = finals;
+			}
+			used++;
+			computeNodeFinals(model, frame, finals);
+			byFrame.set(frame, finals);
+		}
+		for (let n = 0; n < model.nodes.length; n++) {
+			const destMat = model.nodes[n]._cache.instances[i];
+			mat4$18.multiply(destMat, model.instances[i], finals[n]);
+			const at = (n * numInstances + i) * 16;
+			matrixData.set(destMat, at);
+			const color = model.instanceColors[i];
+			matrixData[at + 3] = color[0];
+			matrixData[at + 7] = color[1];
+			matrixData[at + 11] = color[2];
 		}
 	}
 	gl.bindTexture(gl.TEXTURE_2D, model.matrixTexture);
 	gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, model.matrixTexWidth, model.matrixTexHeight, gl.RGBA, gl.FLOAT, matrixData);
 	gl.bindTexture(gl.TEXTURE_2D, null);
+	if (model.uvPlans.length) updateTextureAnimation(gl, model);
 }
 /**
 * Bind program and per-frame uniforms shared by both model passes
 */
 function bind(gl, modelView, projection, normalMat, fog, light) {
-	const uniform = _program$32.uniform;
-	gl.useProgram(_program$32);
+	const uniform = _program$35.uniform;
+	gl.useProgram(_program$35);
 	gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 	gl.uniformMatrix3fv(uniform.uNormalMat, false, normalMat);
 	gl.uniform3fv(uniform.uLightDirection, light.direction);
-	gl.uniform1f(uniform.uLightOpacity, light.opacity);
 	gl.uniform3fv(uniform.uLightAmbient, light.ambient);
 	gl.uniform3fv(uniform.uLightDiffuse, light.diffuse);
 	gl.uniform3fv(uniform.uLightEnv, light.env);
@@ -88423,21 +91381,29 @@ function bind(gl, modelView, projection, normalMat, fog, light) {
 	gl.uniform1i(uniform.uDiffuse, 0);
 	gl.activeTexture(gl.TEXTURE1);
 	gl.uniform1i(uniform.uMatrixTexture, 1);
+	gl.uniform1i(uniform.uLitMatrixTexture, 2);
 }
 /**
 * Issue the draw calls for every animated model
+*
+* @param {WebGLRenderingContext} gl
+* @param {function(object): boolean} [filter] which mesh parts to draw, all by default
 */
-function drawModels(gl) {
+function drawModels(gl, filter) {
 	for (let m = 0; m < _animatedModels.length; m++) {
 		const model = _animatedModels[m];
 		if (!model.buffer || model.meshInfos.length === 0) continue;
+		gl.uniform1i(_program$35.uniform.uUnlit, model.shadeType === 0 ? 1 : 0);
 		gl.activeTexture(gl.TEXTURE1);
 		gl.bindTexture(gl.TEXTURE_2D, model.matrixTexture);
+		gl.activeTexture(gl.TEXTURE2);
+		gl.bindTexture(gl.TEXTURE_2D, model.litMatrixTexture);
 		gl.activeTexture(gl.TEXTURE0);
 		gl.bindVertexArray(model.vao);
 		for (let i = 0; i < model.meshInfos.length; i++) {
 			const info = model.meshInfos[i];
 			const texture = model.textureObjects[info.textureIdx];
+			if (filter && !filter(info)) continue;
 			if (texture) {
 				gl.bindTexture(gl.TEXTURE_2D, texture);
 				gl.drawArrays(gl.TRIANGLES, info.vertOffset, info.vertCount);
@@ -88450,14 +91416,13 @@ function drawModels(gl) {
 */
 function render$10(gl, modelView, projection, normalMat, fog, light, tick) {
 	if (_animatedModels.length === 0) return;
-	if (!_program$32) init$9(gl);
+	if (!_program$35) init$9(gl);
 	bind(gl, modelView, projection, normalMat, fog, light);
-	for (let m = 0; m < _animatedModels.length; m++) {
-		const model = _animatedModels[m];
-		updateModelBuffer(gl, model, tick % (model.animLen || 1), false);
-	}
-	OccluderFade.renderOpaque(gl, _program$32.uniform, () => drawModels(gl));
-	OccluderFade.renderQuery(gl, _program$32.uniform, () => drawModels(gl), OccluderFade.QUERY.ANIMATED);
+	for (let m = 0; m < _animatedModels.length; m++) updateModelBuffer(gl, _animatedModels[m], tick, false);
+	setAlphaTest(gl, _program$35.uniform, 207, false, true);
+	OccluderFade.renderOpaque(gl, _program$35.uniform, () => drawModels(gl, isOpaque));
+	setAlphaTest(gl, _program$35.uniform, 1, false, false);
+	OccluderFade.renderQuery(gl, _program$35.uniform, () => drawModels(gl), OccluderFade.QUERY.ANIMATED);
 	gl.bindVertexArray(null);
 }
 /**
@@ -88465,10 +91430,70 @@ function render$10(gl, modelView, projection, normalMat, fog, light, tick) {
 * Reuses the vertex data uploaded by render() this frame.
 */
 function renderFaded(gl, modelView, projection, normalMat, fog, light) {
-	if (_animatedModels.length === 0 || !_program$32 || !OccluderFade.needsBlendPass()) return;
+	if (_animatedModels.length === 0 || !_program$35 || !OccluderFade.needsBlendPass()) return;
+	const uniform = _program$35.uniform;
 	bind(gl, modelView, projection, normalMat, fog, light);
-	OccluderFade.renderBlend(gl, _program$32.uniform, () => drawModels(gl));
+	OccluderFade.renderBlend(gl, uniform, () => {
+		setAlphaTest(gl, uniform, 207, false, true);
+		drawModels(gl, isOpaque);
+		setAlphaTest(gl, uniform, 1, false, false);
+		drawModels(gl, isAlpha);
+	});
 	gl.bindVertexArray(null);
+}
+/**
+* Render the animated models' alpha queue (TGA/PNG textures), after the sprites as the client draws it.
+* Reuses the vertex data uploaded by render() this frame.
+*
+* @param {boolean} twoPass the RSW flag
+*/
+function renderAlpha(gl, modelView, projection, normalMat, fog, light, twoPass) {
+	const entries = [];
+	collectAlpha(gl, modelView, projection, normalMat, fog, light, entries);
+	drawSortedAlphaQueue(gl, twoPass, entries);
+}
+/**
+* Add the animated models' alpha parts (TGA/PNG textures) to this frame's alpha queue, each keyed on the view
+* depth of its first vertex where this frame's matrices put it
+*
+* @param {Array<object>} out the queue
+*/
+function collectAlpha(gl, modelView, projection, normalMat, fog, light, out) {
+	if (_animatedModels.length === 0 || !_program$35) return;
+	_alphaOwner.gl = gl;
+	_alphaOwner.uniform = _program$35.uniform;
+	_alphaOwner.frame = {
+		modelView,
+		projection,
+		normalMat,
+		fog,
+		light
+	};
+	for (const model of _animatedModels) {
+		if (!model.buffer) continue;
+		for (const part of model.alphaParts) {
+			if (!model.textureObjects[part.textureIdx]) continue;
+			const m = part.node._cache.instances[part.instanceIndex];
+			const [x, y, z] = part.sortPos;
+			if (!part.alphaEntry) part.alphaEntry = {
+				depth: 0,
+				flag: part.flag,
+				owner: _alphaOwner,
+				part: {
+					model,
+					part
+				}
+			};
+			part.alphaEntry.depth = viewDepth(modelView, m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]);
+			out.push(part.alphaEntry);
+		}
+	}
+}
+function isOpaque(info) {
+	return !info.alphaTexture;
+}
+function isAlpha(info) {
+	return info.alphaTexture;
 }
 /**
 * Check if there are animated models
@@ -88476,7 +91501,7 @@ function renderFaded(gl, modelView, projection, normalMat, fog, light) {
 function hasAnimatedModels() {
 	return _animatedModels.length > 0;
 }
-var mat3$4, mat4$20, vec3$6, quat$1, _tempVec3, _tempVec3Scale, _tempQuat, _tempMat4, _tempMat4Node, _program$32, _animatedModels, AnimatedModels_default;
+var mat3$2, mat4$18, vec3$4, quat, _tempVec3, _tempVec3Scale, _tempQuat, _legacyCtx, _tempMat4, _tempMat4Node, _program$35, _animatedModels, _uvChannels, _uv, _alphaOwner, AnimatedModels_default;
 var init_AnimatedModels = __esmMin((() => {
 	init_Client();
 	init_gl_matrix();
@@ -88485,22 +91510,67 @@ var init_AnimatedModels = __esmMin((() => {
 	init_AnimatedModels$2();
 	init_AnimatedModels$1();
 	init_OccluderFade();
-	mat3$4 = gl_matrix_default.mat3;
-	mat4$20 = gl_matrix_default.mat4;
-	vec3$6 = gl_matrix_default.vec3;
-	quat$1 = gl_matrix_default.quat;
-	_tempVec3 = vec3$6.create();
-	_tempVec3Scale = vec3$6.create();
-	_tempQuat = quat$1.create();
-	_tempMat4 = mat4$20.create();
-	_tempMat4Node = mat4$20.create();
-	_program$32 = null;
+	init_ModelAlpha();
+	init_Model();
+	init_ModelLighting();
+	init_RsmEffect();
+	mat3$2 = gl_matrix_default.mat3;
+	mat4$18 = gl_matrix_default.mat4;
+	vec3$4 = gl_matrix_default.vec3;
+	quat = gl_matrix_default.quat;
+	_tempVec3 = vec3$4.create();
+	_tempVec3Scale = vec3$4.create();
+	_tempQuat = quat.create();
+	_legacyCtx = { quat: /* @__PURE__ */ new Float32Array(4) };
+	_tempMat4 = mat4$18.create();
+	_tempMat4Node = mat4$18.create();
+	_program$35 = null;
 	_animatedModels = [];
+	_uvChannels = [
+		0,
+		0,
+		1,
+		1,
+		0
+	];
+	_uv = [0, 0];
+	_alphaOwner = {
+		gl: null,
+		uniform: null,
+		frame: null,
+		begin() {
+			const { gl, frame } = this;
+			bind(gl, frame.modelView, frame.projection, frame.normalMat, frame.fog, frame.light);
+			OccluderFade.setUniforms(gl, this.uniform, OccluderFade.opaqueMode());
+		},
+		draw({ model, part }) {
+			const gl = this.gl;
+			gl.uniform1i(this.uniform.uUnlit, model.shadeType === 0 ? 1 : 0);
+			gl.activeTexture(gl.TEXTURE1);
+			gl.bindTexture(gl.TEXTURE_2D, model.matrixTexture);
+			gl.activeTexture(gl.TEXTURE2);
+			gl.bindTexture(gl.TEXTURE_2D, model.litMatrixTexture);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.bindVertexArray(model.vao);
+			gl.bindTexture(gl.TEXTURE_2D, model.textureObjects[part.textureIdx]);
+			gl.drawArrays(gl.TRIANGLES, part.vertOffset, part.vertCount);
+		},
+		end() {
+			this.gl.bindVertexArray(null);
+		}
+	};
 	AnimatedModels_default = {
+		playbackFrame,
+		animationElapsed,
+		sampleTextureChannels,
+		rsm2NodeTransform,
+		transformUV,
 		init: init$9,
-		free: free$4,
+		free: free$5,
 		add: add$2,
 		render: render$10,
+		renderAlpha,
+		collectAlpha,
 		renderFaded,
 		hasAnimatedModels
 	};
@@ -88529,7 +91599,7 @@ function FlatColorTile_default(name, spec) {
 		if (value === void 0) throw new Error("FlatColorTile: need to pass r, g, b, a");
 		if (value > 1 || value < 0) throw new Error("FlatColorTile: r, g, b, a need to be 0.0-1.0");
 	});
-	class FlatColorTile {
+	const Tile = class {
 		constructor(pos, startTick) {
 			this.position = pos;
 		}
@@ -88582,20 +91652,25 @@ function FlatColorTile_default(name, spec) {
 				0,
 				0
 			]), gl.STATIC_DRAW);
-			FlatColorTile.ready = true;
+			Tile.ready = true;
 		}
 		static free(gl) {
 			if (_program) {
 				gl.deleteProgram(_program);
 				_program = null;
 			}
-			if (_buffer) gl.deleteBuffer(_buffer);
+			if (_buffer) {
+				gl.deleteBuffer(_buffer);
+				_buffer = null;
+			}
 			this.ready = false;
 		}
 		static beforeRender(gl, modelView, projection, fog, tick) {
 			const uniform = _program.uniform;
 			const attribute = _program.attribute;
 			gl.useProgram(_program);
+			gl.enable(gl.BLEND);
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.enableVertexAttribArray(attribute.aPosition);
@@ -88605,11 +91680,11 @@ function FlatColorTile_default(name, spec) {
 		static afterRender(gl) {
 			gl.disableVertexAttribArray(_program.attribute.aPosition);
 		}
-	}
-	FlatColorTile._uid = name;
-	FlatColorTile.renderBeforeEntities = true;
-	_cache[name] = FlatColorTile;
-	return FlatColorTile;
+	};
+	Tile._uid = "FlatColorTile_" + name;
+	Tile.renderBeforeEntities = true;
+	_cache[name] = Tile;
+	return Tile;
 }
 var _cache;
 var init_FlatColorTile = __esmMin((() => {
@@ -88621,7 +91696,7 @@ var init_FlatColorTile = __esmMin((() => {
 // node_modules/granny-ro-js/dist/granny-ro.wasm.esm.js
 function l(e) {
 	let t = e >>> 0;
-	return ((t & 255) << 24 | (t & 65280) << 8 | (t & 16711680) >>> 8 | (t & 4278190080) >>> 24) >>> 0;
+	return ((t & 255) << 24 | (t & 65280) << 8 | (t & 0xff0000) >>> 8 | (t & 0xff000000) >>> 24) >>> 0;
 }
 function u(e, t) {
 	let n = e.length;
@@ -88820,7 +91895,7 @@ function O(e) {
 		15,
 		0
 	];
-	let t = 4294967295, n = 0;
+	let t = 0xffffffff, n = 0;
 	for (let r = 0; r < 16; r++) {
 		let i = 1 << r, a = e - i * (Math.min(Math.floor((e + i - 1) / i), 16) - 1);
 		if (a < i && (a = i), a < t && (n = r, t = a), i > e) break;
@@ -89257,7 +92332,7 @@ function De(e, t) {
 	if (!i || !i.referenceType) return [];
 	let a = z(e, r, n.header.root_object, { maxArrayRefs: t }).Meshes?.element_refs ?? [];
 	if (a.length === 0) return [];
-	let o = i.referenceType, s = R(e, o), c = {};
+	let s = R(e, i.referenceType), c = {};
 	for (let e = 0; e < s.length; e++) c[s[e].name] = s[e];
 	let l = a.length < t ? a.length : t, u = Array(l), d = 0;
 	for (let t = 0; t < l; t++) {
@@ -89583,13 +92658,13 @@ function nt(e, t, n) {
 	if (tt++, n !== t) throw Error(`[IGC_ARITH_VERIFY] ${e} divergence at call #${tt}: f64=${t} bigint=${n}`);
 }
 function at(e, t) {
-	let n = e[t] | 0, r = e[t + 1] | 0, i = e[t + 2] | 0, a = e[t + 3] | 0, o = (n | r << 8 | i << 16 | a << 24) >>> 0, s = o >>> 31 & 1, c = o & 2147483647, l = V[c >>> 4 & 15];
+	let n = e[t] | 0, r = e[t + 1] | 0, i = e[t + 2] | 0, a = e[t + 3] | 0, o = (n | r << 8 | i << 16 | a << 24) >>> 0, s = o >>> 31 & 1, c = o & 0x7fffffff, l = V[c >>> 4 & 15];
 	return l |= V[c & 15] << 4, l = l << 4 >>> 0 | V[c >>> 8 & 15], l = l << 4 >>> 0 | V[c >>> 12 & 15], l = l << 4 >>> 0 | V[c >>> 16 & 15], l = l << 4 >>> 0 | V[c >>> 20 & 15], l = l << 4 >>> 0 | V[c >>> 24 & 15], l = l << 3 >>> 0 | rt[c >>> 28 & 7], {
 		buf: e,
 		ptr: t + 4 | 0,
 		accum: s,
 		bitsLeft: 1,
-		high: 2147483647,
+		high: 0x7fffffff,
 		low: 0,
 		target: l >>> 0
 	};
@@ -89604,27 +92679,27 @@ function ot(e, t) {
 }
 function st(e) {
 	let t = e.high >>> 0, n = e.low >>> 0, r = e.target >>> 0, i = (n ^ t) >>> 0;
-	if (!(i & 1073741824)) {
-		if (!(i & 2139095040)) do {
-			t = (t << 8 | 255) >>> 0 & 2147483647, n = n << 8 >>> 0 & 2147483647;
+	if (!(i & 0x40000000)) {
+		if (!(i & 0x7f800000)) do {
+			t = (t << 8 | 255) >>> 0 & 0x7fffffff, n = n << 8 >>> 0 & 0x7fffffff;
 			let a = ot(e, 8);
-			r = (r << 8 | a) >>> 0 & 2147483647, i = (n ^ t) >>> 0;
-		} while (!(i & 2139095040));
-		if (!(i & 2013265920)) {
-			t = (t << 4 | 15) >>> 0 & 2147483647, n = n << 4 >>> 0 & 2147483647;
+			r = (r << 8 | a) >>> 0 & 0x7fffffff, i = (n ^ t) >>> 0;
+		} while (!(i & 0x7f800000));
+		if (!(i & 0x78000000)) {
+			t = (t << 4 | 15) >>> 0 & 0x7fffffff, n = n << 4 >>> 0 & 0x7fffffff;
 			let a = ot(e, 4);
-			r = (r << 4 | a) >>> 0 & 2147483647, i = (n ^ t) >>> 0;
+			r = (r << 4 | a) >>> 0 & 0x7fffffff, i = (n ^ t) >>> 0;
 		}
-		if (!(i & 1073741824)) do {
-			t = (t << 1 | 1) >>> 0 & 2147483647, n = n << 1 >>> 0 & 2147483647;
+		if (!(i & 0x40000000)) do {
+			t = (t << 1 | 1) >>> 0 & 0x7fffffff, n = n << 1 >>> 0 & 0x7fffffff;
 			let a = ot(e, 1);
-			r = (r << 1 | a) >>> 0 & 2147483647, i = (n ^ t) >>> 0;
-		} while (!(i & 1073741824));
+			r = (r << 1 | a) >>> 0 & 0x7fffffff, i = (n ^ t) >>> 0;
+		} while (!(i & 0x40000000));
 	}
 	if (n & 536870912) for (; !(t & 536870912);) {
-		n = (n & 536870911) << 1 >>> 0 & 2147483647, t = (t << 1 | 1073741825) >>> 0 & 2147483647, r = (r ^ 536870912) >>> 0;
+		n = (n & 536870911) << 1 >>> 0 & 0x7fffffff, t = (t << 1 | 0x40000001) >>> 0 & 0x7fffffff, r = (r ^ 536870912) >>> 0;
 		let i = ot(e, 1);
-		if (r = (r << 1 | i) >>> 0 & 2147483647, !(n & 536870912)) break;
+		if (r = (r << 1 | i) >>> 0 & 0x7fffffff, !(n & 536870912)) break;
 	}
 	e.high = t, e.low = n, e.target = r;
 }
@@ -89650,7 +92725,7 @@ function dt(e, t) {
 		e.bucketSize = 0, e.shiftDepth = 15, e.bandBoundary = 0;
 		return;
 	}
-	let n = 0, r = 4294967295;
+	let n = 0, r = 0xffffffff;
 	for (let e = 0; e < 16; e++) {
 		let i = 1 << e, a = ((i + t - 1) / i | 0) >>> 0;
 		a > 16 && (a = 16);
@@ -89775,8 +92850,8 @@ function xt(e, t) {
 		}
 		globalThis.__igcTraceIdx = n + 1;
 	}
-	let n = e.cumCounts[15], [r, i] = pt(e, ct(t, n)), a = e.singleCounts[r];
-	if (lt(t, i, a, n), e.singleCounts[r] = e.singleCounts[r] + 1 & 65535, r !== 0) return e.values[r];
+	let n = e.cumCounts[15], [r, i] = pt(e, ct(t, n));
+	if (lt(t, i, e.singleCounts[r], n), e.singleCounts[r] = e.singleCounts[r] + 1 & 65535, r !== 0) return e.values[r];
 	if (e.singlesLength = e.singlesLength + 1 & 65535, ft(e, e.singlesLength, 131074), e.singlesLength === e.uniqueCount) {
 		let t = e.singleCounts[0] | 0, n = -t & 65535;
 		ft(e, 0, ((-t - 1 & 65535) << 16 | n) >>> 0);
@@ -89803,7 +92878,7 @@ function H(e) {
 	return n = e.bits, e.bits = n >>> 1, e.bitlen = t - 1, n & 1;
 }
 function U(e, t) {
-	let n = t === 32 ? 4294967295 : (1 << t) - 1 >>> 0;
+	let n = t === 32 ? 0xffffffff : (1 << t) - 1 >>> 0;
 	if (e.bitlen < t) {
 		let r = Ct(e.buf, e.cur);
 		e.cur = e.cur + 4 | 0;
@@ -91082,34 +94157,34 @@ function _r(e, t, n) {
 var e, t, n, r$1, i$1, s, c, _, v, y, b, E, D, k, A, te, N, F, ie, ae, oe, se, ge, et, tt, V, rt, it, gt, Tt, Et, Pt, Ft, It, Lt, Rt, zt, Zt, Qt, q, $t, cn, ln, Q, vn, yn, $, bn, Qn, $n, cr;
 var init_granny_ro_wasm_esm = __esmMin((() => {
 	e = [
-		3400558520,
-		263286264,
-		2123133572,
+		0xcab067b8,
+		0xfb16df8,
+		0x7e8c7284,
 		503322974
 	];
 	t = [
-		3228360233,
+		0xc06cde29,
 		726901946,
-		2780296485,
-		4007814902
+		0xa5b7f525,
+		0xeee266f6
 	];
 	n = [
-		3046445326,
-		1270195562,
-		1344809195,
+		0xb595110e,
+		0x4bb5a56a,
+		0x502828eb,
 		78870565
 	];
 	r$1 = [
-		1581882341,
+		0x5e499be5,
 		337601391,
-		2850755358,
-		3303915152
+		0xa9eb131e,
+		0xc4edbe90
 	];
 	i$1 = [
-		3822359857,
-		1649400864,
+		0xe3d49531,
+		0x624fdc20,
 		986724044,
-		2315223729
+		0x89ff82b1
 	];
 	s = {
 		0: `none`,
@@ -91134,7 +94209,7 @@ var init_granny_ro_wasm_esm = __esmMin((() => {
 		256,
 		512
 	];
-	v = 2147483647;
+	v = 0x7fffffff;
 	y = class extends Error {
 		constructor(e) {
 			super(e), this.name = `DecompressionError`;
@@ -91202,15 +94277,15 @@ var init_granny_ro_wasm_esm = __esmMin((() => {
 		remove(e, t, n) {
 			if (n <= 0) return;
 			let r = this.high, i = this.low, a = this.code, o = r - i + 1;
-			if (r = i + Math.floor(o * (e + t) / n) - 1 >>> 0, i = i + Math.floor(o * e / n) >>> 0, !((r ^ i) & 1073741824)) {
-				for (; !((r ^ i) & 2139095040);) {
+			if (r = i + Math.floor(o * (e + t) / n) - 1 >>> 0, i = i + Math.floor(o * e / n) >>> 0, !((r ^ i) & 0x40000000)) {
+				for (; !((r ^ i) & 0x7f800000);) {
 					i = i << 8 >>> 0, r = (r << 8 | 255) >>> 0;
 					let e = this.vbits.get(8);
 					a = (a << 8 | T(e & 15, 4) << 4 | T(e >>> 4, 4)) >>> 0;
 				}
-				for ((r ^ i) & 2013265920 || (i = i << 4 >>> 0, r = (r << 4 | 15) >>> 0, a = (a << 4 | T(this.vbits.get(4), 4)) >>> 0); !((r ^ i) & 1073741824);) i = i << 1 >>> 0, r = (r << 1 | 1) >>> 0, a = (a << 1 | this.vbits.get1()) >>> 0;
+				for ((r ^ i) & 0x78000000 || (i = i << 4 >>> 0, r = (r << 4 | 15) >>> 0, a = (a << 4 | T(this.vbits.get(4), 4)) >>> 0); !((r ^ i) & 0x40000000);) i = i << 1 >>> 0, r = (r << 1 | 1) >>> 0, a = (a << 1 | this.vbits.get1()) >>> 0;
 			}
-			for (; i & 536870912 && !(r & 536870912);) a = (a ^ 536870912) >>> 0, i = (i & 536870911) << 1 >>> 0, r = (r << 1 | 1073741825) >>> 0, a = (a << 1 | this.vbits.get1()) >>> 0;
+			for (; i & 536870912 && !(r & 536870912);) a = (a ^ 536870912) >>> 0, i = (i & 536870911) << 1 >>> 0, r = (r << 1 | 0x40000001) >>> 0, a = (a << 1 | this.vbits.get1()) >>> 0;
 			this.high = r & v, this.low = i & v, this.code = a & v;
 		}
 	};
@@ -91905,7 +94980,7 @@ function computeGroundOffset(meshes, ipRow, opts) {
 	const a = m[1];
 	const b = m[5];
 	const c = m[9];
-	let max = -Infinity;
+	let max = -1e400;
 	for (let k = 0; k < meshes.length; k++) {
 		const bind = meshes[k].bind;
 		const vc = meshes[k].vcount;
@@ -91914,7 +94989,7 @@ function computeGroundOffset(meshes, ipRow, opts) {
 			if (y > max) max = y;
 		}
 	}
-	return max === -Infinity ? 0 : -max;
+	return max === -1e400 ? 0 : -max;
 }
 /**
 * buildWorld(dir, pos, ipRow) -> Float32Array(16) GR2 world matrix.
@@ -92166,7 +95241,7 @@ var init_GR2Model$1 = __esmMin((() => {
 // src/Renderer/GR2/GR2Model.fs?raw
 var GR2Model_default;
 var init_GR2Model = __esmMin((() => {
-	GR2Model_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vLightWeighting;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform float uAlphaRef;      // client HARD alpha-test (207/255), not roBrowser's a == 0.0\r\nuniform float uAlpha;         // per-instance entity alpha (removal fade); 1.0 = opaque\r\n\r\nuniform bool uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3 uFogColor;\r\n\r\nuniform vec3 uLightAmbient;\r\nuniform vec3 uLightDiffuse;\r\nuniform vec3 uLightEnv;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n\r\n	// Client hard alpha-test (fcn.005384e0.c:32-34, ALPHAREF 0xCF): discard alpha < 207/255,\r\n	// keep the rest OPAQUE. Clips the linear alpha ramp to a tight 1-texel edge.\r\n	if (textureSample.a < uAlphaRef) {\r\n		discard;\r\n	}\r\n\r\n	// Phase-0 grayscale directional light: uLightDiffuse / uLightAmbient are fed grayscale\r\n	// (R=G=B) so the shade is the RE directional gradient MODULATE'd with the texel.\r\n	vec3 color = (vLightWeighting * uLightDiffuse + uLightAmbient);\r\n	textureSample.rgb *= clamp(color, 0.0, 1.0);\r\n	textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);\r\n	// Kept fragments are opaque except during a removal fade, where uAlpha ramps the FINAL alpha\r\n	// down (the discard above already cut the texture edge). uAlpha = 1.0 -> unchanged.\r\n	textureSample.a = uAlpha;\r\n\r\n	fragColor = textureSample;\r\n\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}\r\n";
+	GR2Model_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vLightWeighting;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform float uAlphaRef;      // client HARD alpha-test (207/255), not roBrowser's a == 0.0\r\nuniform float uAlpha;         // per-instance entity alpha (removal fade); 1.0 = opaque\r\n\r\nuniform bool uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3 uFogColor;\r\n\r\nuniform vec3 uLightAmbient;\r\nuniform vec3 uLightDiffuse;\r\nuniform vec3 uLightEnv;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n\r\n	// Client hard alpha-test (fcn.005384e0.c:32-34, ALPHAREF 0xCF): discard alpha < 207/255,\r\n	// keep the rest OPAQUE. Clips the linear alpha ramp to a tight 1-texel edge.\r\n	if (textureSample.a < uAlphaRef) {\r\n		discard;\r\n	}\r\n\r\n	// Phase-0 grayscale directional light: uLightDiffuse / uLightAmbient are fed grayscale\r\n	// (R=G=B) so the shade is the RE directional gradient MODULATE'd with the texel.\r\n	vec3 color = (vLightWeighting * uLightDiffuse + uLightAmbient);\r\n	textureSample.rgb *= clamp(color, 0.0, 1.0);\r\n	textureSample.rgb *= clamp(uLightEnv, 0.0, 1.0);\r\n	// Kept fragments are opaque except during a removal fade, where uAlpha ramps the FINAL alpha\r\n	// down (the discard above already cut the texture edge). uAlpha = 1.0 -> unchanged.\r\n	textureSample.a = uAlpha;\r\n\r\n	fragColor = textureSample;\r\n\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}\r\n";
 }));
 // src/Renderer/GR2/GR2ModelRenderer.js
 function gr2Basename(path) {
@@ -92182,37 +95257,37 @@ function grayBroadcast(src, out) {
 * Initialize the shader program.
 */
 function init$8(gl) {
-	_program$31 = WebGL_default.createShaderProgram(gl, GR2Model_default$1, GR2Model_default);
-	_program$31.uniform = {
-		uModelViewMat: gl.getUniformLocation(_program$31, "uModelViewMat"),
-		uProjectionMat: gl.getUniformLocation(_program$31, "uProjectionMat"),
-		uNormalMat: gl.getUniformLocation(_program$31, "uNormalMat"),
-		uBones: gl.getUniformLocation(_program$31, "uBones[0]"),
-		uLightDirection: gl.getUniformLocation(_program$31, "uLightDirection"),
-		uLightOpacity: gl.getUniformLocation(_program$31, "uLightOpacity"),
-		uLightAmbient: gl.getUniformLocation(_program$31, "uLightAmbient"),
-		uLightDiffuse: gl.getUniformLocation(_program$31, "uLightDiffuse"),
-		uLightEnv: gl.getUniformLocation(_program$31, "uLightEnv"),
-		uAlphaRef: gl.getUniformLocation(_program$31, "uAlphaRef"),
-		uAlpha: gl.getUniformLocation(_program$31, "uAlpha"),
-		uFogUse: gl.getUniformLocation(_program$31, "uFogUse"),
-		uFogNear: gl.getUniformLocation(_program$31, "uFogNear"),
-		uFogFar: gl.getUniformLocation(_program$31, "uFogFar"),
-		uFogColor: gl.getUniformLocation(_program$31, "uFogColor"),
-		uDiffuse: gl.getUniformLocation(_program$31, "uDiffuse")
+	_program$34 = WebGL_default.createShaderProgram(gl, GR2Model_default$1, GR2Model_default);
+	_program$34.uniform = {
+		uModelViewMat: gl.getUniformLocation(_program$34, "uModelViewMat"),
+		uProjectionMat: gl.getUniformLocation(_program$34, "uProjectionMat"),
+		uNormalMat: gl.getUniformLocation(_program$34, "uNormalMat"),
+		uBones: gl.getUniformLocation(_program$34, "uBones[0]"),
+		uLightDirection: gl.getUniformLocation(_program$34, "uLightDirection"),
+		uLightOpacity: gl.getUniformLocation(_program$34, "uLightOpacity"),
+		uLightAmbient: gl.getUniformLocation(_program$34, "uLightAmbient"),
+		uLightDiffuse: gl.getUniformLocation(_program$34, "uLightDiffuse"),
+		uLightEnv: gl.getUniformLocation(_program$34, "uLightEnv"),
+		uAlphaRef: gl.getUniformLocation(_program$34, "uAlphaRef"),
+		uAlpha: gl.getUniformLocation(_program$34, "uAlpha"),
+		uFogUse: gl.getUniformLocation(_program$34, "uFogUse"),
+		uFogNear: gl.getUniformLocation(_program$34, "uFogNear"),
+		uFogFar: gl.getUniformLocation(_program$34, "uFogFar"),
+		uFogColor: gl.getUniformLocation(_program$34, "uFogColor"),
+		uDiffuse: gl.getUniformLocation(_program$34, "uDiffuse")
 	};
-	_program$31.attribute = {
-		aPosition: gl.getAttribLocation(_program$31, "aPosition"),
-		aNormal: gl.getAttribLocation(_program$31, "aNormal"),
-		aTextureCoord: gl.getAttribLocation(_program$31, "aTextureCoord"),
-		aBoneIndex: gl.getAttribLocation(_program$31, "aBoneIndex"),
-		aBoneWeight: gl.getAttribLocation(_program$31, "aBoneWeight")
+	_program$34.attribute = {
+		aPosition: gl.getAttribLocation(_program$34, "aPosition"),
+		aNormal: gl.getAttribLocation(_program$34, "aNormal"),
+		aTextureCoord: gl.getAttribLocation(_program$34, "aTextureCoord"),
+		aBoneIndex: gl.getAttribLocation(_program$34, "aBoneIndex"),
+		aBoneWeight: gl.getAttribLocation(_program$34, "aBoneWeight")
 	};
 }
 /**
 * Free all type GL resources and drop every instance (MapRenderer calls this on map unload).
 */
-function free$3(gl) {
+function free$4(gl) {
 	for (const path in _types) {
 		const type = _types[path];
 		const submeshes = type.submeshes;
@@ -92364,7 +95439,7 @@ function acquire(path) {
 */
 function buildTypeGL(gl, type) {
 	type.textures = makeTypeTextures(gl, type.parsed);
-	const attr = _program$31.attribute;
+	const attr = _program$34.attribute;
 	type.submeshes = type.meshes.map(function(mesh) {
 		const vao = gl.createVertexArray();
 		gl.bindVertexArray(vao);
@@ -92406,8 +95481,8 @@ function mat3MulVec3(m, v, out) {
 * suppresses the 2D sprite body, which is what normally fills entity.boundingRect.
 */
 function computeLocalAABB(meshes) {
-	let minX = Infinity, minY = Infinity, minZ = Infinity;
-	let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+	let minX = 1e400, minY = 1e400, minZ = 1e400;
+	let maxX = -1e400, maxY = -1e400, maxZ = -1e400;
 	for (let k = 0; k < meshes.length; k++) {
 		const bind = meshes[k].bind;
 		const vc = meshes[k].vcount;
@@ -92423,7 +95498,7 @@ function computeLocalAABB(meshes) {
 			if (z > maxZ) maxZ = z;
 		}
 	}
-	if (minX === Infinity) return null;
+	if (minX === 1e400) return null;
 	return {
 		min: [
 			minX,
@@ -92482,15 +95557,15 @@ function normalize3(v) {
 * Camera.modelView (the view matrix); the per-instance world is composed on top.
 */
 function render$9(gl, modelView, projection, normalMat, fog, light, tick) {
-	_gl$3 = gl;
+	_gl$4 = gl;
 	if (_instances.length === 0 || !light) return;
-	if (!_program$31) init$8(gl);
+	if (!_program$34) init$8(gl);
 	for (const path in _types) {
 		const type = _types[path];
 		if (type.cpuReady && !type.glReady) buildTypeGL(gl, type);
 	}
-	const uniform = _program$31.uniform;
-	gl.useProgram(_program$31);
+	const uniform = _program$34.uniform;
+	gl.useProgram(_program$34);
 	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 	gl.uniform1f(uniform.uLightOpacity, light.opacity != null ? light.opacity : 1);
 	gl.uniform3fv(uniform.uLightEnv, light.env || _phaseEnv);
@@ -92557,9 +95632,9 @@ function render$9(gl, modelView, projection, normalMat, fog, light, tick) {
 				bones = flattenPose(_r(type.parsed, idx, sampleT), type.boneCount);
 			}
 			seen[key] = bones;
-			mat4$19.multiply(_mv, modelView, inst.world);
-			mat4$19.toInverseMat3(_mv, _nmat);
-			mat3$3.transpose(_nmat, _nmat);
+			mat4$17.multiply(_mv, modelView, inst.world);
+			mat4$17.toInverseMat3(_mv, _nmat);
+			mat3$1.transpose(_nmat, _nmat);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, _mv);
 			gl.uniformMatrix3fv(uniform.uNormalMat, false, _nmat);
 			gl.uniformMatrix4fv(uniform.uBones, false, bones);
@@ -92581,7 +95656,7 @@ function render$9(gl, modelView, projection, normalMat, fog, light, tick) {
 					x2: 0,
 					y2: 0
 				});
-				mat4$19.multiply(_mvp, projection, _mv);
+				mat4$17.multiply(_mvp, projection, _mv);
 				if (!computeBaseSphereRect(_mvp, projection, box)) inst.screenRect = null;
 			}
 			let alpha = 1;
@@ -92748,8 +95823,8 @@ function detach(inst) {
 	if (idx !== -1) _instances.splice(idx, 1);
 	const type = _types[inst.path];
 	if (type && type.refcount > 0) type.refcount--;
-	if (inst.emblemTex && _gl$3) {
-		_gl$3.deleteTexture(inst.emblemTex);
+	if (inst.emblemTex && _gl$4) {
+		_gl$4.deleteTexture(inst.emblemTex);
 		inst.emblemTex = null;
 	}
 	inst.entity = null;
@@ -92839,7 +95914,7 @@ function clear() {
 	for (let i = 0; i < insts.length; i++) detach(insts[i]);
 	_poseCache = {};
 }
-var mat3$3, mat4$19, ALPHA_REF, _phaseDiffuse, _phaseAmbient, _phaseEnv, _gr2FlagDiffuse, _gr2EmpDiffuse, _gr2EmpAmbient, _gr2FlagAmbient, GR2_ROSTER, _program$31, _gl$3, _types, _missing, _instances, _poseCache, _dbgCellTile, _dbgTileInst, _dbgCellInited, _debugCell, BASE_SPHERE_HALF_EXTENT, _readyPromise, _mv, _mvp, _nmat, _lightView, _clip, CULL_MARGIN, CLIP_W_EPS, DIR_STEP_DEG, FADE$1, TEX_MISSING_PX, TEX_GREY_PX, A4_NIBBLE_EXPAND, _emblemCanvas, GR2_VERTEX_STRIDE, GR2_VERTEX_LAYOUT, GR2ModelRenderer_default;
+var mat3$1, mat4$17, ALPHA_REF, _phaseDiffuse, _phaseAmbient, _phaseEnv, _gr2FlagDiffuse, _gr2EmpDiffuse, _gr2EmpAmbient, _gr2FlagAmbient, GR2_ROSTER, _program$34, _gl$4, _types, _missing, _instances, _poseCache, _dbgCellTile, _dbgTileInst, _dbgCellInited, _debugCell, BASE_SPHERE_HALF_EXTENT, _readyPromise, _mv, _mvp, _nmat, _lightView, _clip, CULL_MARGIN, CLIP_W_EPS, DIR_STEP_DEG, FADE$1, TEX_MISSING_PX, TEX_GREY_PX, A4_NIBBLE_EXPAND, _emblemCanvas, GR2_VERTEX_STRIDE, GR2_VERTEX_LAYOUT, GR2ModelRenderer_default;
 var init_GR2ModelRenderer = __esmMin((() => {
 	init_Client();
 	init_gl_matrix();
@@ -92856,8 +95931,8 @@ var init_GR2ModelRenderer = __esmMin((() => {
 	init_gr2Banks();
 	init_GR2Model$1();
 	init_GR2Model();
-	mat3$3 = gl_matrix_default.mat3;
-	mat4$19 = gl_matrix_default.mat4;
+	mat3$1 = gl_matrix_default.mat3;
+	mat4$17 = gl_matrix_default.mat4;
 	ALPHA_REF = 207 / 255;
 	_phaseDiffuse = new Float32Array([
 		128 / 255,
@@ -92898,8 +95973,8 @@ var init_GR2ModelRenderer = __esmMin((() => {
 		sguardian90_9: "emp",
 		treasurebox_2: "emp"
 	};
-	_program$31 = null;
-	_gl$3 = null;
+	_program$34 = null;
+	_gl$4 = null;
 	_types = {};
 	_missing = {};
 	_instances = [];
@@ -92919,9 +95994,9 @@ var init_GR2ModelRenderer = __esmMin((() => {
 	_debugCell = false;
 	BASE_SPHERE_HALF_EXTENT = Math.sqrt(2);
 	_readyPromise = null;
-	_mv = mat4$19.create();
-	_mvp = mat4$19.create();
-	_nmat = mat3$3.create();
+	_mv = mat4$17.create();
+	_mvp = mat4$17.create();
+	_nmat = mat3$1.create();
 	_lightView = /* @__PURE__ */ new Float32Array(3);
 	_clip = /* @__PURE__ */ new Float32Array(4);
 	CULL_MARGIN = .2;
@@ -92975,7 +96050,7 @@ var init_GR2ModelRenderer = __esmMin((() => {
 	];
 	GR2ModelRenderer_default = {
 		init: init$8,
-		free: free$3,
+		free: free$4,
 		render: render$9,
 		attach: attach$1,
 		detach,
@@ -93007,7 +96082,7 @@ function add$1(sound) {
 /**
 * Remove data from memory
 */
-function free$2() {
+function free$3() {
 	_list$5.length = 0;
 }
 /**
@@ -93032,7 +96107,7 @@ var init_Sounds = __esmMin((() => {
 	_list$5 = [];
 	Sounds_default = {
 		add: add$1,
-		free: free$2,
+		free: free$3,
 		render: render$8
 	};
 }));
@@ -99333,6 +102408,8 @@ var init_EffectConst = __esmMin((() => {
 		EF_SJ_DOCUMENT: 1219,
 		EF_FALLING_STAR: 1220,
 		EF_STORMKICK8: 1223,
+		EF_LEVEL185: 1226,
+		EF_LEVEL185_SUB: 1227,
 		EF_NEWMOON_KICK: 1229,
 		EF_FULLMOON_KICK: 1230,
 		EF_BOOK_OF_DIMENSION: 1231,
@@ -99355,7 +102432,9 @@ var init_EffectConst = __esmMin((() => {
 		EF_UI_ENCHANT_INTRO_GREEN: 1881,
 		EF_UI_ENCHANT_RESET_SUCCESS: 1882,
 		EF_UI_ENCHANT_RESET_FAIL: 1883,
-		EF_MAX: 1884
+		EF_LEVEL4TH: 2275,
+		EF_LEVEL4TH_SUB: 2276,
+		EF_MAX: 2277
 	};
 }));
 // src/DB/Skills/SkillUnit.js
@@ -147356,17 +150435,17 @@ function Init$12() {
 	if (!packetKeys) return;
 	if (packetKeys instanceof Array) {
 		_available$1 = true;
-		_keys.set(packetKeys);
+		_keys$1.set(packetKeys);
 	} else {
 		let date, key;
 		if (typeof packetKeys === "number") date = packetKeys;
 		else date = Configs.get("packetver");
 		for (key in KeysTable) if (date >= key) {
 			_available$1 = true;
-			_keys.set(KeysTable[key]);
+			_keys$1.set(KeysTable[key]);
 		}
 	}
-	if (_available$1) console.log("%c[PACKETCRYPT] Encrypt sent packets using keys", "color:#007000", _keys);
+	if (_available$1) console.log("%c[PACKETCRYPT] Encrypt sent packets using keys", "color:#007000", _keys$1);
 }
 /**
 * Encrypt header using keys
@@ -147376,8 +150455,8 @@ function Init$12() {
 function Process(view) {
 	if (_available$1) {
 		let cmd = view.getInt16(0, true);
-		_keys[0] = imul(_keys[0], _keys[1]) + _keys[2] & 4294967295;
-		cmd ^= _keys[0] >> 16 & 32767;
+		_keys$1[0] = imul(_keys$1[0], _keys$1[1]) + _keys$1[2] & 0xffffffff;
+		cmd ^= _keys$1[0] >> 16 & 32767;
 		view.setInt16(0, cmd, true);
 	}
 }
@@ -147385,61 +150464,61 @@ function Process(view) {
 * Reset encryption state when disconnecting from zone server
 */
 function Reset() {
-	_keys[0] = 0;
-	_keys[1] = 0;
-	_keys[2] = 0;
+	_keys$1[0] = 0;
+	_keys$1[1] = 0;
+	_keys$1[2] = 0;
 	_available$1 = false;
 }
-var _keys, _available$1, KeysTable, imul, PacketCrypt_default;
+var _keys$1, _available$1, KeysTable, imul, PacketCrypt_default;
 var init_PacketCrypt = __esmMin((() => {
 	init_Configs();
-	_keys = /* @__PURE__ */ new Uint32Array(3);
+	_keys$1 = /* @__PURE__ */ new Uint32Array(3);
 	_available$1 = false;
 	KeysTable = {
 		20101123: [
-			1228242290,
+			0x49357d72,
 			583233697,
-			1602446737
+			0x5f836591
 		],
 		20101124: [
-			1228242290,
+			0x49357d72,
 			583233697,
-			1602446737
+			0x5f836591
 		],
 		20101126: [
-			1228242290,
+			0x49357d72,
 			583233697,
-			1602446737
+			0x5f836591
 		],
 		20101130: [
 			925260092,
-			251485928,
-			2030267897
+			0xefd5ee8,
+			0x79036df9
 		],
 		20101207: [
-			1712394514,
+			0x66111112,
 			729502634,
 			82275832
 		],
 		20101214: [
-			1582521606,
-			1311342350,
-			1074490072
+			0x5e535d06,
+			0x4e297f0e,
+			0x400b6ad8
 		],
 		20101221: [
 			71845482,
-			1096108745,
-			1531383986
+			0x41554ac9,
+			0x5b4710b2
 		],
 		20101228: [
-			1355167909,
-			1274571552,
-			1208760134
+			0x50c638a5,
+			0x4bf86b20,
+			0x480c3746
 		],
 		20110104: [
-			1440432159,
+			0x55db401f,
 			75320834,
-			1838100131
+			0x6d8f2ea3
 		],
 		20110111: [
 			761225986,
@@ -147447,103 +150526,103 @@ var init_PacketCrypt = __esmMin((() => {
 			970351062
 		],
 		20110118: [
-			1014463789,
+			0x3c777d2d,
 			5511709,
-			1577079714
+			0x5e0053a2
 		],
 		20110125: [
-			1807240112,
-			1275085698,
+			0x6bb84bb0,
+			0x4c004382,
 			279851616
 		],
 		20110126: [
-			1807240112,
-			1275085698,
+			0x6bb84bb0,
+			0x4c004382,
 			279851616
 		],
 		20110131: [
-			1753685602,
-			1624339046,
-			1953656234
+			0x68871e62,
+			0x60d17266,
+			0x74726daa
 		],
 		20110201: [
-			1753685602,
-			1624339046,
-			1953656234
+			0x68871e62,
+			0x60d17266,
+			0x74726daa
 		],
 		20110208: [
-			1924812445,
+			0x72ba4e9d,
 			673062385,
 			545412522
 		],
 		20110210: [
-			1924812445,
+			0x72ba4e9d,
 			673062385,
 			545412522
 		],
 		20110215: [
 			454511990,
 			838881300,
-			2072736469
+			0x7b8b72d5
 		],
 		20110222: [
-			1224162134,
+			0x48f73b56,
 			358579558,
-			1152079822
+			0x44ab57ce
 		],
 		20110223: [
-			1224162134,
+			0x48f73b56,
 			358579558,
-			1152079822
+			0x44ab57ce
 		],
 		20110224: [
-			1224162134,
+			0x48f73b56,
 			358579558,
-			1152079822
+			0x44ab57ce
 		],
 		20110225: [
-			1224162134,
+			0x48f73b56,
 			358579558,
-			1152079822
+			0x44ab57ce
 		],
 		20110228: [
 			641228479,
-			2056025396,
-			1622027316
+			0x7a8c7534,
+			0x60ae2c34
 		],
 		20110308: [
 			4135712,
-			2048791203,
+			0x7a1e12a3,
 			882461357
 		],
 		20110309: [
 			4135712,
-			2048791203,
+			0x7a1e12a3,
 			882461357
 		],
 		20110315: [
-			1654029693,
+			0x62967d7d,
 			881016090,
 			651452106
 		],
 		20110316: [
-			1654029693,
+			0x62967d7d,
 			881016090,
 			651452106
 		],
 		20110322: [
-			1483759996,
-			1670206326,
-			1939818519
+			0x5870617c,
+			0x638d5376,
+			0x739f4817
 		],
 		20110329: [
-			110103479,
-			1172007035,
+			0x6900bb7,
+			0x45db687b,
 			427491707
 		],
 		20110330: [
-			110103479,
-			1172007035,
+			0x6900bb7,
+			0x45db687b,
 			427491707
 		],
 		20110405: [
@@ -147552,124 +150631,124 @@ var init_PacketCrypt = __esmMin((() => {
 			526667739
 		],
 		20110412: [
-			1038642172,
-			232030080,
-			1112022171
+			0x3de86bfc,
+			0xdd47f80,
+			0x42481c9b
 		],
 		20110419: [
 			638005764,
-			1644247633,
+			0x62013a51,
 			581720288
 		],
 		20110426: [
 			958927865,
-			160452692,
-			1088123694
+			0x9905054,
+			0x40db732e
 		],
 		20110503: [
 			683553518,
 			491810763,
-			1669538849
+			0x63832421
 		],
 		20110511: [
-			1785812787,
-			1012665716,
-			1082804460
+			0x6a715733,
+			0x3c5c0d74,
+			0x408a48ec
 		],
 		20110517: [
-			134089842,
-			1182165933,
-			1588925034
+			0x7fe0c72,
+			0x46766bad,
+			0x5eb5126a
 		],
 		20110523: [
-			1763076374,
-			1763076374,
-			1763076374
+			0x69166916,
+			0x69166916,
+			0x69166916
 		],
 		20110526: [
-			1763076374,
-			1763076374,
-			1763076374
+			0x69166916,
+			0x69166916,
+			0x69166916
 		],
 		20110531: [
-			1522150524,
-			1020403827,
-			2023045512
+			0x5aba2c7c,
+			0x3cd22073,
+			0x78953988
 		],
 		20110607: [
-			1991262828,
-			232213995,
+			0x76b0426c,
+			0xdd74deb,
 			529670798
 		],
 		20110608: [
-			1991262828,
-			232213995,
+			0x76b0426c,
+			0xdd74deb,
 			529670798
 		],
 		20110609: [
-			1991262828,
-			232213995,
+			0x76b0426c,
+			0xdd74deb,
 			529670798
 		],
 		20110614: [
-			1464402555,
-			1903233394,
-			1527342197
+			0x5749027b,
+			0x71710972,
+			0x5b096475
 		],
 		20110620: [
 			974610644,
 			625872377,
-			1141777239
+			0x440e2357
 		],
 		20110627: [
-			1056713149,
-			1771981585,
-			2073037331
+			0x3efc29bd,
+			0x699e4b11,
+			0x7b900a13
 		],
 		20110705: [
-			1216354910,
-			1761376038,
-			136150894
+			0x48801a5e,
+			0x68fc7726,
+			0x81d7f6e
 		],
 		20110711: [
-			1218204747,
+			0x489c544b,
 			867834917,
 			770076238
 		],
 		20110713: [
-			1218204747,
+			0x489c544b,
 			867834917,
 			770076238
 		],
 		20110718: [
-			138823284,
+			0x8464674,
 			518732757,
 			859394457
 		],
 		20110726: [
-			1105556235,
+			0x41e5730b,
 			295463953,
-			1398166090
+			0x5356524a
 		],
 		20110802: [
-			1618741409,
-			1706165544,
+			0x607c08a1,
+			0x65b20528,
 			906326505
 		],
 		20110809: [
-			1948931482,
+			0x742a559a,
 			75448925,
-			1552690336
+			0x5c8c2ca0
 		],
 		20110816: [
 			87907565,
-			1038970349,
-			1844276717
+			0x3ded6ded,
+			0x6ded6ded
 		],
 		20110817: [
 			87907565,
-			1038970349,
-			1844276717
+			0x3ded6ded,
+			0x6ded6ded
 		],
 		20110823: [
 			902370305,
@@ -147683,261 +150762,261 @@ var init_PacketCrypt = __esmMin((() => {
 		],
 		20110831: [
 			987135696,
-			1148206185,
-			1871144969
+			0x44703c69,
+			0x6f876809
 		],
 		20110906: [
 			889267436,
 			966870421,
-			233136421
+			0xde56125
 		],
 		20110914: [
 			889267436,
 			966870421,
-			233136421
+			0xde56125
 		],
 		20110920: [
-			2043222546,
+			0x79c91a12,
 			541396160,
-			1481321016
+			0x584b2a38
 		],
 		20110928: [
 			643200274,
-			1258762975,
-			1473406662
+			0x4b0732df,
+			0x57d266c6
 		],
 		20110929: [
 			643200274,
-			1258762975,
-			1473406662
+			0x4b0732df,
+			0x57d266c6
 		],
 		20111004: [
 			689858402,
-			2009938202,
-			1621896982
+			0x77cd391a,
+			0x60ac2f16
 		],
 		20111005: [
 			689858402,
-			2009938202,
-			1621896982
+			0x77cd391a,
+			0x60ac2f16
 		],
 		20111010: [
-			2134650153,
-			1504714214,
+			0x7f3c2d29,
+			0x59b01de6,
 			498812106
 		],
 		20111012: [
-			2134650153,
-			1504714214,
+			0x7f3c2d29,
+			0x59b01de6,
 			498812106
 		],
 		20111017: [
 			897406428,
-			1519220127,
+			0x5a8d759f,
 			610021621
 		],
 		20111019: [
 			897406428,
-			1519220127,
+			0x5a8d759f,
 			610021621
 		],
 		20111021: [
 			897406428,
-			1519220127,
+			0x5a8d759f,
 			610021621
 		],
 		20111025: [
-			1353587299,
-			1021671861,
+			0x50ae1a63,
+			0x3ce579b5,
 			700515334
 		],
 		20111101: [
-			1394881181,
-			1565810002,
-			101937769
+			0x5324329d,
+			0x5d545d52,
+			0x6137269
 		],
 		20111102: [
-			1394881181,
-			1565810002,
-			101937769
+			0x5324329d,
+			0x5d545d52,
+			0x6137269
 		],
 		20111108: [
-			191114202,
-			1858805020,
-			1640449355
+			0xb642bda,
+			0x6ecb1d1c,
+			0x61c7454b
 		],
 		20111109: [
-			191114202,
-			1858805020,
-			1640449355
+			0xb642bda,
+			0x6ecb1d1c,
+			0x61c7454b
 		],
 		20111114: [
-			1100811696,
-			1955687412,
+			0x419d0db0,
+			0x74916bf4,
 			41120180
 		],
 		20111116: [
-			1100811696,
-			1955687412,
+			0x419d0db0,
+			0x74916bf4,
 			41120180
 		],
 		20111122: [
 			995430151,
 			526806140,
-			1613778677
+			0x60304ef5
 		],
 		20111123: [
 			995430151,
 			526806140,
-			1613778677
+			0x60304ef5
 		],
 		20111207: [
 			711002246,
-			1040782942,
-			1472272520
+			0x3e09165e,
+			0x57c11888
 		],
 		20111213: [
-			1364275307,
-			2061707398,
-			1392903720
+			0x5151306b,
+			0x7ae32886,
+			0x53060628
 		],
 		20111214: [
-			1364275307,
-			2061707398,
-			1392903720
+			0x5151306b,
+			0x7ae32886,
+			0x53060628
 		],
 		20111220: [
 			97859697,
-			2097162164,
+			0x7d0027b4,
 			697783091
 		],
 		20111227: [
-			267943571,
-			1828681824,
+			0xff87e93,
+			0x6cff7860,
 			977083884
 		],
 		20111228: [
-			267943571,
-			1828681824,
+			0xff87e93,
+			0x6cff7860,
 			977083884
 		],
 		20120103: [
 			639644833,
-			1732592293,
-			1940196261
+			0x674542a5,
+			0x73a50ba5
 		],
 		20120104: [
 			639644833,
-			1732592293,
-			1940196261
+			0x674542a5,
+			0x73a50ba5
 		],
 		20120110: [
 			725691132,
-			1341736071,
-			1728394141
+			0x4ff94487,
+			0x6705339d
 		],
 		20120111: [
 			725691132,
-			1341736071,
-			1728394141
+			0x4ff94487,
+			0x6705339d
 		],
 		20120117: [
 			618867758,
-			1222449061,
-			1694005018
+			0x48dd17a5,
+			0x64f8771a
 		],
 		20120118: [
 			618867758,
-			1222449061,
-			1694005018
+			0x48dd17a5,
+			0x64f8771a
 		],
 		20120120: [
-			1346586064,
-			1027767067,
-			2035035596
+			0x504345d0,
+			0x3d427b1b,
+			0x794c2dcc
 		],
 		20120131: [
 			754715249,
 			732503437,
-			142490080
+			0x87e39e0
 		],
 		20120201: [
 			754715249,
 			732503437,
-			142490080
+			0x87e39e0
 		],
 		20120202: [
 			754715249,
 			732503437,
-			142490080
+			0x87e39e0
 		],
 		20120207: [
 			490159965,
-			1523408973,
+			0x5acd604d,
 			474840141
 		],
 		20120208: [
 			490159965,
-			1523408973,
+			0x5acd604d,
 			474840141
 		],
 		20120209: [
 			490159965,
-			1523408973,
+			0x5acd604d,
 			474840141
 		],
 		20120214: [
-			2049269498,
+			0x7a255efa,
 			815231606,
 			759825480
 		],
 		20120215: [
-			2049269498,
+			0x7a255efa,
 			815231606,
 			759825480
 		],
 		20120221: [
 			480580367,
-			1139614730,
-			2146057184
+			0x43ed240a,
+			0x7fea3be0
 		],
 		20120222: [
 			480580367,
-			1139614730,
-			2146057184
+			0x43ed240a,
+			0x7fea3be0
 		],
 		20120228: [
-			1376472164,
+			0x520b4c64,
 			671105149,
-			1197806680
+			0x47651458
 		],
 		20120229: [
-			1376472164,
+			0x520b4c64,
 			671105149,
-			1197806680
+			0x47651458
 		],
 		20120307: [
 			942304751,
-			1555984898,
-			1643406903
+			0x5cbe7202,
+			0x61f46637
 		],
 		20120314: [
-			1755060009,
+			0x689c1729,
 			293676601,
-			1626876263
+			0x60f82967
 		],
 		20120320: [
 			569993279,
-			1896635557,
+			0x710c5ca5,
 			534319337
 		],
 		20120321: [
 			569993279,
-			1896635557,
+			0x710c5ca5,
 			534319337
 		],
 		20120328: [
-			1975014715,
+			0x75b8553b,
 			938609426,
 			945564480
 		],
@@ -147948,8 +151027,8 @@ var init_PacketCrypt = __esmMin((() => {
 		],
 		20120410: [
 			22549337,
-			1160605690,
-			1794862638
+			0x452d6ffa,
+			0x6afb6e2e
 		],
 		20120417: [
 			22285896,
@@ -147962,8 +151041,8 @@ var init_PacketCrypt = __esmMin((() => {
 			824473892
 		],
 		20120424: [
-			1092427195,
-			1287276616,
+			0x411d1dbb,
+			0x4cba4848,
 			440610756
 		],
 		20120502: [
@@ -147979,52 +151058,52 @@ var init_PacketCrypt = __esmMin((() => {
 		20120508: [
 			382677761,
 			524757915,
-			189414610
+			0xb4a3cd2
 		],
 		20120509: [
 			382677761,
 			524757915,
-			189414610
+			0xb4a3cd2
 		],
 		20120515: [
-			1248943865,
-			2031107663,
-			1079775800
+			0x4a715ef9,
+			0x79103e4f,
+			0x405c1238
 		],
 		20120522: [
-			1894468811,
+			0x70eb4ccb,
 			75985212,
 			965561096
 		],
 		20120523: [
-			1894468811,
+			0x70eb4ccb,
 			75985212,
 			965561096
 		],
 		20120525: [
-			1894468811,
+			0x70eb4ccb,
 			75985212,
 			965561096
 		],
 		20120529: [
-			1396792798,
+			0x53415dde,
 			882195990,
 			660749810
 		],
 		20120601: [
-			1758081152,
+			0x68ca3080,
 			834096093,
-			1347553521
+			0x505208f1
 		],
 		20120604: [
-			1758081152,
+			0x68ca3080,
 			834096093,
-			1347553521
+			0x505208f1
 		],
 		20120605: [
-			1758081152,
+			0x68ca3080,
 			834096093,
-			1347553521
+			0x505208f1
 		],
 		20120612: [
 			853826916,
@@ -148039,181 +151118,181 @@ var init_PacketCrypt = __esmMin((() => {
 		20120626: [
 			36142694,
 			72819697,
-			1896298796
+			0x7107392c
 		],
 		20120627: [
 			36142694,
 			72819697,
-			1896298796
+			0x7107392c
 		],
 		20120702: [
 			628308785,
-			1397255421,
+			0x53486cfd,
 			965102013
 		],
 		20120710: [
-			244022011,
-			1764767277,
-			1121139287
+			0xe8b7afb,
+			0x6930362d,
+			0x42d33a57
 		],
 		20120712: [
-			244022011,
-			1764767277,
-			1121139287
+			0xe8b7afb,
+			0x6930362d,
+			0x42d33a57
 		],
 		20120716: [
-			1980047877,
+			0x76052205,
 			570761733,
 			570761733
 		],
 		20120724: [
-			2017287110,
+			0x783d5bc6,
 			984359286,
-			1717661442
+			0x66616f02
 		],
 		20120801: [
-			1912301416,
-			1480791659,
-			1823753670
+			0x71fb6768,
+			0x5843166b,
+			0x6cb445c6
 		],
 		20120808: [
-			1565550779,
+			0x5d5068bb,
 			913514597,
-			1204777831
+			0x47cf7367
 		],
 		20120814: [
 			540942781,
 			74734075,
-			1454332567
+			0x56af5a97
 		],
 		20120822: [
-			111750779,
-			1026707241,
-			1607872516
+			0x6a92e7b,
+			0x3d324f29,
+			0x5fd63004
 		],
 		20120830: [
-			183580221,
-			1253260859,
-			1212292542
+			0xaf1363d,
+			0x4ab33e3b,
+			0x48421dbe
 		],
 		20120905: [
 			83168640,
-			154098765,
+			0x92f5c4d,
 			700399055
 		],
 		20120911: [
 			524095813,
 			47922226,
-			1273187401
+			0x4be34c49
 		],
 		20120919: [
-			1927286564,
-			1319120256,
-			2088776832
+			0x72e00f24,
+			0x4ea02d80,
+			0x7c803480
 		],
 		20120925: [
-			1134980642,
+			0x43a66e22,
 			918692511,
-			135737038
+			0x8172ece
 		],
 		20120926: [
-			1134980642,
+			0x43a66e22,
 			918692511,
-			135737038
+			0x8172ece
 		],
 		20121010: [
 			379007970,
-			1279672540,
+			0x4c4640dc,
 			828597553
 		],
 		20121011: [
 			379007970,
-			1279672540,
+			0x4c4640dc,
 			828597553
 		],
 		20121017: [
 			873204785,
 			857759400,
-			1435913215
+			0x55964bff
 		],
 		20121024: [
-			1634087772,
-			1161376899,
-			2128368760
+			0x6166335c,
+			0x45393483,
+			0x7edc5478
 		],
 		20121031: [
-			1726708443,
+			0x66eb7adb,
 			606627003,
 			894061790
 		],
 		20121107: [
-			1234598034,
-			1208111734,
+			0x49967892,
+			0x48025276,
 			504966307
 		],
 		20121114: [
 			879973468,
 			654722140,
-			2036626966
+			0x79647616
 		],
 		20121121: [
-			1857374987,
-			1059744741,
-			187197158
+			0x6eb54b0b,
+			0x3f2a6be5,
+			0xb2866e6
 		],
 		20121128: [
 			342707550,
-			1547507227,
-			1972523192
+			0x5c3d161b,
+			0x759250b8
 		],
 		20121205: [
 			562848950,
-			1325275054,
+			0x4efe17ae,
 			669671028
 		],
 		20121212: [
-			2139105008,
+			0x7f8026f0,
 			854469195,
-			1937009678
+			0x73746c0e
 		],
 		20121218: [
-			1783910562,
-			1126320522,
+			0x6a5450a2,
+			0x4322498a,
 			744846587
 		],
 		20121227: [
-			1903636504,
+			0x71773018,
 			916541163,
 			684546592
 		],
 		20130103: [
 			505042330,
 			429554074,
-			2040166810
+			0x799a799a
 		],
 		20130107: [
 			505042330,
 			429554074,
-			2040166810
+			0x799a799a
 		],
 		20130109: [
-			1681208847,
-			170407544,
-			1688226503
+			0x6435360f,
+			0xa283678,
+			0x64a04ac7
 		],
 		20130115: [
 			658253261,
-			111823023,
-			1168120788
+			0x6aa48af,
+			0x45a01bd4
 		],
 		20130116: [
 			658253261,
-			111823023,
-			1168120788
+			0x6aa48af,
+			0x45a01bd4
 		],
 		20130121: [
-			1574466736,
-			2107122495,
+			0x5dd874b0,
+			0x7d98233f,
 			687822182
 		],
 		20130130: [
@@ -148223,316 +151302,316 @@ var init_PacketCrypt = __esmMin((() => {
 		],
 		20130206: [
 			495927847,
-			1733825194,
+			0x675812aa,
 			689121577
 		],
 		20130215: [
-			1778064440,
-			2100848736,
-			1652577041
+			0x69fb1c38,
+			0x7d386860,
+			0x62805311
 		],
 		20130220: [
-			223695446,
+			0xd555256,
 			683829026,
-			1914833442
+			0x72220a22
 		],
 		20130227: [
-			1157130306,
-			1131965050,
-			1902462248
+			0x44f86842,
+			0x43786a7a,
+			0x71654528
 		],
 		20130306: [
-			2116502310,
-			2098736626,
-			1338146298
+			0x7e274326,
+			0x7d182df2,
+			0x4fc27dfa
 		],
 		20130313: [
-			1442849219,
-			1784484111,
-			1388134565
+			0x560021c3,
+			0x6a5d110f,
+			0x52bd40a5
 		],
 		20130320: [
-			1057573961,
-			1442343966,
-			1487549850
+			0x3f094c49,
+			0x55f86c1e,
+			0x58aa359a
 		],
 		20130327: [
 			290134944,
 			743377634,
-			1604393023
+			0x5fa1183f
 		],
 		20130403: [
-			1112163246,
-			1251827390,
-			1261770921
+			0x424a43ae,
+			0x4a9d5ebe,
+			0x4b3518a9
 		],
 		20130410: [
 			987048650,
 			827136749,
-			141443422
+			0x86e415e
 		],
 		20130417: [
-			2142321539,
-			1845507913,
-			127937428
+			0x7fb13b83,
+			0x6e003749,
+			0x7a02b94
 		],
 		20130424: [
-			2046196214,
-			2046196214,
-			2046196214
+			0x79f679f6,
+			0x79f679f6,
+			0x79f679f6
 		],
 		20130502: [
-			1659319225,
-			1646281345,
-			2130988490
+			0x62e733b9,
+			0x62204281,
+			0x7f044dca
 		],
 		20130508: [
 			625090121,
 			391250106,
-			1812681273
+			0x6c0b5239
 		],
 		20130514: [
-			1970883128,
-			1487498177,
+			0x75794a38,
+			0x58a96bc1,
 			695103416
 		],
 		20130515: [
-			1970883128,
-			1487498177,
+			0x75794a38,
+			0x58a96bc1,
 			695103416
 		],
 		20130522: [
-			1766327563,
-			105979293,
-			1918717425
+			0x6948050b,
+			0x6511d9d,
+			0x725d4df1
 		],
 		20130529: [
 			37383303,
 			348069662,
-			1556548809
+			0x5cc70cc9
 		],
 		20130605: [
-			1684932825,
-			1595226805,
-			1639254453
+			0x646e08d9,
+			0x5f153ab5,
+			0x61b509b5
 		],
 		20130612: [
-			1830186854,
-			1006637007,
+			0x6d166f66,
+			0x3c000fcf,
 			693833675
 		],
 		20130618: [
-			1128338910,
+			0x434115de,
 			882970601,
-			1737573006
+			0x6791428e
 		],
 		20130626: [
 			955536367,
-			1778651096,
-			1706911336
+			0x6a040fd8,
+			0x65bd6668
 		],
 		20130703: [
-			1341722147,
-			252982002,
-			1291460314
+			0x4ff90e23,
+			0xf1432f2,
+			0x4cfa1eda
 		],
 		20130710: [
-			1251754551,
-			1288650639,
-			1167029647
+			0x4a9c4237,
+			0x4ccf3f8f,
+			0x458f758f
 		],
 		20130717: [
-			1592087052,
-			1604190415,
+			0x5ee5520c,
+			0x5f9e00cf,
 			736972689
 		],
 		20130724: [
-			1009007605,
-			1120685615,
+			0x3c243bf5,
+			0x42cc4e2f,
 			34631366
 		],
 		20130731: [
 			513610150,
 			564277944,
-			1788740279
+			0x6a9e02b7
 		],
 		20130807: [
-			2116296160,
-			1585468800,
-			1031830912
+			0x7e241de0,
+			0x5e805580,
+			0x3d807d80
 		],
 		20130814: [
 			597832008,
-			205603342,
-			1400396503
+			0xc41420e,
+			0x53785ad7
 		],
 		20130821: [
-			1365720888,
+			0x51673f38,
 			23475474,
-			1560218429
+			0x5cff0b3d
 		],
 		20130828: [
 			49248922,
-			1216480303,
-			1987667576
+			0x4882042f,
+			0x76796678
 		],
 		20130904: [
-			1101996229,
-			160922014,
-			1256719264
+			0x41af20c5,
+			0x997799e,
+			0x4ae803a0
 		],
 		20130911: [
 			590036807,
-			181424479,
+			0xad0515f,
 			480450600
 		],
 		20130917: [
-			1553032389,
+			0x5c9164c5,
 			850800515,
-			1384531272
+			0x52864548
 		],
 		20130925: [
-			1268524954,
-			209209796,
-			1923577414
+			0x4b9c279a,
+			0xc7849c4,
+			0x72a77646
 		],
 		20131002: [
-			1671718647,
-			1666409203,
-			1106471411
+			0x63a466f7,
+			0x635362f3,
+			0x41f369f3
 		],
 		20131008: [
-			1687308973,
-			147457093,
+			0x64924aad,
+			0x8ca0445,
 			482096862
 		],
 		20131016: [
 			867007123,
-			1913420873,
+			0x720c7c49,
 			314843226
 		],
 		20131023: [
 			49242467,
 			729237524,
-			1491873846
+			0x58ec3036
 		],
 		20131030: [
-			1248476927,
-			2116899383,
+			0x4a6a3eff,
+			0x7e2d5237,
 			30015902
 		],
 		20131106: [
 			339628687,
-			1554012313,
-			1152932643
+			0x5ca05899,
+			0x44b85b23
 		],
 		20131107: [
 			339628687,
-			1554012313,
-			1152932643
+			0x5ca05899,
+			0x44b85b23
 		],
 		20131108: [
 			339628687,
-			1554012313,
-			1152932643
+			0x5ca05899,
+			0x44b85b23
 		],
 		20131113: [
-			1156191437,
-			1227955336,
-			1086876721
+			0x44ea14cd,
+			0x49311c88,
+			0x40c86c31
 		],
 		20131120: [
-			1411273074,
+			0x541e5172,
 			454897824,
 			682261733
 		],
 		20131127: [
 			558000712,
-			1548770666,
+			0x5c505d6a,
 			74253997
 		],
 		20131204: [
-			2032623794,
-			1525961607,
+			0x792760b2,
+			0x5af45387,
 			907433475
 		],
 		20131211: [
-			1437612366,
-			1295261682,
-			1622941123
+			0x55b0394e,
+			0x4d341ff2,
+			0x60bc1dc3
 		],
 		20131218: [
-			1784242945,
-			1988521230,
+			0x6a596301,
+			0x76866d0e,
 			841566789
 		],
 		20131223: [
-			1662800156,
+			0x631c511c,
 			287052060,
 			287052060
 		],
 		20131230: [
-			1629188247,
+			0x611b7097,
 			33118113,
-			1988759499
+			0x768a0fcb
 		],
 		20140108: [
-			1243490034,
+			0x4a1e26f2,
 			589201150,
-			1644042750
+			0x61fe19fe
 		],
 		20140115: [
-			1663189813,
-			255467303,
-			1830910756
+			0x63224335,
+			0xf3a1f27,
+			0x6d217b24
 		],
 		20140122: [
-			1629689723,
+			0x6123177b,
 			95693977,
-			1903175060
+			0x71702594
 		],
 		20140129: [
 			777131580,
-			1616793995,
-			1014653643
+			0x605e518b,
+			0x3c7a62cb
 		],
 		20140205: [
-			1675394012,
-			2078047196,
-			2078047196
+			0x63dc7bdc,
+			0x7bdc7bdc,
+			0x7bdc7bdc
 		],
 		20140212: [
-			1183019124,
-			1697197705,
-			1998815132
+			0x46837074,
+			0x65292e89,
+			0x77237f9c
 		],
 		20140219: [
-			1312576295,
+			0x4e3c5327,
 			980112489,
 			753101549
 		],
 		20140226: [
 			920064086,
-			1376923486,
-			1878486681
+			0x52122f5e,
+			0x6ff76e99
 		],
 		20140305: [
 			291988466,
-			1091665324,
-			2144418885
+			0x41117dac,
+			0x7fd13c45
 		],
 		20140312: [
-			1217470030,
-			1489710771,
+			0x48911e4e,
+			0x58cb2eb3,
 			86189593
 		],
 		20140319: [
-			1034175363,
+			0x3da44383,
 			448468575,
-			1533560505
+			0x5b6846b9
 		],
 		20140326: [
-			1759980278,
+			0x68e72af6,
 			668683325,
 			881796727
 		],
@@ -148542,32 +151621,32 @@ var init_PacketCrypt = __esmMin((() => {
 			286931511
 		],
 		20140409: [
-			2137798927,
+			0x7f6c390f,
 			329000268,
-			2133160076
+			0x7f25708c
 		],
 		20140416: [
 			75563649,
-			1115767425,
-			1115767425
+			0x42814281,
+			0x42814281
 		],
 		20140423: [
-			2114808662,
-			1952922835,
+			0x7e0d6b56,
+			0x74673cd3,
 			783960384
 		],
 		20140430: [
-			1073825240,
-			1071972693,
+			0x400145d8,
+			0x3fe50155,
 			291655536
 		],
 		20140508: [
-			142497772,
+			0x87e57ec,
 			623005514,
 			38736582
 		],
 		20140514: [
-			1273259824,
+			0x4be46730,
 			75048672,
 			930560955
 		],
@@ -148577,44 +151656,44 @@ var init_PacketCrypt = __esmMin((() => {
 			755266504
 		],
 		20140528: [
-			1469335019,
+			0x579445eb,
 			645089400,
-			2089162280
+			0x7c861628
 		],
 		20140605: [
-			1522287139,
+			0x5abc4223,
 			81602102,
-			223891680
+			0xd5850e0
 		],
 		20140611: [
-			1338520697,
+			0x4fc83479,
 			984632607,
-			1199259664
+			0x477b4010
 		],
 		20140612: [
-			1338520697,
+			0x4fc83479,
 			984632607,
-			1199259664
+			0x477b4010
 		],
 		20140613: [
-			1338520697,
+			0x4fc83479,
 			984632607,
-			1199259664
+			0x477b4010
 		],
 		20140618: [
 			766838715,
 			297407207,
-			2135193440
+			0x7f447760
 		],
 		20140625: [
-			160985157,
-			1682640977,
+			0x9987045,
+			0x644b1051,
 			436804792
 		],
 		20140702: [
-			1548055796,
-			1564763014,
-			1220355273
+			0x5c4574f4,
+			0x5d446386,
+			0x48bd24c9
 		],
 		20140709: [
 			746221202,
@@ -148622,78 +151701,78 @@ var init_PacketCrypt = __esmMin((() => {
 			697397186
 		],
 		20140716: [
-			246547464,
-			1835811474,
-			1332628723
+			0xeb20408,
+			0x6d6c4292,
+			0x4f6e4cf3
 		],
 		20140723: [
-			1117918995,
-			1372483245,
+			0x42a21713,
+			0x51ce6ead,
 			271547147
 		],
 		20140730: [
-			1674464851,
+			0x63ce4e53,
 			83454371,
-			1762219227
+			0x690954db
 		],
 		20140806: [
-			224094636,
-			1006640928,
-			203428896
+			0xd5b69ac,
+			0x3c001f20,
+			0xc201420
 		],
 		20140813: [
-			2060787210,
+			0x7ad51e0a,
 			684141638,
 			553780669
 		],
 		20140814: [
-			2060787210,
+			0x7ad51e0a,
 			684141638,
 			553780669
 		],
 		20140820: [
 			927929808,
-			1690861036,
-			1708010049
+			0x64c87dec,
+			0x65ce2a41
 		],
 		20140827: [
-			1400982690,
+			0x53814ca2,
 			668866878,
-			1346267198
+			0x503e683e
 		],
 		20140903: [
 			792227636,
-			261313381,
-			1990473864
+			0xf935365,
+			0x76a43888
 		],
 		20140917: [
 			402725098,
-			1140929743,
+			0x440134cf,
 			983111581
 		],
 		20140924: [
-			1867653848,
-			1497069964,
-			1287480670
+			0x6f5222d8,
+			0x593b798c,
+			0x4cbd655e
 		],
 		20141001: [
-			1837640721,
-			2113493474,
-			1329553640
+			0x6d882c11,
+			0x7df959e2,
+			0x4f3f60e8
 		],
 		20141008: [
-			1967351219,
+			0x754365b3,
 			917710515,
 			649275059
 		],
 		20141015: [
 			771704444,
-			1145780206,
+			0x444b37ee,
 			739992399
 		],
 		20141016: [
 			771704444,
-			1145780206,
+			0x444b37ee,
 			739992399
 		],
 		20141022: [
@@ -148704,62 +151783,62 @@ var init_PacketCrypt = __esmMin((() => {
 		20141029: [
 			452810781,
 			773672477,
-			1310543389
+			0x4e1d4e1d
 		],
 		20141105: [
-			2133919769,
-			1609847809,
+			0x7f310819,
+			0x5ff45401,
 			758136281
 		],
 		20141112: [
-			1124863015,
-			108090319,
-			1582578089
+			0x430c0c27,
+			0x67153cf,
+			0x5e5439a9
 		],
 		20141119: [
-			2055110366,
+			0x7a7e7ede,
 			619381475,
-			1902130695
+			0x71603607
 		],
 		20141126: [
 			31542338,
-			1456943172,
-			1261598943
+			0x56d73044,
+			0x4b3278df
 		],
 		20141203: [
-			1724601060,
+			0x66cb52e4,
 			515391635,
 			861290008
 		],
 		20141210: [
-			185277907,
+			0xb0b1dd3,
 			653203351,
-			1329608459
+			0x4f40370b
 		],
 		20141217: [
 			28002188,
-			266230002,
+			0xfde58f2,
 			497840899
 		],
 		20141223: [
 			780744422,
 			877018182,
-			1741502597
+			0x67cd3885
 		],
 		20141224: [
 			780744422,
 			877018182,
-			1741502597
+			0x67cd3885
 		],
 		20141231: [
 			357315710,
-			1420977426,
-			1376938514
+			0x54b26512,
+			0x52126a12
 		],
 		20150107: [
-			1816742420,
-			1306223655,
-			1047362405
+			0x6c494a14,
+			0x4ddb6427,
+			0x3e6d7b65
 		],
 		20150114: [
 			566845698,
@@ -148767,123 +151846,123 @@ var init_PacketCrypt = __esmMin((() => {
 			448745123
 		],
 		20150121: [
-			194849525,
-			1703555910,
+			0xb9d2af5,
+			0x658a3346,
 			933115476
 		],
 		20150128: [
-			2009738581,
+			0x77ca2d55,
 			683018480,
-			1974761815
+			0x75b47957
 		],
 		20150129: [
-			2009738581,
+			0x77ca2d55,
 			683018480,
-			1974761815
+			0x75b47957
 		],
 		20150130: [
-			2009738581,
+			0x77ca2d55,
 			683018480,
-			1974761815
+			0x75b47957
 		],
 		20150204: [
 			323299803,
-			1531931887,
+			0x5b4f6cef,
 			703533551
 		],
 		20150211: [
 			865147429,
 			510215677,
-			1938121274
+			0x7385623a
 		],
 		20150217: [
-			1931178779,
-			1931178779,
-			1931178779
+			0x731b731b,
+			0x731b731b,
+			0x731b731b
 		],
 		20150225: [
-			1476217723,
+			0x57fd4b7b,
 			432805627,
-			220552562
+			0xd255d72
 		],
 		20150226: [
-			1476217723,
+			0x57fd4b7b,
 			432805627,
-			220552562
+			0xd255d72
 		],
 		20150304: [
 			442858268,
-			2115503847,
-			1429826140
+			0x7e1806e7,
+			0x55396a5c
 		],
 		20150311: [
-			1220828567,
-			114166192,
-			1479959599
+			0x48c45d97,
+			0x6ce09b0,
+			0x5836642f
 		],
 		20150318: [
 			456603879,
-			181674895,
-			2099587615
+			0xad4238f,
+			0x7d252a1f
 		],
 		20150325: [
-			1760963468,
+			0x68f62b8c,
 			863777896,
 			956041927
 		],
 		20150401: [
 			545208840,
-			1474696716,
+			0x57e6160c,
 			44434306
 		],
 		20150408: [
 			964766877,
 			601510254,
-			1503870418
+			0x59a33dd2
 		],
 		20150415: [
-			2126794602,
-			2112188729,
-			1624921142
+			0x7ec44f6a,
+			0x7de57139,
+			0x60da5436
 		],
 		20150422: [
 			282209506,
-			1776450018,
-			2044885474
+			0x69e279e2,
+			0x79e279e2
 		],
 		20150429: [
 			737548913,
-			1448959455,
-			263782425
+			0x565d5ddf,
+			0xfb90019
 		],
 		20150507: [
-			1437942643,
-			1486256161,
-			1744050226
+			0x55b54373,
+			0x58967821,
+			0x67f41832
 		],
 		20150513: [
-			1657302281,
-			1972653847,
+			0x62c86d09,
+			0x75944f17,
 			288101181
 		],
 		20150520: [
 			390267448,
-			1155422303,
-			1453590038
+			0x44de585f,
+			0x56a40616
 		],
 		20150527: [
 			900627374,
-			1001274286,
-			1001274286
+			0x3bae3bae,
+			0x3bae3bae
 		],
 		20150603: [
 			501032029,
 			815023840,
-			1491418911
+			0x58e53f1f
 		],
 		20150610: [
 			801375955,
-			2067673845,
+			0x7b3e32f5,
 			45615943
 		],
 		20150617: [
@@ -148897,39 +151976,39 @@ var init_PacketCrypt = __esmMin((() => {
 			43677710
 		],
 		20150624: [
-			1141575204,
+			0x440b0e24,
 			468351564,
 			744777604
 		],
 		20150701: [
-			1305829275,
-			1892055811,
-			2026245558
+			0x4dd55f9b,
+			0x70c67b03,
+			0x78c60db6
 		],
 		20150702: [
-			1305829275,
-			1892055811,
-			2026245558
+			0x4dd55f9b,
+			0x70c67b03,
+			0x78c60db6
 		],
 		20150708: [
-			1159487001,
-			1449227531,
+			0x451c5e19,
+			0x5661750b,
 			793134252
 		],
 		20150715: [
 			528503939,
-			1735677317,
-			2144213148
+			0x67745585,
+			0x7fce189c
 		],
 		20150722: [
-			1106924500,
+			0x41fa53d4,
 			753943778,
-			1715093277
+			0x663a3f1d
 		],
 		20150729: [
-			149831849,
+			0x8ee40a9,
 			544161151,
-			182678329
+			0xae37339
 		],
 		20150805: [
 			473900095,
@@ -148937,29 +152016,29 @@ var init_PacketCrypt = __esmMin((() => {
 			608117823
 		],
 		20150812: [
-			191849640,
-			1540114412,
-			15468780
+			0xb6f64a8,
+			0x5bcc47ec,
+			0xec08ec
 		],
 		20150819: [
 			438567136,
-			1936610950,
+			0x736e5686,
 			284366293
 		],
 		20150826: [
-			2005417046,
+			0x77883c56,
 			405353887,
-			233190838
+			0xde635b6
 		],
 		20150902: [
-			1322981569,
-			1804817850,
+			0x4edb18c1,
+			0x6b9355ba,
 			950690361
 		],
 		20150909: [
 			430648304,
 			74793625,
-			1215760182
+			0x48770736
 		],
 		20150916: [
 			402143769,
@@ -148967,134 +152046,134 @@ var init_PacketCrypt = __esmMin((() => {
 			482689513
 		],
 		20150923: [
-			1985430201,
+			0x765742b9,
 			584457263,
-			2108247986
+			0x7da94fb2
 		],
 		20151001: [
-			1560233313,
+			0x5cff4561,
 			844188369,
-			114370257
+			0x6d126d1
 		],
 		20151007: [
-			1013204904,
+			0x3c6447a8,
 			52523223,
-			1687177068
+			0x6490476c
 		],
 		20151014: [
-			1076308136,
-			1561211039,
+			0x402728a8,
+			0x5d0e309f,
 			603986173
 		],
 		20151021: [
 			51449933,
-			1187194582,
-			15214368
+			0x46c326d6,
+			0xe82720
 		],
 		20151022: [
 			51449933,
-			1187194582,
-			15214368
+			0x46c326d6,
+			0xe82720
 		],
 		20151028: [
-			1169769913,
-			1169769913,
-			1169769913
+			0x45b945b9,
+			0x45b945b9,
+			0x45b945b9
 		],
 		20151029: [
-			1169769913,
-			1169769913,
-			1169769913
+			0x45b945b9,
+			0x45b945b9,
+			0x45b945b9
 		],
 		20151104: [
-			1276590122,
-			2127656137,
+			0x4c17382a,
+			0x7ed174c9,
 			697704015
 		],
 		20151111: [
-			1175026807,
-			1595488369,
+			0x46097c77,
+			0x5f193871,
 			689179169
 		],
 		20151118: [
-			1934373441,
-			1854172980,
-			1931216598
+			0x734c3241,
+			0x6e846f34,
+			0x731c06d6
 		],
 		20151125: [
 			594822848,
-			1593521210,
-			249497285
+			0x5efb343a,
+			0xedf06c5
 		],
 		20151202: [
-			1323193054,
-			1390301918,
-			1390301918
+			0x4ede52de,
+			0x52de52de,
+			0x52de52de
 		],
 		20151209: [
-			1697405080,
-			2050301875,
-			1743399046
+			0x652c5898,
+			0x7a351fb3,
+			0x67ea2886
 		],
 		20151216: [
 			635266109,
-			1638676958,
-			2007507053
+			0x61ac39de,
+			0x77a8206d
 		],
 		20151223: [
 			880634064,
 			745558816,
-			2068453789
+			0x7b4a199d
 		],
 		20151230: [
-			1422201409,
+			0x54c51241,
 			864564377,
-			1020933616
+			0x3cda35f0
 		],
 		20160106: [
-			1079116389,
+			0x40520265,
 			872294140,
-			1899374927
+			0x7136294f
 		],
 		20160113: [
 			402676811,
 			430525042,
-			1945532652
+			0x73f678ec
 		],
 		20160120: [
-			1363759433,
-			1363759433,
-			1363759433
+			0x51495149,
+			0x51495149,
+			0x51495149
 		],
 		20160127: [
-			1797157190,
-			1630291942,
+			0x6b1e7146,
+			0x612c47e6,
 			659445486
 		],
 		20160203: [
-			1041502639,
-			1819559063,
-			2096765918
+			0x3e1411af,
+			0x6c744497,
+			0x7cfa1bde
 		],
 		20160211: [
-			1631065066,
+			0x613813ea,
 			86318507,
 			533945907
 		],
 		20160217: [
 			629758606,
-			155327513,
-			1983524218
+			0x9421c19,
+			0x763a2d7a
 		],
 		20160224: [
-			1887961498,
+			0x7088019a,
 			323428098,
-			1110796925
+			0x42356a7d
 		],
 		20160302: [
-			2068070841,
-			1539072943,
-			1171918449
+			0x7b4441b9,
+			0x5bbc63af,
+			0x45da0e71
 		],
 		20160309: [
 			559445280,
@@ -149102,139 +152181,139 @@ var init_PacketCrypt = __esmMin((() => {
 			460466981
 		],
 		20160316: [
-			1647722038,
-			1043742262,
-			1043742262
+			0x62363e36,
+			0x3e363e36,
+			0x3e363e36
 		],
 		20160318: [
-			1647722038,
-			1043742262,
-			1043742262
+			0x62363e36,
+			0x3e363e36,
+			0x3e363e36
 		],
 		20160323: [
-			1944279683,
-			1645490088,
+			0x73e35a83,
+			0x62142fa8,
 			314193597
 		],
 		20160330: [
 			33884480,
-			1414739711,
-			2122139906
+			0x545336ff,
+			0x7e7d4902
 		],
 		20160406: [
-			1451626986,
+			0x568611ea,
 			843414925,
 			721552503
 		],
 		20160414: [
 			834488218,
-			1086722968,
+			0x40c61398,
 			964434560
 		],
 		20160420: [
-			1741821498,
+			0x67d2163a,
 			812130651,
-			1211451213
+			0x4835474d
 		],
 		20160427: [
 			316422030,
-			1312718526,
-			180234942
+			0x4e3e7ebe,
+			0xabe2abe
 		],
 		20160504: [
-			165696588,
+			0x9e0544c,
 			36775197,
 			793647455
 		],
 		20160511: [
-			1013346274,
+			0x3c666fe2,
 			669535806,
-			1407261605
+			0x53e11ba5
 		],
 		20160518: [
-			1474002081,
+			0x57db7ca1,
 			535434793,
 			652026957
 		],
 		20160525: [
-			1214006710,
-			1205625234,
-			1991461430
+			0x485c45b6,
+			0x47dc6192,
+			0x76b34a36
 		],
 		20160526: [
-			1214006710,
-			1205625234,
-			1991461430
+			0x485c45b6,
+			0x47dc6192,
+			0x76b34a36
 		],
 		20160601: [
-			1034760900,
-			1508901310,
-			1945525846
+			0x3dad32c4,
+			0x59f001be,
+			0x73f65e56
 		],
 		20160608: [
 			299320841,
-			2009349770,
-			1143541587
+			0x77c43e8a,
+			0x44290f53
 		],
 		20160609: [
 			299320841,
-			2009349770,
-			1143541587
+			0x77c43e8a,
+			0x44290f53
 		],
 		20160615: [
-			103570470,
-			1827962498,
-			1305818240
+			0x62c5c26,
+			0x6cf47e82,
+			0x4dd53480
 		],
 		20160622: [
-			1113933995,
-			1544510932,
+			0x426548ab,
+			0x5c0f5dd4,
 			50472720
 		],
 		20160629: [
-			234036428,
-			1411913222,
-			1548511317
+			0xdf31ccc,
+			0x54281606,
+			0x5c4c6855
 		],
 		20160630: [
-			234036428,
-			1411913222,
-			1548511317
+			0xdf31ccc,
+			0x54281606,
+			0x5c4c6855
 		],
 		20160706: [
 			866608848,
-			1950287096,
-			262154092
+			0x743f04f8,
+			0xfa0276c
 		],
 		20160713: [
-			1901012117,
-			2111598386,
-			1071141693
+			0x714f2495,
+			0x7ddc6f32,
+			0x3fd8533d
 		],
 		20160720: [
-			1334450624,
+			0x4f8a19c0,
 			764282972,
 			935028694
 		],
 		20160727: [
-			1013535403,
+			0x3c6952ab,
 			652478335,
 			937582071
 		],
 		20160803: [
-			1744058562,
-			1361727159,
+			0x67f438c2,
+			0x512a4eb7,
 			758460802
 		],
 		20160810: [
 			790964358,
 			606221474,
-			1220300850
+			0x48bc5032
 		],
 		20160817: [
-			1734240512,
-			1066278166,
-			1490440421
+			0x675e6900,
+			0x3f8e1d16,
+			0x58d650e5
 		],
 		20160824: [
 			799616937,
@@ -149242,19 +152321,19 @@ var init_PacketCrypt = __esmMin((() => {
 			799616937
 		],
 		20160831: [
-			1447957424,
-			2137523529,
+			0x564e13b0,
+			0x7f680549,
 			942483259
 		],
 		20160907: [
 			853877629,
-			1472023997,
-			1572691389
+			0x57bd4dbd,
+			0x5dbd5dbd
 		],
 		20160913: [
-			2088334479,
+			0x7c79748f,
 			446708509,
-			1856784199
+			0x6eac4747
 		],
 		20160921: [
 			298653133,
@@ -149264,137 +152343,137 @@ var init_PacketCrypt = __esmMin((() => {
 		20160928: [
 			797730805,
 			584330296,
-			1464940404
+			0x57513774
 		],
 		20161005: [
-			1538138616,
+			0x5bae21f8,
 			35532796,
-			1005288497
+			0x3beb7c31
 		],
 		20161012: [
-			1579356658,
+			0x5e2311f2,
 			352125228,
-			1995138294
+			0x76eb64f6
 		],
 		20161019: [
 			881340177,
-			2089225840,
-			2120299789
+			0x7c870e70,
+			0x7e61350d
 		],
 		20161026: [
 			750283494,
-			2098357774,
+			0x7d12660e,
 			453004779
 		],
 		20161102: [
-			1987206167,
-			1929268929,
-			128523261
+			0x76725c17,
+			0x72fe4ec1,
+			0x7a91bfd
 		],
 		20161103: [
-			1987206167,
-			1929268929,
-			128523261
+			0x76725c17,
+			0x72fe4ec1,
+			0x7a91bfd
 		],
 		20161109: [
-			173176768,
+			0xa5277c0,
 			766604550,
-			244262618
+			0xe8f26da
 		],
 		20161116: [
-			2014075967,
+			0x780c5c3f,
 			367600242,
 			732393669
 		],
 		20161123: [
-			1728009631,
-			13849435,
+			0x66ff559f,
+			0xd3535b,
 			593643255
 		],
 		20161130: [
 			785908374,
-			226718579,
+			0xd837373,
 			539389850
 		],
 		20161207: [
-			1389520810,
-			1340350806,
+			0x52d267aa,
+			0x4fe42156,
 			311563582
 		],
 		20161214: [
-			1306403195,
-			126237408,
-			1532565078
+			0x4dde217b,
+			0x7863ae0,
+			0x5b591656
 		],
 		20161221: [
-			1774931798,
-			2033981022,
-			1731863380
+			0x69cb4f56,
+			0x793c165e,
+			0x673a2354
 		],
 		20161228: [
-			154560881,
+			0x9366971,
 			5665521,
-			1865880238
+			0x6f3712ae
 		],
 		20170104: [
-			1145138115,
-			1821186071,
-			120419797
+			0x44416bc3,
+			0x6c8d1817,
+			0x72d75d5
 		],
 		20170111: [
 			431372281,
-			245118858,
-			1097281926
+			0xe9c378a,
+			0x41673186
 		],
 		20170118: [
-			1164654315,
+			0x456b36eb,
 			367735984,
 			415510083
 		],
 		20170125: [
-			107873534,
+			0x66e04fe,
 			805577290,
 			83821656
 		],
 		20170201: [
 			537993870,
 			4534277,
-			1653505802
+			0x628e7f0a
 		],
 		20170208: [
-			1786138207,
-			101275405,
+			0x6a764e5f,
+			0x609570d,
 			682493946
 		],
 		20170215: [
-			1354765077,
-			1359030850,
-			1738413763
+			0x50c01315,
+			0x51012a42,
+			0x679e16c3
 		],
 		20170222: [
-			1512320815,
-			1817534855,
-			1941971659
+			0x5a242f2f,
+			0x6c556187,
+			0x73c022cb
 		],
 		20170228: [
-			1998409515,
+			0x771d4f2b,
 			552542028,
-			223425992
+			0xd5135c8
 		],
 		20170308: [
-			1697935529,
-			1798400625,
-			1550920817
+			0x653470a9,
+			0x6b316a71,
+			0x5c712c71
 		],
 		20170315: [
 			966395990,
-			1449405076,
-			2138510717
+			0x56642a94,
+			0x7f77157d
 		],
 		20170322: [
 			542119547,
 			24318515,
-			1077112883
+			0x40337033
 		],
 		20170329: [
 			414390912,
@@ -149404,11 +152483,11 @@ var init_PacketCrypt = __esmMin((() => {
 		20170405: [
 			534674860,
 			798972771,
-			1059087023
+			0x3f2062af
 		],
 		20170412: [
 			958542739,
-			1552185209,
+			0x5c847779,
 			270629253
 		],
 		20170419: [
@@ -149419,22 +152498,22 @@ var init_PacketCrypt = __esmMin((() => {
 		20170426: [
 			376849063,
 			502021414,
-			1829006668
+			0x6d046d4c
 		],
 		20170502: [
 			86131092,
-			1181565444,
+			0x466d4204,
 			837824224
 		],
 		20170517: [
 			751072410,
 			531191004,
-			1915185239
+			0x72276857
 		],
 		20170524: [
-			189662118,
+			0xb4e03a6,
 			731071100,
-			1480410231
+			0x583d4477
 		],
 		20170531: [
 			66738839,
@@ -149442,64 +152521,64 @@ var init_PacketCrypt = __esmMin((() => {
 			866064759
 		],
 		20170607: [
-			1347832525,
-			2043301397,
-			1079986324
+			0x50564acd,
+			0x79ca4e15,
+			0x405f4894
 		],
 		20170614: [
-			1590757960,
-			1719616257,
+			0x5ed10a48,
+			0x667f4301,
 			777877023
 		],
 		20170621: [
 			358561004,
 			764690345,
-			1032941803
+			0x3d9170eb
 		],
 		20170628: [
 			73997446,
-			1136791778,
+			0x43c210e2,
 			803370978
 		],
 		20170705: [
-			2125463726,
+			0x7eb000ae,
 			50011580,
-			1555116518
+			0x5cb131e6
 		],
 		20170712: [
 			742137900,
-			1059860268,
+			0x3f2c2f2c,
 			791424812
 		],
 		20170719: [
-			1179016328,
+			0x46465c88,
 			269578086,
 			537421561
 		],
 		20170726: [
 			271524827,
-			2121693009,
-			1002533615
+			0x7e767751,
+			0x3bc172ef
 		],
 		20170801: [
 			649407103,
-			1400332701,
-			1331169988
+			0x5377619d,
+			0x4f580ac4
 		],
 		20170809: [
-			1159812811,
-			1900291620,
+			0x452156cb,
+			0x71442624,
 			786853148
 		],
 		20170816: [
-			2022786675,
-			1066104372,
-			1438127292
+			0x78914673,
+			0x3f8b7634,
+			0x55b814bc
 		],
 		20170823: [
 			577204741,
 			960303106,
-			1490840500
+			0x58dc6bb4
 		],
 		20170830: [
 			491346219,
@@ -149507,53 +152586,53 @@ var init_PacketCrypt = __esmMin((() => {
 			509870339
 		],
 		20170906: [
-			2112845431,
+			0x7def7677,
 			891238118,
-			1378890885
+			0x52303485
 		],
 		20170913: [
-			2053396789,
+			0x7a645935,
 			497045602,
-			1517964355
+			0x5a7a4c43
 		],
 		20170920: [
-			1392659877,
+			0x53024da5,
 			82583853,
-			200834260
+			0xbf87cd4
 		],
 		20170927: [
 			358760704,
-			216090174,
-			241001780
+			0xce1463e,
+			0xe5d6534
 		],
 		20171002: [
 			367096172,
-			1316379491,
+			0x4e765b63,
 			897393520
 		],
 		20171011: [
-			1326586686,
+			0x4f121b3e,
 			308743703,
 			428436497
 		],
 		20171018: [
 			749342876,
 			361504450,
-			2053003507
+			0x7a5e58f3
 		],
 		20171025: [
 			375150172,
-			1448891996,
-			1448891996
+			0x565c565c,
+			0x565c565c
 		],
 		20171101: [
-			1884696959,
-			2129528201,
+			0x7056317f,
+			0x7eee0589,
 			40313715
 		],
 		20171108: [
 			57235077,
-			2141983438,
+			0x7fac12ce,
 			405764731
 		],
 		20171115: [
@@ -149563,38 +152642,38 @@ var init_PacketCrypt = __esmMin((() => {
 		],
 		20171122: [
 			52566798,
-			1940617823,
-			232263636
+			0x73ab7a5f,
+			0xdd80fd4
 		],
 		20171129: [
-			1478195111,
-			1660374394,
-			1326457203
+			0x581b77a7,
+			0x62f74d7a,
+			0x4f102173
 		],
 		20171206: [
 			970279891,
-			1467616289,
-			1276916078
+			0x577a0c21,
+			0x4c1c316e
 		],
 		20171213: [
-			1155797255,
+			0x44e41107,
 			991062305,
-			14707372
+			0xe06aac
 		],
 		20171220: [
-			1862140058,
-			1141603322,
+			0x6efe009a,
+			0x440b7bfa,
 			86194632
 		],
 		20171227: [
 			628764526,
-			1360269038,
-			16401490
+			0x51140eee,
+			0xfa4452
 		],
 		20180103: [
 			881806295,
-			2051168852,
-			1653561498
+			0x7a425a54,
+			0x628f589a
 		],
 		20180117: [
 			569669620,
@@ -149602,39 +152681,39 @@ var init_PacketCrypt = __esmMin((() => {
 			938751988
 		],
 		20180124: [
-			2125077728,
-			1096621309,
-			1284446714
+			0x7eaa1ce0,
+			0x415d1cfd,
+			0x4c8f19fa
 		],
 		20180131: [
-			2125077728,
-			1096621309,
-			1284446714
+			0x7eaa1ce0,
+			0x415d1cfd,
+			0x4c8f19fa
 		],
 		20180207: [
-			1168776004,
+			0x45aa1b44,
 			552015543,
-			1401426012
+			0x5388105c
 		],
 		20180213: [
 			412969394,
-			1136156333,
+			0x43b85ead,
 			729442430
 		],
 		20180221: [
-			1848599091,
+			0x6e2f6233,
 			423299686,
-			220015781
+			0xd1d2ca5
 		],
 		20180307: [
-			1205473515,
-			1267870927,
-			1985761365
+			0x47da10eb,
+			0x4b922ccf,
+			0x765c5055
 		],
 		20180309: [
-			1205473515,
-			1267870927,
-			1985761365
+			0x47da10eb,
+			0x4b922ccf,
+			0x765c5055
 		],
 		20180314: [
 			804286793,
@@ -149642,7 +152721,7 @@ var init_PacketCrypt = __esmMin((() => {
 			730148902
 		]
 	};
-	if (Math.imul && Math.imul(4294967295, 5) === -5) imul = Math.imul;
+	if (Math.imul && Math.imul(0xffffffff, 5) === -5) imul = Math.imul;
 	else imul = function(a, b) {
 		const ah = a >>> 16 & 65535;
 		const al = a & 65535;
@@ -150354,7 +153433,7 @@ function updateOverlay() {
 	const last = _marks.maps[_marks.maps.length - 1];
 	_overlay.textContent = (frames ? Math.round(frames * 1e3 / Math.max(elapsed, 1)) : 0) + " fps  " + (frames ? (elapsed / frames).toFixed(1) : "-") + " ms (max " + worst.toFixed(0) + ")\nwork " + (frames ? (work / frames).toFixed(1) : "-") + " ms  draws " + (frames ? Math.round(draws / frames) : 0) + "\n" + (last ? last.map + " load " + Math.round(last.loadMs) + " ms" : "") + (_marks.login !== null ? "  login " + Math.round(_marks.login) + " ms" : "") + (now - _lastFrameStart > 1e3 ? "\n(no frames)" : "");
 }
-var MAX_FRAMES, HITCH_MS, SLOW_MS, MAX_SLOW, DRAW_CALLS, _interval, _work, _draws, _total, _pending$1, _windowStart, _frameStart, _frameTime, _lastFrameStart, _frameDraws, _frameVertices, _totalVertices, _gl$2, _overlay, _overlayTimer, _overlayWanted, _mapStart, _mapName$6, _mapReady, _slow, _slowTotal, _marks, PerfProbe;
+var MAX_FRAMES, HITCH_MS, SLOW_MS, MAX_SLOW, DRAW_CALLS, _interval, _work, _draws, _total, _pending$1, _windowStart, _frameStart, _frameTime, _lastFrameStart, _frameDraws, _frameVertices, _totalVertices, _gl$3, _overlay, _overlayTimer, _overlayWanted, _mapStart, _mapName$6, _mapReady, _slow, _slowTotal, _marks, PerfProbe;
 var init_PerfProbe = __esmMin((() => {
 	init_Configs();
 	MAX_FRAMES = 36e3;
@@ -150380,7 +153459,7 @@ var init_PerfProbe = __esmMin((() => {
 	_frameDraws = 0;
 	_frameVertices = 0;
 	_totalVertices = 0;
-	_gl$2 = null;
+	_gl$3 = null;
 	_overlay = null;
 	_overlayTimer = 0;
 	_overlayWanted = true;
@@ -150411,8 +153490,8 @@ var init_PerfProbe = __esmMin((() => {
 				PerfProbe.enabled = true;
 				PerfProbe.reset();
 			}
-			if (!gl || _gl$2 === gl) return;
-			_gl$2 = gl;
+			if (!gl || _gl$3 === gl) return;
+			_gl$3 = gl;
 			wrapContext(gl);
 			if (!_overlay && _overlayWanted) makeOverlay();
 		}
@@ -150553,7 +153632,7 @@ var init_PerfProbe = __esmMin((() => {
 		*/
 		static overlay(show) {
 			_overlayWanted = !!show;
-			if (show && !_overlay && _gl$2) makeOverlay();
+			if (show && !_overlay && _gl$3) makeOverlay();
 			else if (!show && _overlay) {
 				clearInterval(_overlayTimer);
 				_overlay.remove();
@@ -152024,7 +155103,7 @@ var init_StatusState = __esmMin((() => {
 			DRAGON3: 16777216,
 			DRAGON4: 33554432,
 			DRAGON5: 67108864,
-			HANBOK: 134217728,
+			HANBOK: 0x8000000,
 			OKTOBERFEST: 268435456,
 			CART1: 8,
 			CART2: 128,
@@ -154042,7 +157121,7 @@ function clampChatFontScale(scale) {
 		1.4
 	];
 	let best = allowed[0];
-	let bestDist = Infinity;
+	let bestDist = 1e400;
 	scale = parseFloat(scale);
 	if (!isFinite(scale) || scale <= 0) return 1;
 	for (let i = 0; i < allowed.length; ++i) {
@@ -154127,7 +157206,7 @@ var init_ChatBox = __esmMin((() => {
 	_rafScheduled = false;
 	_preferences$41 = Preferences.get("ChatBox", {
 		x: 0,
-		y: Infinity,
+		y: 1e400,
 		height: 2,
 		fontScale: 1,
 		magnet_top: false,
@@ -156559,6 +159638,7 @@ var init_SwitchEquip = __esmMin((() => {
 		SwitchEquip.showSwapTab(currentEquipTabId);
 		const root = SwitchEquip.getRoot();
 		if ((root ? root.querySelector("canvas") : null) && this._host.style.display !== "none") Renderer.render(swaprender);
+		else Renderer.stop(swaprender);
 	};
 	/**
 	* Remove Inventory from window (and so clean up items)
@@ -156582,18 +159662,30 @@ var init_SwitchEquip = __esmMin((() => {
 		}
 	};
 	/**
+	* Show or hide SwitchEquip and start/stop its render callback accordingly.
+	*
+	* @param {boolean} visible
+	*/
+	SwitchEquip.setVisible = function setVisible(visible) {
+		if (!this._host) return;
+		if (visible) {
+			this._host.style.display = "";
+			const root = SwitchEquip.getRoot();
+			if (root ? root.querySelector("canvas") : null) Renderer.render(swaprender);
+		} else {
+			this._host.style.display = "none";
+			Renderer.stop(swaprender);
+		}
+	};
+	/**
 	* Toggle the visibility of the UI,
 	* rendering or stopping the renderer based on visibility.
 	*/
 	SwitchEquip.toggle = function toggle() {
 		if (this._host.style.display === "none") {
-			this._host.style.display = "";
-			Renderer.render(swaprender);
+			this.setVisible(true);
 			this.focus();
-		} else {
-			this._host.style.display = "none";
-			Renderer.stop(swaprender);
-		}
+		} else this.setVisible(false);
 	};
 	/**
 	* Add an equipment to the window
@@ -160804,7 +163896,7 @@ function createMiniMap({ name, htmlText, cssText, worldMap = null, townInfoToggl
 	*/
 	MiniMap.addNpcMark = function addNPCMark(key, x, y, lcolor, time) {
 		const color = [
-			(lcolor & 16711680) >> 16,
+			(lcolor & 0xff0000) >> 16,
 			(lcolor & 65280) >> 8,
 			lcolor & 255
 		];
@@ -165762,9 +168854,9 @@ var init_World = __esmMin((() => {
 				1
 			],
 			ambient: [
-				0,
-				0,
-				0
+				.3,
+				.3,
+				.3
 			],
 			opacity: 1,
 			direction: gl_matrix_default.vec3.create()
@@ -165781,7 +168873,8 @@ var init_World = __esmMin((() => {
 			const version = fp.readByte() + fp.readByte() / 10;
 			if (header != "GRSW") throw new Error(`RSW::load() - Invalid header "${header}", must be "GRSW"`);
 			if (version >= 2.5) this.files.buildnumber = fp.readLong();
-			if (version >= 2.2) fp.readByte();
+			this.renderFlag = 0;
+			if (version >= 2.2) this.renderFlag = fp.readUByte();
 			this.files.ini = fp.readBinaryString(40);
 			this.files.gnd = fp.readBinaryString(40);
 			this.files.gat = fp.readBinaryString(40);
@@ -165844,7 +168937,7 @@ var init_World = __esmMin((() => {
 						animSpeed: version >= 1.3 ? fp.readFloat() : 1,
 						blockType: version >= 1.3 ? fp.readLong() : 0,
 						UnknownByte: version >= 2.6 && this.files.buildnumber >= 186 ? fp.readByte() : 0,
-						UnknownByte2: version >= 2.7 ? fp.readLong() : 0,
+						UnknownByte2: version >= 2.7 ? fp.readLong() : -1,
 						filename: fp.readBinaryString(80),
 						nodename: fp.readBinaryString(80),
 						position: [
@@ -165925,6 +169018,7 @@ var init_World = __esmMin((() => {
 			return {
 				water: this.water,
 				light: this.light,
+				renderFlag: this.renderFlag || 0,
 				sound: this.sounds,
 				effect: this.effects
 			};
@@ -165932,11 +169026,22 @@ var init_World = __esmMin((() => {
 	};
 }));
 // src/Loaders/Ground.js
-var vec3$5, vec4$8, GND;
+/**
+* A lightmap channel as the client draws it: GroundLightmapSet::Build uploads the lightmaps as A4R4G4B4
+* (TextureFormat 1, SurfaceDX9's PackColorA4R4G4B4 keeps the top four bits), which DX9 samples as n / 15. The
+* common half shadow (alpha 128) then darkens the ground to 136 / 255, not 128 / 255.
+*
+* @param {number} value 0-255
+* @return {number} 0-255
+*/
+function lightmapTexel(value) {
+	return (value >> 4) * 17;
+}
+var vec3$3, vec4$8, GND;
 var init_Ground = __esmMin((() => {
 	init_BinaryReader();
 	init_gl_matrix();
-	({vec3: vec3$5, vec4: vec4$8} = gl_matrix_default);
+	({vec3: vec3$3, vec4: vec4$8} = gl_matrix_default);
 	GND = class {
 		constructor(data) {
 			if (data) this.load(data);
@@ -165959,31 +169064,26 @@ var init_Ground = __esmMin((() => {
 			this.tiles = this.parseTiles();
 			this.surfaces = this.parseSurfaces();
 			if (this.version >= 1.8) {
-				this.water = {
+				const readRecord = () => ({
 					level: this.fp.readFloat() / 5,
 					type: this.fp.readLong(),
 					waveHeight: this.fp.readFloat() / 5,
 					waveSpeed: this.fp.readFloat(),
 					wavePitch: this.fp.readFloat(),
-					animSpeed: this.fp.readLong(),
-					splitWidth: this.fp.readLong(),
-					splitHeight: this.fp.readLong()
-				};
-				if (this.version >= 1.9) {
-					this.water.Zones = [];
-					const count = this.water.splitWidth * this.water.splitHeight;
-					for (let i = 0; i < count; i++) {
-						const waterSub = {
-							level: this.fp.readFloat(),
-							type: this.fp.readLong(),
-							waveHeight: this.fp.readFloat(),
-							waveSpeed: this.fp.readFloat(),
-							wavePitch: this.fp.readFloat(),
-							animSpeed: this.fp.readLong()
-						};
-						this.water.Zones.push(waterSub);
-					}
-				}
+					animSpeed: this.fp.readLong()
+				});
+				const defaults = readRecord();
+				this.water = { ...defaults };
+				this.water.splitWidth = this.fp.readLong();
+				this.water.splitHeight = this.fp.readLong();
+				this.water.ambientLit = this.version < 1.9 && this.water.type === 4;
+				this.water.zones = [];
+				const count = this.water.splitWidth * this.water.splitHeight;
+				for (let i = 0; i < count; i++) if (this.version >= 1.9) this.water.zones.push(readRecord());
+				else this.water.zones.push({
+					...defaults,
+					level: this.fp.readFloat() / 5
+				});
 			}
 		}
 		/**
@@ -166125,10 +169225,10 @@ var init_Ground = __esmMin((() => {
 				const y = (i / width | 0) * 8;
 				for (_x = 0; _x < 8; ++_x) for (_y = 0; _y < 8; ++_y) {
 					idx = (x + _x + (y + _y) * _width) * 4;
-					out[idx + 0] = data[pos + per_cell + (_x + _y * 8) * 3 + 0];
-					out[idx + 1] = data[pos + per_cell + (_x + _y * 8) * 3 + 1];
-					out[idx + 2] = data[pos + per_cell + (_x + _y * 8) * 3 + 2];
-					out[idx + 3] = data[pos + (_x + _y * 8)];
+					out[idx + 0] = lightmapTexel(data[pos + per_cell + (_x + _y * 8) * 3 + 0]);
+					out[idx + 1] = lightmapTexel(data[pos + per_cell + (_x + _y * 8) * 3 + 1]);
+					out[idx + 2] = lightmapTexel(data[pos + per_cell + (_x + _y * 8) * 3 + 2]);
+					out[idx + 3] = lightmapTexel(data[pos + (_x + _y * 8)]);
 				}
 			}
 			return out;
@@ -166154,9 +169254,102 @@ var init_Ground = __esmMin((() => {
 						b,
 						a
 					], (x + y * width) * 4);
-				}
+				} else data.set([
+					255,
+					255,
+					255,
+					255
+				], (x + y * width) * 4);
 			}
 			return data;
+		}
+		/**
+		* Light of each walkable cell, as RGB: the colour actors are drawn with
+		* (GroundGeometry::InitializeLighting)
+		*
+		* Each walkable cell (two to a ground tile each way) averages five lightmap samples, its own
+		* and the four next to it; a sample is texel (1,1), (5,1), (1,5) or (5,5) of the tile's
+		* lightmap, after the quarter of the tile it is in. The light is RGB / 128 plus the shadow, scaled
+		* down so no channel goes over 1. A walkable cell above the ground's top by more than 2.5
+		* (0.5 here, heights being / 5), as on a bridge, stays white.
+		*
+		* @param {Float32Array} gatCells - GAT cells, 5 values each (4 heights, type)
+		* @param {number} gatWidth
+		* @param {number} gatHeight
+		* @returns {Float32Array} 3 values for each walkable cell, rows of 2 * width
+		*/
+		createLightingData(gatCells, gatWidth, gatHeight) {
+			const width = this.width;
+			const height = this.height;
+			const columns = 2 * width;
+			const rows = 2 * height;
+			const out = new Float32Array(columns * rows * 3).fill(1);
+			const data = this.lightmap.data;
+			const perLightmap = this.lightmap.per_cell * 4;
+			const surfaces = this.surfaces;
+			const tiles = this.tiles;
+			const SAMPLES = [
+				9,
+				13,
+				41,
+				45
+			];
+			const OFFSETS = [
+				[0, 0],
+				[0, -1],
+				[0, 1],
+				[1, 0],
+				[-1, 0]
+			];
+			const sample = (column, row, rgba) => {
+				if (column >= 0 && column >> 1 < width && row >= 0 && row >> 1 < height) {
+					const surface = surfaces[(column >> 1) + (row >> 1) * width];
+					if (surface.tile_up > -1) {
+						const tile = tiles[surface.tile_up];
+						if (tile && tile.light >= 0 && tile.light < this.lightmap.count) {
+							const pixel = SAMPLES[(column & 1) + 2 * (row & 1)];
+							const base = tile.light * perLightmap;
+							rgba[0] += data[base + pixel];
+							rgba[1] += data[base + 64 + pixel * 3];
+							rgba[2] += data[base + 65 + pixel * 3];
+							rgba[3] += data[base + 66 + pixel * 3];
+							return;
+						}
+					}
+				}
+				rgba[0] += 255;
+				rgba[1] += 255;
+				rgba[2] += 255;
+				rgba[3] += 255;
+			};
+			const sum = /* @__PURE__ */ new Float32Array(4);
+			for (let row = 0; row < rows; ++row) for (let column = 0; column < columns; ++column) {
+				let average = 0;
+				if (gatCells && column < gatWidth && row < gatHeight) {
+					const g = (column + row * gatWidth) * 5;
+					average = (gatCells[g] + gatCells[g + 1] + gatCells[g + 2] + gatCells[g + 3]) * .25;
+				}
+				const surface = surfaces[(column >> 1) + (row >> 1) * width];
+				const minimum = surface.tile_up > -1 ? Math.min(...surface.height) : 1e400;
+				if (!(average >= minimum - .5)) continue;
+				sum.fill(0);
+				for (const [dx, dy] of OFFSETS) sample(column + dx, row + dy, sum);
+				const shadow = sum[0] / 5 / 255;
+				let red = sum[1] / 5 * .0078125 + shadow;
+				let green = sum[2] / 5 * .0078125 + shadow;
+				let blue = sum[3] / 5 * .0078125 + shadow;
+				const largest = Math.max(red, green, blue);
+				if (largest > 1) {
+					red /= largest;
+					green /= largest;
+					blue /= largest;
+				}
+				const o = (column + row * columns) * 3;
+				out[o] = red;
+				out[o + 1] = green;
+				out[o + 2] = blue;
+			}
+			return out;
 		}
 		/**
 		* Create ShadowMap data (only used to render shadow on Entities)
@@ -166189,17 +169382,17 @@ var init_Ground = __esmMin((() => {
 			const surfaces = this.surfaces;
 			const width = this.width;
 			const height = this.height;
-			const a = vec3$5.create();
-			const b = vec3$5.create();
-			const c = vec3$5.create();
-			const d = vec3$5.create();
+			const a = vec3$3.create();
+			const b = vec3$3.create();
+			const c = vec3$3.create();
+			const d = vec3$3.create();
 			const count = width * height;
 			const tmp = new Array(count);
 			const normals = new Array(count);
-			const empty_vec = vec3$5.create();
+			const empty_vec = vec3$3.create();
 			let cell;
 			for (y = 0; y < height; ++y) for (x = 0; x < width; ++x) {
-				tmp[x + y * width] = vec3$5.create();
+				tmp[x + y * width] = vec3$3.create();
 				cell = surfaces[x + y * width];
 				if (cell.tile_up > -1) {
 					a[0] = (x + 0) * 2;
@@ -166240,43 +169433,47 @@ var init_Ground = __esmMin((() => {
 						0
 					]
 				];
-				vec3$5.add(n[0], n[0], tmp[x + 0 + (y + 0) * width]);
-				vec3$5.add(n[0], n[0], tmp[x - 1 + (y + 0) * width] || empty_vec);
-				vec3$5.add(n[0], n[0], tmp[x - 1 + (y - 1) * width] || empty_vec);
-				vec3$5.add(n[0], n[0], tmp[x + 0 + (y - 1) * width] || empty_vec);
-				vec3$5.normalize(n[0], n[0]);
-				vec3$5.add(n[1], n[1], tmp[x + 0 + (y + 0) * width]);
-				vec3$5.add(n[1], n[1], tmp[x + 1 + (y + 0) * width] || empty_vec);
-				vec3$5.add(n[1], n[1], tmp[x + 1 + (y - 1) * width] || empty_vec);
-				vec3$5.add(n[1], n[1], tmp[x + 0 + (y - 1) * width] || empty_vec);
-				vec3$5.normalize(n[1], n[1]);
-				vec3$5.add(n[2], n[2], tmp[x + 0 + (y + 0) * width]);
-				vec3$5.add(n[2], n[2], tmp[x + 1 + (y + 0) * width] || empty_vec);
-				vec3$5.add(n[2], n[2], tmp[x + 1 + (y + 1) * width] || empty_vec);
-				vec3$5.add(n[2], n[2], tmp[x + 0 + (y + 1) * width] || empty_vec);
-				vec3$5.normalize(n[2], n[2]);
-				vec3$5.add(n[3], n[3], tmp[x + 0 + (y + 0) * width]);
-				vec3$5.add(n[3], n[3], tmp[x - 1 + (y + 0) * width] || empty_vec);
-				vec3$5.add(n[3], n[3], tmp[x - 1 + (y + 1) * width] || empty_vec);
-				vec3$5.add(n[3], n[3], tmp[x + 0 + (y + 1) * width] || empty_vec);
-				vec3$5.normalize(n[3], n[3]);
+				vec3$3.add(n[0], n[0], tmp[x + 0 + (y + 0) * width]);
+				vec3$3.add(n[0], n[0], tmp[x - 1 + (y + 0) * width] || empty_vec);
+				vec3$3.add(n[0], n[0], tmp[x - 1 + (y - 1) * width] || empty_vec);
+				vec3$3.add(n[0], n[0], tmp[x + 0 + (y - 1) * width] || empty_vec);
+				vec3$3.normalize(n[0], n[0]);
+				vec3$3.add(n[1], n[1], tmp[x + 0 + (y + 0) * width]);
+				vec3$3.add(n[1], n[1], tmp[x + 1 + (y + 0) * width] || empty_vec);
+				vec3$3.add(n[1], n[1], tmp[x + 1 + (y - 1) * width] || empty_vec);
+				vec3$3.add(n[1], n[1], tmp[x + 0 + (y - 1) * width] || empty_vec);
+				vec3$3.normalize(n[1], n[1]);
+				vec3$3.add(n[2], n[2], tmp[x + 0 + (y + 0) * width]);
+				vec3$3.add(n[2], n[2], tmp[x + 1 + (y + 0) * width] || empty_vec);
+				vec3$3.add(n[2], n[2], tmp[x + 1 + (y + 1) * width] || empty_vec);
+				vec3$3.add(n[2], n[2], tmp[x + 0 + (y + 1) * width] || empty_vec);
+				vec3$3.normalize(n[2], n[2]);
+				vec3$3.add(n[3], n[3], tmp[x + 0 + (y + 0) * width]);
+				vec3$3.add(n[3], n[3], tmp[x - 1 + (y + 0) * width] || empty_vec);
+				vec3$3.add(n[3], n[3], tmp[x - 1 + (y + 1) * width] || empty_vec);
+				vec3$3.add(n[3], n[3], tmp[x + 0 + (y + 1) * width] || empty_vec);
+				vec3$3.normalize(n[3], n[3]);
 			}
 			return normals;
 		}
 		/**
 		* Compile GND file
 		*
-		* @param {number} WATER_LEVEL
-		* @param {number} WATER_HEIGHT
+		* @param {object} waterInfo - the map's water: zones (level, waveHeight) split in splitWidth x splitHeight
 		* @return object export
 		*/
-		compile(WATER_LEVEL, WATER_HEIGHT) {
+		compile(waterInfo) {
 			const width = this.width, height = this.height;
 			const surfaces = this.surfaces, tiles = this.tiles;
 			const normals = this.getSmoothNormal();
 			let tile, cell_a, cell_b, n, h_a, h_b;
 			let x, y;
-			const water = [], mesh = [];
+			const zones = waterInfo.zones && waterInfo.zones.length ? waterInfo.zones : [waterInfo];
+			const columns = zones.length > 1 ? waterInfo.splitWidth : 1;
+			const rows = zones.length > 1 ? waterInfo.splitHeight : 1;
+			const zoneWidth = Math.max(1, Math.floor(width / columns)), zoneHeight = Math.max(1, Math.floor(height / rows));
+			const waterZone = (column, row) => Math.min(Math.floor(column / zoneWidth), columns - 1) + Math.min(Math.floor(row / zoneHeight), rows - 1) * columns;
+			const water = zones.map(() => []), mesh = [];
 			const l = {};
 			const lightmap = this.createLightmapImage();
 			const l_count_w = Math.round(Math.sqrt(this.lightmap.count));
@@ -166297,21 +169494,33 @@ var init_Ground = __esmMin((() => {
 					n = normals[x + y * width];
 					lightmap_atlas(tile.light);
 					mesh.push((x + 0) * 2, h_a[0], (y + 0) * 2, n[0][0], n[0][1], n[0][2], tile.u1, tile.v1, l.u1, l.v1, (x + .5) / width, (y + .5) / height, (x + 1) * 2, h_a[1], (y + 0) * 2, n[1][0], n[1][1], n[1][2], tile.u2, tile.v2, l.u2, l.v1, (x + 1.5) / width, (y + .5) / height, (x + 1) * 2, h_a[3], (y + 1) * 2, n[2][0], n[2][1], n[2][2], tile.u4, tile.v4, l.u2, l.v2, (x + 1.5) / width, (y + 1.5) / height, (x + 1) * 2, h_a[3], (y + 1) * 2, n[2][0], n[2][1], n[2][2], tile.u4, tile.v4, l.u2, l.v2, (x + 1.5) / width, (y + 1.5) / height, (x + 0) * 2, h_a[2], (y + 1) * 2, n[3][0], n[3][1], n[3][2], tile.u3, tile.v3, l.u1, l.v2, (x + .5) / width, (y + 1.5) / height, (x + 0) * 2, h_a[0], (y + 0) * 2, n[0][0], n[0][1], n[0][2], tile.u1, tile.v1, l.u1, l.v1, (x + .5) / width, (y + .5) / height);
-					if (h_a[0] > WATER_LEVEL - WATER_HEIGHT || h_a[1] > WATER_LEVEL - WATER_HEIGHT || h_a[2] > WATER_LEVEL - WATER_HEIGHT || h_a[3] > WATER_LEVEL - WATER_HEIGHT) water.push((x + 0) * 2, WATER_LEVEL, (y + 0) * 2, (x + 0) % 5 / 5, (y + 0) % 5 / 5, (x + 1) * 2, WATER_LEVEL, (y + 0) * 2, (x + 1) % 5 / 5 || 1, (y + 0) % 5 / 5, (x + 1) * 2, WATER_LEVEL, (y + 1) * 2, (x + 1) % 5 / 5 || 1, (y + 1) % 5 / 5 || 1, (x + 1) * 2, WATER_LEVEL, (y + 1) * 2, (x + 1) % 5 / 5 || 1, (y + 1) % 5 / 5 || 1, (x + 0) * 2, WATER_LEVEL, (y + 1) * 2, (x + 0) % 5 / 5, (y + 1) % 5 / 5 || 1, (x + 0) * 2, WATER_LEVEL, (y + 0) * 2, (x + 0) % 5 / 5, (y + 0) % 5 / 5);
+					const zone = waterZone(x, y);
+					const zoneLevel = zones[zone].level;
+					const reach = zoneLevel - Math.abs(zones[zone].waveHeight);
+					const lowest = Math.max(h_a[0], h_a[1], h_a[2], h_a[3]);
+					if (lowest > reach) {
+						const u0 = (x & 3) * .25, v0 = (y & 3) * .25;
+						const u1 = u0 + .25, v1 = v0 + .25;
+						const diagonal = x + y;
+						const x0 = x * 2, x1 = (x + 1) * 2, z0 = y * 2, z1 = (y + 1) * 2;
+						water[zone].push(x0, zoneLevel, z0, u0, v0, lowest, diagonal, x1, zoneLevel, z0, u1, v0, lowest, diagonal, x1, zoneLevel, z1, u1, v1, lowest, diagonal, x1, zoneLevel, z1, u1, v1, lowest, diagonal, x0, zoneLevel, z1, u0, v1, lowest, diagonal, x0, zoneLevel, z0, u0, v0, lowest, diagonal);
+					}
 				}
 				if (cell_a.tile_front > -1 && y + 1 < height) {
 					tile = tiles[cell_a.tile_front];
 					cell_b = surfaces[x + (y + 1) * width];
 					h_b = cell_b.height;
 					lightmap_atlas(tile.light);
-					mesh.push((x + 0) * 2, h_b[0], (y + 1) * 2, 0, 0, 1, tile.u3, tile.v3, l.u1, l.v2, 0, 0, (x + 1) * 2, h_a[3], (y + 1) * 2, 0, 0, 1, tile.u2, tile.v2, l.u2, l.v1, 0, 0, (x + 1) * 2, h_b[1], (y + 1) * 2, 0, 0, 1, tile.u4, tile.v4, l.u2, l.v2, 0, 0, (x + 0) * 2, h_b[0], (y + 1) * 2, 0, 0, 1, tile.u3, tile.v3, l.u1, l.v2, 0, 0, (x + 1) * 2, h_a[3], (y + 1) * 2, 0, 0, 1, tile.u2, tile.v2, l.u2, l.v1, 0, 0, (x + 0) * 2, h_a[2], (y + 1) * 2, 0, 0, 1, tile.u1, tile.v1, l.u1, l.v1, 0, 0);
+					const frontNormal = h_b[0] <= h_a[2] ? -1 : 1;
+					mesh.push((x + 0) * 2, h_b[0], (y + 1) * 2, 0, 0, frontNormal, tile.u3, tile.v3, l.u1, l.v2, (x + .5) / width, (y + 1.5) / height, (x + 1) * 2, h_a[3], (y + 1) * 2, 0, 0, frontNormal, tile.u2, tile.v2, l.u2, l.v1, (x + 1.5) / width, (y + 1.5) / height, (x + 1) * 2, h_b[1], (y + 1) * 2, 0, 0, frontNormal, tile.u4, tile.v4, l.u2, l.v2, (x + 1.5) / width, (y + 1.5) / height, (x + 0) * 2, h_b[0], (y + 1) * 2, 0, 0, frontNormal, tile.u3, tile.v3, l.u1, l.v2, (x + .5) / width, (y + 1.5) / height, (x + 1) * 2, h_a[3], (y + 1) * 2, 0, 0, frontNormal, tile.u2, tile.v2, l.u2, l.v1, (x + 1.5) / width, (y + 1.5) / height, (x + 0) * 2, h_a[2], (y + 1) * 2, 0, 0, frontNormal, tile.u1, tile.v1, l.u1, l.v1, (x + .5) / width, (y + 1.5) / height);
 				}
 				if (cell_a.tile_right > -1 && x + 1 < width) {
 					tile = tiles[cell_a.tile_right];
 					cell_b = surfaces[x + 1 + y * width];
 					h_b = cell_b.height;
 					lightmap_atlas(tile.light);
-					mesh.push((x + 1) * 2, h_a[1], (y + 0) * 2, 1, 0, 0, tile.u2, tile.v2, l.u2, l.v1, 0, 0, (x + 1) * 2, h_a[3], (y + 1) * 2, 1, 0, 0, tile.u1, tile.v1, l.u1, l.v1, 0, 0, (x + 1) * 2, h_b[0], (y + 0) * 2, 1, 0, 0, tile.u4, tile.v4, l.u2, l.v2, 0, 0, (x + 1) * 2, h_b[0], (y + 0) * 2, 1, 0, 0, tile.u4, tile.v4, l.u2, l.v2, 0, 0, (x + 1) * 2, h_b[2], (y + 1) * 2, 1, 0, 0, tile.u3, tile.v3, l.u1, l.v2, 0, 0, (x + 1) * 2, h_a[3], (y + 1) * 2, 1, 0, 0, tile.u1, tile.v1, l.u1, l.v1, 0, 0);
+					const rightNormal = h_b[0] <= h_a[2] ? -1 : 1;
+					mesh.push((x + 1) * 2, h_a[1], (y + 0) * 2, rightNormal, 0, 0, tile.u2, tile.v2, l.u2, l.v1, (x + 1.5) / width, (y + .5) / height, (x + 1) * 2, h_a[3], (y + 1) * 2, rightNormal, 0, 0, tile.u1, tile.v1, l.u1, l.v1, (x + 1.5) / width, (y + 1.5) / height, (x + 1) * 2, h_b[0], (y + 0) * 2, rightNormal, 0, 0, tile.u4, tile.v4, l.u2, l.v2, (x + 1.5) / width, (y + .5) / height, (x + 1) * 2, h_b[0], (y + 0) * 2, rightNormal, 0, 0, tile.u4, tile.v4, l.u2, l.v2, (x + 1.5) / width, (y + .5) / height, (x + 1) * 2, h_b[2], (y + 1) * 2, rightNormal, 0, 0, tile.u3, tile.v3, l.u1, l.v2, (x + 1.5) / width, (y + 1.5) / height, (x + 1) * 2, h_a[3], (y + 1) * 2, rightNormal, 0, 0, tile.u1, tile.v1, l.u1, l.v1, (x + 1.5) / width, (y + 1.5) / height);
 				}
 			}
 			return {
@@ -166324,8 +169533,9 @@ var init_Ground = __esmMin((() => {
 				shadowMap: this.createShadowmapData(),
 				mesh: new Float32Array(mesh),
 				meshVertCount: mesh.length / 12,
-				waterMesh: new Float32Array(water),
-				waterVertCount: water.length / 5
+				waterMesh: new Float32Array(water.flat()),
+				waterVertCount: water.reduce((count, list) => count + list.length, 0) / 7,
+				waterRanges: water.map((list, i) => [water.slice(0, i).reduce((count, other) => count + other.length, 0) / 7, list.length / 7])
 			};
 		}
 	};
@@ -166357,16 +169567,16 @@ var init_Altitude = __esmMin((() => {
 			5: GAT.TYPE.SNIPABLE,
 			6: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
 			[-1]: GAT.TYPE.NONE,
-			[2147483648]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
-			[2147483649]: GAT.TYPE.NONE,
-			[2147483650]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
-			[2147483651]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE | GAT.TYPE.WATER,
-			[2147483652]: GAT.TYPE.NONE,
-			[2147483653]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
-			[2147483654]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
-			[2147483655]: GAT.TYPE.NONE,
-			[2147483656]: GAT.TYPE.NONE,
-			[2147483657]: GAT.TYPE.NONE
+			[0x80000000]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
+			[0x80000001]: GAT.TYPE.NONE,
+			[0x80000002]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
+			[0x80000003]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE | GAT.TYPE.WATER,
+			[0x80000004]: GAT.TYPE.NONE,
+			[0x80000005]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
+			[0x80000006]: GAT.TYPE.WALKABLE | GAT.TYPE.SNIPABLE,
+			[0x80000007]: GAT.TYPE.NONE,
+			[0x80000008]: GAT.TYPE.NONE,
+			[0x80000009]: GAT.TYPE.NONE
 		};
 		constructor(data) {
 			if (data) this.load(data);
@@ -166405,1117 +169615,6 @@ var init_Altitude = __esmMin((() => {
 				cells: this.cells,
 				width: this.width,
 				height: this.height
-			};
-		}
-	};
-}));
-// src/Loaders/Model.js
-/**
-* Interpolate rotation keyframes using SLERP
-*
-* @param {Array} keyframes
-* @param {number} frame
-* @param {number} animLen
-* @returns {Array|null} quaternion or null
-*/
-function getRotationAtFrame$1(keyframes, frame, animLen) {
-	if (!keyframes || keyframes.length === 0) return null;
-	if (keyframes.length === 1) return keyframes[0].q;
-	let prev = keyframes[0];
-	let next = null;
-	for (let i = 0; i < keyframes.length; i++) {
-		if (keyframes[i].frame > frame) {
-			next = keyframes[i];
-			break;
-		}
-		prev = keyframes[i];
-	}
-	if (!next) return prev.q;
-	const frameDiff = next.frame - prev.frame;
-	if (frameDiff === 0) return prev.q;
-	const t = (frame - prev.frame) / frameDiff;
-	return slerpQuat$1(prev.q, next.q, t);
-}
-/**
-* SLERP quaternion interpolation
-*/
-function slerpQuat$1(q1, q2, t) {
-	const result = /* @__PURE__ */ new Float32Array(4);
-	let dot = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
-	let q2Sign = 1;
-	if (dot < 0) {
-		dot = -dot;
-		q2Sign = -1;
-	}
-	let scale0, scale1;
-	if (dot > .9995) {
-		scale0 = 1 - t;
-		scale1 = t * q2Sign;
-	} else {
-		const theta = Math.acos(dot);
-		const sinTheta = Math.sin(theta);
-		scale0 = Math.sin((1 - t) * theta) / sinTheta;
-		scale1 = Math.sin(t * theta) / sinTheta * q2Sign;
-	}
-	result[0] = scale0 * q1[0] + scale1 * q2[0];
-	result[1] = scale0 * q1[1] + scale1 * q2[1];
-	result[2] = scale0 * q1[2] + scale1 * q2[2];
-	result[3] = scale0 * q1[3] + scale1 * q2[3];
-	return result;
-}
-/**
-* Interpolate position keyframes
-*
-* @param {Array} keyframes
-* @param {number} frame
-* @param {number} animLen
-* @returns {Array|null} position or null
-*/
-function getPositionAtFrame$1(keyframes, frame, animLen) {
-	if (!keyframes || keyframes.length === 0) return null;
-	if (keyframes.length === 1) return [
-		keyframes[0].px,
-		keyframes[0].py,
-		keyframes[0].pz
-	];
-	let prev = keyframes[0];
-	let next = null;
-	for (let i = 0; i < keyframes.length; i++) {
-		if (keyframes[i].frame > frame) {
-			next = keyframes[i];
-			break;
-		}
-		prev = keyframes[i];
-	}
-	if (!next) return [
-		prev.px,
-		prev.py,
-		prev.pz
-	];
-	const frameDiff = next.frame - prev.frame;
-	if (frameDiff === 0) return [
-		prev.px,
-		prev.py,
-		prev.pz
-	];
-	const t = (frame - prev.frame) / frameDiff;
-	return [
-		prev.px + (next.px - prev.px) * t,
-		prev.py + (next.py - prev.py) * t,
-		prev.pz + (next.pz - prev.pz) * t
-	];
-}
-/**
-* Interpolate scale keyframes
-*
-* @param {Array} keyframes
-* @param {number} frame
-* @param {number} animLen
-* @returns {Array|null} scale or null
-*/
-function getScaleAtFrame$1(keyframes, frame, animLen) {
-	if (!keyframes || keyframes.length === 0) return null;
-	if (keyframes.length === 1) return keyframes[0].Scale;
-	let prev = keyframes[0];
-	let next = null;
-	for (let i = 0; i < keyframes.length; i++) {
-		if (keyframes[i].Frame > frame) {
-			next = keyframes[i];
-			break;
-		}
-		prev = keyframes[i];
-	}
-	if (!next) return prev.Scale;
-	const frameDiff = next.Frame - prev.Frame;
-	if (frameDiff === 0) return prev.Scale;
-	const t = (frame - prev.Frame) / frameDiff;
-	return [
-		prev.Scale[0] + (next.Scale[0] - prev.Scale[0]) * t,
-		prev.Scale[1] + (next.Scale[1] - prev.Scale[1]) * t,
-		prev.Scale[2] + (next.Scale[2] - prev.Scale[2]) * t
-	];
-}
-var vec3$4, mat3$2, mat4$18, Box, Node, RSM;
-var init_Model = __esmMin((() => {
-	init_BinaryReader();
-	init_gl_matrix();
-	vec3$4 = gl_matrix_default.vec3;
-	mat3$2 = gl_matrix_default.mat3;
-	mat4$18 = gl_matrix_default.mat4;
-	Box = class {
-		constructor() {
-			this.max = vec3$4.fromValues(-Infinity, -Infinity, -Infinity);
-			this.min = vec3$4.fromValues(Infinity, Infinity, Infinity);
-			this.offset = vec3$4.create();
-			this.range = vec3$4.create();
-			this.center = vec3$4.create();
-		}
-	};
-	Node = class {
-		/**
-		* Node Constructor
-		*
-		* @param {object} rsm
-		* @param {object} fp BinaryReader
-		* @param {boolean} only
-		*/
-		constructor(rsm, fp, only) {
-			let i, j, k, count;
-			const version = rsm.version;
-			let posKeyframes, scaleKeyFrames, textureKeyFrameGroup;
-			let textures = [];
-			this.main = rsm;
-			this.is_only = only;
-			if (version >= 2.2) {
-				this.name = fp.readBinaryString(fp.readLong());
-				this.parentname = fp.readBinaryString(fp.readLong());
-			} else {
-				this.name = fp.readBinaryString(40);
-				this.parentname = fp.readBinaryString(40);
-			}
-			count = fp.readLong();
-			textures = new Array(count);
-			for (i = 0; i < count; i++) textures[i] = version >= 2.3 ? fp.readBinaryString(fp.readLong()) : fp.readLong();
-			this.mat3 = [
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat()
-			];
-			this.offset = [
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat()
-			];
-			if (version >= 2.2) {
-				this.pos = [
-					0,
-					0,
-					0
-				];
-				this.rotangle = 0;
-				this.rotaxis = [
-					0,
-					0,
-					0
-				];
-				this.scale = [
-					1,
-					1,
-					1
-				];
-				this.flip = [
-					1,
-					-1,
-					1
-				];
-			} else {
-				this.pos = [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				];
-				this.rotangle = fp.readFloat();
-				this.rotaxis = [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				];
-				this.scale = [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				];
-				this.flip = [
-					1,
-					1,
-					1
-				];
-			}
-			count = fp.readLong();
-			const vertices = new Array(count);
-			for (i = 0; i < count; ++i) vertices[i] = [
-				fp.readFloat(),
-				fp.readFloat(),
-				fp.readFloat()
-			];
-			count = fp.readLong();
-			const tvertices = new Float32Array(count * 6);
-			for (i = 0, j = 0; i < count; ++i, j += 6) {
-				if (version >= 1.2) {
-					tvertices[j + 0] = fp.readUByte() / 255;
-					tvertices[j + 1] = fp.readUByte() / 255;
-					tvertices[j + 2] = fp.readUByte() / 255;
-					tvertices[j + 3] = fp.readUByte() / 255;
-				}
-				tvertices[j + 4] = fp.readFloat() * .98 + .01;
-				tvertices[j + 5] = fp.readFloat() * .98 + .01;
-			}
-			count = fp.readLong();
-			const faces = new Array(count);
-			for (i = 0; i < count; ++i) {
-				let len = -1;
-				if (version >= 2.2) len = fp.readLong();
-				faces[i] = {
-					vertidx: [
-						fp.readUShort(),
-						fp.readUShort(),
-						fp.readUShort()
-					],
-					tvertidx: [
-						fp.readUShort(),
-						fp.readUShort(),
-						fp.readUShort()
-					],
-					texid: fp.readUShort(),
-					padding: fp.readUShort(),
-					twoSide: fp.readLong()
-				};
-				if (version >= 1.2) {
-					faces[i].smoothGroup = fp.readLong();
-					if (len > 24) faces[i].smoothGroup_1 = fp.readLong();
-					if (len > 28) faces[i].smoothGroup_2 = fp.readLong();
-					if (len > 32) fp.seek(len - 32, SEEK_CUR);
-				}
-			}
-			if (version >= 1.6) {
-				count = fp.readLong();
-				scaleKeyFrames = new Array(count);
-				for (i = 0; i < count; i++) scaleKeyFrames[i] = {
-					Frame: fp.readLong(),
-					Scale: [
-						fp.readFloat(),
-						fp.readFloat(),
-						fp.readFloat()
-					],
-					Data: fp.readFloat()
-				};
-			}
-			count = fp.readLong();
-			const rotKeyframes = new Array(count);
-			for (i = 0; i < count; ++i) rotKeyframes[i] = {
-				frame: fp.readLong(),
-				q: [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				]
-			};
-			if (version >= 2.2) {
-				count = fp.readLong();
-				posKeyframes = new Array(count);
-				for (i = 0; i < count; ++i) posKeyframes[i] = {
-					frame: fp.readLong(),
-					px: fp.readFloat(),
-					py: fp.readFloat(),
-					pz: fp.readFloat(),
-					Data: fp.readLong()
-				};
-			}
-			if (version >= 2.3) {
-				count = fp.readLong();
-				textureKeyFrameGroup = new Array(count);
-				for (i = 0; i < count; ++i) {
-					const textureId = fp.readLong();
-					const amountTextureAnimations = fp.readLong();
-					if (!textureKeyFrameGroup[i]) textureKeyFrameGroup[i] = [];
-					if (!textureKeyFrameGroup[i][textureId]) textureKeyFrameGroup[i][textureId] = [];
-					for (j = 0; j < amountTextureAnimations; ++j) {
-						const type = fp.readLong();
-						const amountFrames = fp.readLong();
-						if (!textureKeyFrameGroup[i][textureId][type]) textureKeyFrameGroup[i][textureId][type] = [];
-						for (k = 0; k < amountFrames; ++k) textureKeyFrameGroup[i][textureId][type].push({
-							frame: fp.readLong(),
-							offset: fp.readFloat()
-						});
-					}
-				}
-			}
-			this.box = new RSM.Box();
-			this.matrix = mat4$18.create();
-			this.textures = textures;
-			this.vertices = vertices;
-			this.tvertices = tvertices;
-			this.faces = faces;
-			this.rotKeyframes = rotKeyframes;
-			this.posKeyframes = posKeyframes;
-			this.scaleKeyFrames = scaleKeyFrames;
-			this.textureKeyFrameGroup = textureKeyFrameGroup;
-		}
-		/**
-		* Calculate node bounding box
-		*
-		* @param {mat4} _matrix
-		*/
-		calcBoundingBox(_matrix) {
-			let i, j, count;
-			const v = vec3$4.create();
-			const box = this.box;
-			const nodes = this.main.nodes;
-			const matrix = mat4$18.create();
-			const vertices = this.vertices;
-			const max = Math.max, min = Math.min;
-			let x, y, z;
-			mat4$18.copy(this.matrix, _matrix);
-			if (this.baseMatrix) mat4$18.multiply(this.matrix, this.matrix, this.baseMatrix);
-			mat4$18.translate(this.matrix, this.matrix, this.pos);
-			if (!this.rotKeyframes.length) mat4$18.rotate(this.matrix, this.matrix, this.rotangle, this.rotaxis);
-			else mat4$18.rotateQuat(this.matrix, this.matrix, this.rotKeyframes[0].q);
-			mat4$18.scale(this.matrix, this.matrix, this.scale);
-			mat4$18.copy(matrix, this.matrix);
-			if (!this.is_only) mat4$18.translate(matrix, matrix, this.offset);
-			mat4$18.multiply(matrix, matrix, mat3$2.toMat4(this.mat3));
-			for (i = 0, count = vertices.length; i < count; ++i) {
-				x = vertices[i][0];
-				y = vertices[i][1];
-				z = vertices[i][2];
-				v[0] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
-				v[1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
-				v[2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
-				for (j = 0; j < 3; j++) {
-					box.min[j] = min(v[j], box.min[j]);
-					box.max[j] = max(v[j], box.max[j]);
-				}
-			}
-			for (i = 0; i < 3; i++) {
-				box.offset[i] = (box.max[i] + box.min[i]) / 2;
-				box.range[i] = (box.max[i] - box.min[i]) / 2;
-				box.center[i] = box.min[i] + box.range[i];
-			}
-			for (i = 0, count = nodes.length; i < count; ++i) {
-				if (this.absoluteTransform) break;
-				if (nodes[i].parentname === this.name && this.name !== this.parentname) nodes[i].calcBoundingBox(this.matrix);
-			}
-		}
-		/**
-		* Compile Node
-		*
-		* @param {mat4} instance_matrix
-		*/
-		compile(instance_matrix) {
-			const modelViewMat = mat4$18.create();
-			const normalMat = mat4$18.create();
-			const textures = this.textures;
-			const faces = this.faces;
-			const vertices = this.vertices;
-			const mesh = {};
-			const mesh_size = [];
-			const shadeGroup = new Array(32);
-			const shadeGroupUsed = new Array(32);
-			let i, x, y, z, count;
-			const matrix = mat4$18.create();
-			mat4$18.identity(matrix);
-			mat4$18.translate(matrix, matrix, [
-				-this.main.box.center[0],
-				-this.main.box.max[1],
-				-this.main.box.center[2]
-			]);
-			mat4$18.multiply(matrix, matrix, this.matrix);
-			if (!this.is_only) mat4$18.translate(matrix, matrix, this.offset);
-			mat4$18.multiply(matrix, matrix, mat3$2.toMat4(this.mat3));
-			mat4$18.multiply(modelViewMat, instance_matrix, matrix);
-			mat4$18.extractRotation(normalMat, modelViewMat);
-			count = vertices.length;
-			const vert = new Float32Array(count * 3);
-			for (i = 0; i < count; ++i) {
-				x = vertices[i][0];
-				y = vertices[i][1];
-				z = vertices[i][2];
-				vert[i * 3 + 0] = modelViewMat[0] * x + modelViewMat[4] * y + modelViewMat[8] * z + modelViewMat[12];
-				vert[i * 3 + 1] = modelViewMat[1] * x + modelViewMat[5] * y + modelViewMat[9] * z + modelViewMat[13];
-				vert[i * 3 + 2] = modelViewMat[2] * x + modelViewMat[6] * y + modelViewMat[10] * z + modelViewMat[14];
-			}
-			const face_normal = new Float32Array(faces.length * 3);
-			for (i = 0, count = textures.length; i < count; ++i) mesh_size[textures[i]] = 0;
-			for (i = 0, count = faces.length; i < count; ++i) mesh_size[textures[faces[i].texid]]++;
-			for (i = 0, count = textures.length; i < count; ++i) mesh[textures[i]] = new Float32Array(mesh_size[textures[i]] * 9 * 3);
-			switch (this.main.shadeType) {
-				default:
-				case RSM.SHADING.NONE:
-					this.calcNormal_NONE(face_normal);
-					this.generate_mesh_FLAT(vert, face_normal, mesh);
-					break;
-				case RSM.SHADING.FLAT:
-					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
-					this.generate_mesh_FLAT(vert, face_normal, mesh);
-					break;
-				case RSM.SHADING.SMOOTH:
-					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
-					this.calcNormal_SMOOTH(face_normal, shadeGroupUsed, shadeGroup);
-					this.generate_mesh_SMOOTH(vert, shadeGroup, mesh);
-			}
-			return mesh;
-		}
-		/**
-		* Compile Node at a specific animation frame
-		*
-		* @param {mat4} instance_matrix
-		* @param {number} frame - Animation frame
-		* @param {number} animLen - Total animation length
-		*/
-		compileAtFrame(instance_matrix, frame, animLen) {
-			const modelViewMat = mat4$18.create();
-			const normalMat = mat4$18.create();
-			const textures = this.textures;
-			const faces = this.faces;
-			const vertices = this.vertices;
-			const mesh = {};
-			const mesh_size = [];
-			const shadeGroup = new Array(32);
-			const shadeGroupUsed = new Array(32);
-			let i, x, y, z, count;
-			const matrix = mat4$18.create();
-			mat4$18.identity(matrix);
-			mat4$18.translate(matrix, matrix, [
-				-this.main.box.center[0],
-				-this.main.box.max[1],
-				-this.main.box.center[2]
-			]);
-			const nodeMatrix = mat4$18.create();
-			mat4$18.identity(nodeMatrix);
-			if (this.baseMatrix) mat4$18.multiply(nodeMatrix, nodeMatrix, this.baseMatrix);
-			const animPos = getPositionAtFrame$1(this.posKeyframes, frame, animLen);
-			if (animPos) mat4$18.translate(nodeMatrix, nodeMatrix, animPos);
-			else mat4$18.translate(nodeMatrix, nodeMatrix, this.pos);
-			const animRot = getRotationAtFrame$1(this.rotKeyframes, frame, animLen);
-			if (animRot) mat4$18.rotateQuat(nodeMatrix, nodeMatrix, animRot);
-			else if (this.rotKeyframes && this.rotKeyframes.length > 0) mat4$18.rotateQuat(nodeMatrix, nodeMatrix, this.rotKeyframes[0].q);
-			else mat4$18.rotate(nodeMatrix, nodeMatrix, this.rotangle, this.rotaxis);
-			const animScale = getScaleAtFrame$1(this.scaleKeyFrames, frame, animLen);
-			if (animScale) mat4$18.scale(nodeMatrix, nodeMatrix, animScale);
-			else mat4$18.scale(nodeMatrix, nodeMatrix, this.scale);
-			mat4$18.multiply(matrix, matrix, nodeMatrix);
-			if (!this.is_only) mat4$18.translate(matrix, matrix, this.offset);
-			mat4$18.multiply(matrix, matrix, mat3$2.toMat4(this.mat3));
-			mat4$18.multiply(modelViewMat, instance_matrix, matrix);
-			mat4$18.extractRotation(normalMat, modelViewMat);
-			count = vertices.length;
-			const vert = new Float32Array(count * 3);
-			for (i = 0; i < count; ++i) {
-				x = vertices[i][0];
-				y = vertices[i][1];
-				z = vertices[i][2];
-				vert[i * 3 + 0] = modelViewMat[0] * x + modelViewMat[4] * y + modelViewMat[8] * z + modelViewMat[12];
-				vert[i * 3 + 1] = modelViewMat[1] * x + modelViewMat[5] * y + modelViewMat[9] * z + modelViewMat[13];
-				vert[i * 3 + 2] = modelViewMat[2] * x + modelViewMat[6] * y + modelViewMat[10] * z + modelViewMat[14];
-			}
-			const face_normal = new Float32Array(faces.length * 3);
-			for (i = 0, count = textures.length; i < count; ++i) mesh_size[textures[i]] = 0;
-			for (i = 0, count = faces.length; i < count; ++i) mesh_size[textures[faces[i].texid]]++;
-			for (i = 0, count = textures.length; i < count; ++i) mesh[textures[i]] = new Float32Array(mesh_size[textures[i]] * 9 * 3);
-			switch (this.main.shadeType) {
-				default:
-				case RSM.SHADING.NONE:
-					this.calcNormal_NONE(face_normal);
-					this.generate_mesh_FLAT(vert, face_normal, mesh);
-					break;
-				case RSM.SHADING.FLAT:
-					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
-					this.generate_mesh_FLAT(vert, face_normal, mesh);
-					break;
-				case RSM.SHADING.SMOOTH:
-					this.calcNormal_FLAT(face_normal, normalMat, shadeGroupUsed);
-					this.calcNormal_SMOOTH(face_normal, shadeGroupUsed, shadeGroup);
-					this.generate_mesh_SMOOTH(vert, shadeGroup, mesh);
-			}
-			return mesh;
-		}
-		/**
-		* Generate default normals
-		*
-		* @param {Float32Array[]} out
-		*/
-		calcNormal_NONE(out) {
-			let i, count;
-			for (i = 1, count = out.length; i < count; i += 3) out[i] = -1;
-		}
-		/**
-		* Generate FLAT normals
-		*
-		* @param {Float32Array[]} out
-		* @param {mat4} normalMat
-		* @param {Array} groupUsed
-		*/
-		calcNormal_FLAT(out, normalMat, groupUsed) {
-			let i, j, count;
-			let face;
-			const temp_vec = vec3$4.create();
-			const faces = this.faces;
-			const vertices = this.vertices;
-			for (i = 0, j = 0, count = faces.length; i < count; ++i, j += 3) {
-				face = faces[i];
-				vec3$4.calcNormal(vertices[face.vertidx[0]], vertices[face.vertidx[1]], vertices[face.vertidx[2]], temp_vec);
-				out[j] = normalMat[0] * temp_vec[0] + normalMat[4] * temp_vec[1] + normalMat[8] * temp_vec[2] + normalMat[12];
-				out[j + 1] = normalMat[1] * temp_vec[0] + normalMat[5] * temp_vec[1] + normalMat[9] * temp_vec[2] + normalMat[13];
-				out[j + 2] = normalMat[2] * temp_vec[0] + normalMat[6] * temp_vec[1] + normalMat[10] * temp_vec[2] + normalMat[14];
-				groupUsed[face.smoothGroup] = true;
-			}
-		}
-		/**
-		* Generate smooth normals
-		*
-		* @param {Float32Array[]} normal
-		* @param {Array} groupUsed
-		* @param {Array} group
-		*/
-		calcNormal_SMOOTH(normal, groupUsed, group) {
-			let i, j, k, l, v, x, y, z, len;
-			const size = this.vertices.length;
-			const faces = this.faces;
-			let face, norm;
-			const count = faces.length;
-			for (j = 0; j < 32; ++j) {
-				if (!groupUsed[j]) continue;
-				group[j] = new Float32Array(size * 3);
-				norm = group[j];
-				for (v = 0, l = 0; v < size; ++v, l += 3) {
-					x = 0;
-					y = 0;
-					z = 0;
-					for (i = 0, k = 0; i < count; ++i, k += 3) {
-						face = faces[i];
-						if (face.smoothGroup === j && (face.vertidx[0] === v || face.vertidx[1] === v || face.vertidx[2] === v)) {
-							x += normal[k];
-							y += normal[k + 1];
-							z += normal[k + 2];
-						}
-					}
-					len = 1 / Math.sqrt(x * x + y * y + z * z);
-					norm[l] = x * len;
-					norm[l + 1] = y * len;
-					norm[l + 2] = z * len;
-				}
-			}
-		}
-		/**
-		* Generate Mesh (with normals type FLAT)
-		*
-		* @param {Float32Array[]} vert
-		* @param {Float32Array[]} norm
-		* @param {Array} mesh
-		*/
-		generate_mesh_FLAT(vert, norm, mesh) {
-			let a, b, o, i, j, k, t, count;
-			const faces = this.faces;
-			const textures = this.textures;
-			const tver = this.tvertices;
-			const alpha = this.main.alpha;
-			const offset = [];
-			let face, idx, tidx, out;
-			for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
-			for (i = 0, o = 0, k = 0, count = faces.length; i < count; ++i, k += 3) {
-				face = faces[i];
-				idx = face.vertidx;
-				tidx = face.tvertidx;
-				t = textures[face.texid];
-				out = mesh[t];
-				o = offset[t];
-				for (j = 0; j < 3; j++, o += 9) {
-					a = idx[j] * 3;
-					b = tidx[j] * 6;
-					out[o + 0] = vert[a + 0];
-					out[o + 1] = vert[a + 1];
-					out[o + 2] = vert[a + 2];
-					out[o + 3] = norm[k + 0];
-					out[o + 4] = norm[k + 1];
-					out[o + 5] = norm[k + 2];
-					out[o + 6] = tver[b + 4];
-					out[o + 7] = tver[b + 5];
-					out[o + 8] = alpha;
-				}
-				offset[t] = o;
-			}
-		}
-		/**
-		* Generate Mesh (with normals type SMOOTH)
-		*
-		* @param {Float32Array[]} vert
-		* @param {Array} shadeGroup
-		* @param {Array} mesh
-		*/
-		generate_mesh_SMOOTH(vert, shadeGroup, mesh) {
-			let a, b, o, i, j, t, count;
-			const faces = this.faces;
-			const textures = this.textures;
-			const tver = this.tvertices;
-			const alpha = this.main.alpha;
-			const offset = [];
-			let norm, face, idx, tidx, out;
-			for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
-			for (i = 0, o = 0, count = faces.length; i < count; ++i) {
-				face = faces[i];
-				norm = shadeGroup[face.smoothGroup];
-				idx = face.vertidx;
-				tidx = face.tvertidx;
-				t = textures[face.texid];
-				out = mesh[t];
-				o = offset[t];
-				for (j = 0; j < 3; j++, o += 9) {
-					a = idx[j] * 3;
-					b = tidx[j] * 6;
-					out[o + 0] = vert[a + 0];
-					out[o + 1] = vert[a + 1];
-					out[o + 2] = vert[a + 2];
-					out[o + 3] = norm[a + 0];
-					out[o + 4] = norm[a + 1];
-					out[o + 5] = norm[a + 2];
-					out[o + 6] = tver[b + 4];
-					out[o + 7] = tver[b + 5];
-					out[o + 8] = alpha;
-				}
-				offset[t] = o;
-			}
-		}
-	};
-	RSM = class RSM {
-		constructor(data) {
-			if (data) this.load(data);
-		}
-		/**
-		* Model Shading type
-		*/
-		static SHADING = {
-			NONE: 0,
-			FLAT: 1,
-			SMOOTH: 2
-		};
-		/**
-		* Bounding Box
-		*/
-		static Box = Box;
-		/**
-		* Loading RSM file
-		*
-		* @param {ArrayBuffer} data
-		*/
-		load(data) {
-			let i, count;
-			let posKeyframes;
-			let mainNodeName = null;
-			const textures = [];
-			const additionalTextures = [];
-			const fp = new BinaryReader(data);
-			const header = fp.readBinaryString(4);
-			if (header !== "GRSM" && header !== "GRSX") throw new Error(`RSM::load() - Incorrect header "${header}", must be "GRSM"`);
-			const major = fp.readByte();
-			const minor = fp.readByte();
-			this.version = major + minor / 10;
-			if (major === 2 && minor >= 2) {
-				this.loadRsm2(fp, minor);
-				return;
-			}
-			this.animLen = fp.readLong();
-			this.shadeType = fp.readLong();
-			this.main_node = null;
-			this.alpha = this.version >= 1.4 ? fp.readUByte() / 255 : 1;
-			if (this.version >= 2.3) {
-				this.frameRatePerSecond = fp.readFloat();
-				count = fp.readLong();
-				for (i = 0; i < count; i++) textures.push(fp.readBinaryString(fp.readLong()));
-			} else if (this.version >= 2.2) {
-				this.frameRatePerSecond = fp.readFloat();
-				count = fp.readLong();
-				for (i = 0; i < count; ++i) additionalTextures.push(fp.readBinaryString(fp.readLong()));
-				count = fp.readLong();
-				for (i = 0; i < count; i++) textures.push(fp.readBinaryString(fp.readLong()));
-			} else {
-				fp.seek(16, SEEK_CUR);
-				count = fp.readLong();
-				for (i = 0; i < count; ++i) additionalTextures.push(fp.readBinaryString(40));
-				mainNodeName = fp.readBinaryString(40);
-				textures.push(mainNodeName);
-			}
-			count = fp.readLong();
-			const nodes = new Array(count);
-			if (nodes.length === 0) throw new Error("RSM::load() - Model contains no nodes");
-			for (i = 0; i < count; ++i) {
-				nodes[i] = new RSM.Node(this, fp, count === 1);
-				if (mainNodeName && nodes[i].name === mainNodeName) this.main_node = nodes[i];
-			}
-			if (this.main_node === null) this.main_node = nodes[0];
-			if (this.version < 1.6) {
-				count = fp.readLong();
-				posKeyframes = new Array(count);
-				for (i = 0; i < count; ++i) posKeyframes[i] = {
-					frame: fp.readLong(),
-					px: fp.readFloat(),
-					py: fp.readFloat(),
-					pz: fp.readFloat(),
-					data: fp.readFloat()
-				};
-				this.posKeyframes = posKeyframes;
-			} else this.posKeyframes = [];
-			count = fp.offset >= fp.length ? 0 : fp.readLong();
-			const volumebox = new Array(count);
-			for (i = 0; i < count; ++i) volumebox[i] = {
-				size: [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				],
-				pos: [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				],
-				rot: [
-					fp.readFloat(),
-					fp.readFloat(),
-					fp.readFloat()
-				],
-				flag: this.version >= 1.3 ? fp.readLong() : 0
-			};
-			this.textures = additionalTextures;
-			this.nodes = nodes;
-			if (this.version >= 2.3) {
-				for (i = 0; i < this.main_node.textures.length; i++) if (!this.textures.includes(this.main_node.textures[i])) {
-					const texture = this.main_node.textures[i];
-					this.textures.push(texture);
-					this.main_node.textures[i] = this.textures.indexOf(texture);
-				}
-				this.nodes.forEach((node) => {
-					for (i = 0; i < node.textures.length; i++) if (typeof node.textures[i] !== "number") {
-						const texture = node.textures[i];
-						if (!this.textures.includes(texture)) this.textures.push(texture);
-						node.textures[i] = this.textures.indexOf(texture);
-					}
-				});
-			}
-			this.volumebox = volumebox;
-			this.instances = [];
-			this.box = new RSM.Box();
-			this.calcBoundingBox();
-		}
-		/**
-		* Load an RSM2 model.
-		*
-		* RSM2 stores an absolute 3x4 world transform per node and uses
-		* length-prefixed strings. Versions 2.2 and 2.3 also use different face
-		* encodings, so they cannot be parsed by the legacy Node constructor.
-		* The transform is baked into the vertices here while retaining the
-		* existing Node/renderer mesh API.
-		*
-		* @param {object} fp BinaryReader
-		* @param {number} minor RSM2 minor version
-		*/
-		loadRsm2(fp, minor) {
-			let i;
-			const readString = () => fp.readBinaryString(fp.readLong());
-			this.animLen = fp.readLong();
-			this.shadeType = fp.readLong();
-			this.alpha = fp.readUByte() / 255;
-			this.frameRatePerSecond = fp.readFloat();
-			const sharedTextures = [];
-			if (minor <= 2) {
-				const textureCount = fp.readLong();
-				for (i = 0; i < textureCount; i++) sharedTextures.push(readString());
-			}
-			const rootNodeCount = fp.readLong();
-			const rootNodeNames = new Array(rootNodeCount);
-			for (i = 0; i < rootNodeCount; i++) rootNodeNames[i] = readString();
-			const nodeCount = fp.readLong();
-			const nodes = new Array(nodeCount);
-			const allTextures = sharedTextures.slice();
-			const addTexture = (texture) => {
-				let index = allTextures.indexOf(texture);
-				if (index === -1) {
-					index = allTextures.length;
-					allTextures.push(texture);
-				}
-				return index;
-			};
-			for (i = 0; i < nodeCount; i++) {
-				const name = readString();
-				const parentname = readString();
-				const textureCount = fp.readLong();
-				const nodeTextures = new Array(textureCount);
-				for (let j = 0; j < textureCount; j++) {
-					const texture = minor <= 2 ? sharedTextures[fp.readLong()] : readString();
-					nodeTextures[j] = addTexture(texture || "");
-				}
-				const transform = new Array(12);
-				for (let j = 0; j < transform.length; j++) transform[j] = fp.readFloat();
-				const vertexCount = fp.readLong();
-				const vertices = new Array(vertexCount);
-				for (let j = 0; j < vertexCount; j++) {
-					const x = fp.readFloat();
-					const y = fp.readFloat();
-					const z = fp.readFloat();
-					vertices[j] = [
-						x,
-						y,
-						z
-					];
-				}
-				const tvertexCount = fp.readLong();
-				const tvertices = new Float32Array(tvertexCount * 6);
-				for (let j = 0; j < tvertexCount; j++) {
-					const offset = j * 6;
-					fp.readULong();
-					tvertices[offset + 4] = fp.readFloat() * .98 + .01;
-					tvertices[offset + 5] = fp.readFloat() * .98 + .01;
-				}
-				const faceCount = fp.readLong();
-				const faces = new Array(faceCount);
-				for (let j = 0; j < faceCount; j++) {
-					let faceLength = 24;
-					if (minor >= 2) faceLength = fp.readLong();
-					const face = {
-						vertidx: [
-							fp.readUShort(),
-							fp.readUShort(),
-							fp.readUShort()
-						],
-						tvertidx: [
-							fp.readUShort(),
-							fp.readUShort(),
-							fp.readUShort()
-						],
-						texid: fp.readUShort(),
-						padding: fp.readUShort(),
-						twoSide: fp.readLong(),
-						smoothGroup: 0
-					};
-					if (minor === 1 || minor >= 2) face.smoothGroup = fp.readLong();
-					const consumed = minor >= 2 ? 24 : 24;
-					if (minor >= 2 && faceLength > consumed) fp.seek(faceLength - consumed, SEEK_CUR);
-					faces[j] = face;
-				}
-				const scaleCount = fp.readLong();
-				const scaleKeyFrames = new Array(scaleCount);
-				for (let j = 0; j < scaleCount; j++) scaleKeyFrames[j] = {
-					Frame: fp.readLong(),
-					Scale: [
-						fp.readFloat(),
-						fp.readFloat(),
-						fp.readFloat()
-					],
-					Data: fp.readFloat()
-				};
-				const rotationCount = fp.readLong();
-				const rotationKeyFrames = new Array(rotationCount);
-				for (let j = 0; j < rotationCount; j++) rotationKeyFrames[j] = {
-					frame: fp.readLong(),
-					q: [
-						fp.readFloat(),
-						fp.readFloat(),
-						fp.readFloat(),
-						fp.readFloat()
-					]
-				};
-				const positionCount = fp.readLong();
-				const positionKeyFrames = new Array(positionCount);
-				for (let j = 0; j < positionCount; j++) positionKeyFrames[j] = {
-					frame: fp.readLong(),
-					px: fp.readFloat(),
-					py: fp.readFloat(),
-					pz: fp.readFloat(),
-					Data: fp.readLong()
-				};
-				if (minor === 3) {
-					const uvAnimationCount = fp.readLong();
-					for (let j = 0; j < uvAnimationCount; j++) {
-						fp.readLong();
-						const typeCount = fp.readLong();
-						for (let k = 0; k < typeCount; k++) {
-							fp.readLong();
-							fp.seek(fp.readLong() * 8, SEEK_CUR);
-						}
-					}
-				}
-				const node = Object.create(Node.prototype);
-				node.main = this;
-				node.is_only = true;
-				node.name = name;
-				node.parentname = parentname || null;
-				node.textures = nodeTextures;
-				node.mat3 = [
-					1,
-					0,
-					0,
-					0,
-					1,
-					0,
-					0,
-					0,
-					1
-				];
-				node.offset = [
-					0,
-					0,
-					0
-				];
-				node.pos = [
-					0,
-					0,
-					0
-				];
-				node.rotangle = 0;
-				node.rotaxis = [
-					0,
-					0,
-					0
-				];
-				node.scale = [
-					1,
-					1,
-					1
-				];
-				node.flip = [
-					1,
-					-1,
-					1
-				];
-				node.box = new RSM.Box();
-				node.matrix = mat4$18.create();
-				node.vertices = vertices;
-				node.tvertices = tvertices;
-				node.faces = faces;
-				node.rotKeyframes = rotationKeyFrames;
-				node.posKeyframes = positionKeyFrames;
-				node.scaleKeyFrames = scaleKeyFrames;
-				node.textureKeyFrameGroup = [];
-				node.absoluteTransform = true;
-				node.baseMatrix = mat4$18.create();
-				node.baseMatrix[0] = transform[0];
-				node.baseMatrix[1] = transform[1];
-				node.baseMatrix[2] = transform[2];
-				node.baseMatrix[4] = transform[3];
-				node.baseMatrix[5] = transform[4];
-				node.baseMatrix[6] = transform[5];
-				node.baseMatrix[8] = transform[6];
-				node.baseMatrix[9] = transform[7];
-				node.baseMatrix[10] = transform[8];
-				node.baseMatrix[12] = transform[9];
-				node.baseMatrix[13] = transform[10];
-				node.baseMatrix[14] = transform[11];
-				nodes[i] = node;
-			}
-			if (fp.offset + 4 <= fp.length) {
-				const volumeBoxCount = fp.readLong();
-				const remaining = fp.length - fp.offset;
-				const volumeBoxSize = remaining === volumeBoxCount * 40 || remaining < volumeBoxCount * 232 ? 40 : 232;
-				if (volumeBoxCount >= 0 && fp.offset + volumeBoxCount * volumeBoxSize <= fp.length) fp.seek(volumeBoxCount * volumeBoxSize, SEEK_CUR);
-			}
-			this.textures = allTextures;
-			this.nodes = nodes;
-			if (nodes.length === 0) throw new Error("RSM::load() - Model contains no nodes");
-			this.main_node = rootNodeNames.map((name) => nodes.find((node) => node.name === name)).find(Boolean) || nodes[0];
-			this.posKeyframes = [];
-			this.volumebox = [];
-			this.instances = [];
-			this.box = new RSM.Box();
-			this.calcBoundingBox();
-		}
-		/**
-		* Create a model instance
-		*
-		* @param {object} model
-		* @param {number} width
-		* @param {number} height
-		*/
-		createInstance(model, width, height) {
-			const matrix = mat4$18.create();
-			mat4$18.identity(matrix);
-			mat4$18.translate(matrix, matrix, [
-				model.position[0] + width,
-				model.position[1],
-				model.position[2] + height
-			]);
-			mat4$18.rotateZ(matrix, matrix, model.rotation[2] / 180 * Math.PI);
-			mat4$18.rotateX(matrix, matrix, model.rotation[0] / 180 * Math.PI);
-			mat4$18.rotateY(matrix, matrix, model.rotation[1] / 180 * Math.PI);
-			mat4$18.scale(matrix, matrix, model.scale);
-			if (this.main_node.main.version >= 2.2) {
-				mat4$18.scale(matrix, matrix, this.main_node.flip);
-				mat4$18.translate(matrix, matrix, this.main_node.offset);
-				mat4$18.translate(matrix, matrix, [
-					0,
-					this.box.range[1],
-					0
-				]);
-				mat4$18.translate(matrix, matrix, this.box.offset);
-			}
-			this.instances.push(matrix);
-		}
-		/**
-		* Calculate model bounding box
-		*/
-		calcBoundingBox() {
-			let i, j;
-			const box = this.box;
-			const matrix = mat4$18.create();
-			const nodes = this.nodes;
-			const min = Math.min, max = Math.max;
-			const count = nodes.length;
-			mat4$18.identity(matrix);
-			this.main_node.calcBoundingBox(matrix);
-			for (i = 0; i < 3; ++i) {
-				for (j = 0; j < count; ++j) {
-					box.max[i] = max(box.max[i], nodes[j].box.max[i]);
-					box.min[i] = min(box.min[i], nodes[j].box.min[i]);
-				}
-				box.offset[i] = (box.max[i] + box.min[i]) / 2;
-				box.range[i] = (box.max[i] - box.min[i]) / 2;
-				box.center[i] = box.min[i] + box.range[i];
-			}
-		}
-		/**
-		* Compile Model
-		*/
-		compile() {
-			const nodes = this.nodes;
-			const instances = this.instances;
-			const node_count = nodes.length;
-			const instance_count = instances.length;
-			let i, j, k;
-			const meshes = new Array(node_count * instance_count);
-			for (i = 0, k = 0; i < node_count; ++i) for (j = 0; j < instance_count; ++j, k++) meshes[k] = nodes[i].compile(instances[j]);
-			return {
-				meshes,
-				textures: this.textures
-			};
-		}
-		/**
-		* Check if this model has animation keyframes
-		*
-		* @return {boolean}
-		*/
-		hasAnimation() {
-			if (this._hasanimation) return true;
-			for (let i = 0; i < this.nodes.length; i++) {
-				const node = this.nodes[i];
-				if (node.rotKeyframes && node.rotKeyframes.length > 0 || node.posKeyframes && node.posKeyframes.length > 0 || node.scaleKeyFrames && node.scaleKeyFrames.length > 0) {
-					this._hasanimation = true;
-					return true;
-				}
-			}
-			return false;
-		}
-		static Node = Node;
-		/**
-		* Compile Model at a specific animation frame
-		*
-		* @param {number} frame - Animation frame
-		*/
-		compileAtFrame(frame) {
-			const nodes = this.nodes;
-			const instances = this.instances;
-			const animLen = this.animLen || 1;
-			const node_count = nodes.length;
-			const instance_count = instances.length;
-			let i, j, k;
-			const meshes = new Array(node_count * instance_count);
-			for (i = 0, k = 0; i < node_count; ++i) for (j = 0; j < instance_count; ++j, k++) meshes[k] = nodes[i].compileAtFrame(instances[j], frame, animLen);
-			return {
-				meshes,
-				textures: this.textures
 			};
 		}
 	};
@@ -168346,8 +170445,8 @@ function findOfficialFootstepTextures() {
 function requestOfficialFootstepTexture(gl) {
 	if (!gl) return;
 	const iconIndex = Math.max(1, Math.min(8, Number(_selectedRoadIcon) || 1));
-	if (_textureRequested && _loadedRoadIcon === iconIndex) return;
-	_textureRequested = true;
+	if (_textureRequested$1 && _loadedRoadIcon === iconIndex) return;
+	_textureRequested$1 = true;
 	_loadedRoadIcon = iconIndex;
 	const token = ++_textureRequestToken;
 	const candidates = findOfficialFootstepTextures();
@@ -168382,7 +170481,7 @@ function requestOfficialFootstepTexture(gl) {
 	};
 	tryNext();
 }
-var _program$30, _buffer$18, _texture$6, _textureRequested, _textureRequestToken, _useTexture, _gl$1, _selectedRoadIcon, _loadedRoadIcon, FALLBACK_FOOTSTEP_TEXTURES, NavigationFootstep;
+var _program$33, _buffer$18, _texture$6, _textureRequested$1, _textureRequestToken, _useTexture, _gl$2, _selectedRoadIcon, _loadedRoadIcon, FALLBACK_FOOTSTEP_TEXTURES, NavigationFootstep;
 var init_NavigationFootstep = __esmMin((() => {
 	init_Client();
 	init_FileManager();
@@ -168391,10 +170490,10 @@ var init_NavigationFootstep = __esmMin((() => {
 	init_NavigationFootstep$2();
 	init_NavigationFootstep$1();
 	_texture$6 = null;
-	_textureRequested = false;
+	_textureRequested$1 = false;
 	_textureRequestToken = 0;
 	_useTexture = false;
-	_gl$1 = null;
+	_gl$2 = null;
 	_selectedRoadIcon = 1;
 	_loadedRoadIcon = 0;
 	FALLBACK_FOOTSTEP_TEXTURES = [
@@ -168428,8 +170527,8 @@ var init_NavigationFootstep = __esmMin((() => {
 			this.ready = false;
 		}
 		render(gl, tick) {
-			if (!_program$30 || !_buffer$18) return;
-			const uniform = _program$30.uniform;
+			if (!_program$33 || !_buffer$18) return;
+			const uniform = _program$33.uniform;
 			gl.uniform3fv(uniform.uPosition, this.position);
 			gl.uniform1f(uniform.uSize, this.size);
 			gl.uniform1f(uniform.uAngle, this.angle);
@@ -168440,8 +170539,8 @@ var init_NavigationFootstep = __esmMin((() => {
 			gl.drawArrays(gl.TRIANGLES, 0, 6);
 		}
 		static init(gl) {
-			_gl$1 = gl;
-			_program$30 = WebGL_default.createShaderProgram(gl, NavigationFootstep_default$1, NavigationFootstep_default);
+			_gl$2 = gl;
+			_program$33 = WebGL_default.createShaderProgram(gl, NavigationFootstep_default$1, NavigationFootstep_default);
 			_buffer$18 = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$18);
 			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
@@ -168467,12 +170566,12 @@ var init_NavigationFootstep = __esmMin((() => {
 				_texture$6 = null;
 			}
 			_useTexture = false;
-			_textureRequested = false;
+			_textureRequested$1 = false;
 			_textureRequestToken++;
-			_gl$1 = null;
-			if (_program$30) {
-				gl.deleteProgram(_program$30);
-				_program$30 = null;
+			_gl$2 = null;
+			if (_program$33) {
+				gl.deleteProgram(_program$33);
+				_program$33 = null;
 			}
 			if (_buffer$18) {
 				gl.deleteBuffer(_buffer$18);
@@ -168484,15 +170583,15 @@ var init_NavigationFootstep = __esmMin((() => {
 			index = Math.max(1, Math.min(8, Number(index) || 1));
 			if (_selectedRoadIcon === index && _useTexture && _texture$6) return;
 			_selectedRoadIcon = index;
-			_textureRequested = false;
+			_textureRequested$1 = false;
 			_textureRequestToken++;
 			_useTexture = false;
-			if (_gl$1) requestOfficialFootstepTexture(_gl$1);
+			if (_gl$2) requestOfficialFootstepTexture(_gl$2);
 		}
 		static beforeRender(gl, modelView, projection, fog, tick) {
-			const uniform = _program$30.uniform;
-			const attribute = _program$30.attribute;
-			gl.useProgram(_program$30);
+			const uniform = _program$33.uniform;
+			const attribute = _program$33.attribute;
+			gl.useProgram(_program$33);
 			gl.depthMask(false);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
@@ -168509,7 +170608,7 @@ var init_NavigationFootstep = __esmMin((() => {
 		}
 		static afterRender(gl) {
 			gl.depthMask(true);
-			gl.disableVertexAttribArray(_program$30.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$33.attribute.aPosition);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 	};
@@ -168692,8 +170791,8 @@ var init_MapPathFinder = __esmMin((() => {
 		const previous = {};
 		const unvisited = /* @__PURE__ */ new Set();
 		for (const map in graph) {
-			distances[map] = Infinity;
-			hopCounts[map] = Infinity;
+			distances[map] = 1e400;
+			hopCounts[map] = 1e400;
 			previous[map] = null;
 			unvisited.add(map);
 		}
@@ -168702,20 +170801,20 @@ var init_MapPathFinder = __esmMin((() => {
 		if (!unvisited.has(startMap)) unvisited.add(startMap);
 		if (!unvisited.has(endMap)) {
 			unvisited.add(endMap);
-			distances[endMap] = Infinity;
-			hopCounts[endMap] = Infinity;
+			distances[endMap] = 1e400;
+			hopCounts[endMap] = 1e400;
 			previous[endMap] = null;
 		}
 		while (unvisited.size > 0) {
 			let current = null;
-			let smallestHopCount = Infinity;
-			let smallestDistance = Infinity;
+			let smallestHopCount = 1e400;
+			let smallestDistance = 1e400;
 			for (const map of unvisited) if (hopCounts[map] < smallestHopCount || hopCounts[map] === smallestHopCount && distances[map] < smallestDistance) {
 				smallestHopCount = hopCounts[map];
 				smallestDistance = distances[map];
 				current = map;
 			}
-			if (current === endMap || current === null || hopCounts[current] === Infinity) break;
+			if (current === endMap || current === null || hopCounts[current] === 1e400) break;
 			unvisited.delete(current);
 			if (graph[current]) for (const neighbor in graph[current]) {
 				if (!hopCounts.hasOwnProperty(neighbor)) continue;
@@ -168787,13 +170886,13 @@ var init_MapPathFinder = __esmMin((() => {
 function normalize(mapName) {
 	return String(mapName || "").trim().toLowerCase().replace(/\.(gat|rsw|gnd)$/, "");
 }
-var DEFAULT_NEED_ITEMS, _startable, _endable, _needItems, _loaded, PrivateAirship$1;
+var DEFAULT_NEED_ITEMS, _startable, _endable, _needItems, _loaded$1, PrivateAirship$1;
 var init_PrivateAirship$3 = __esmMin((() => {
 	DEFAULT_NEED_ITEMS = [6909, 25464];
 	_startable = /* @__PURE__ */ new Set();
 	_endable = /* @__PURE__ */ new Set();
 	_needItems = [];
-	_loaded = false;
+	_loaded$1 = false;
 	PrivateAirship$1 = {
 		normalize,
 		/**
@@ -168803,21 +170902,21 @@ var init_PrivateAirship$3 = __esmMin((() => {
 			_startable.clear();
 			_endable.clear();
 			_needItems.length = 0;
-			_loaded = false;
+			_loaded$1 = false;
 		},
 		/**
 		* @param {string} mapName - a map a flight may start from
 		*/
 		addStartableMap(mapName) {
 			_startable.add(normalize(mapName));
-			_loaded = true;
+			_loaded$1 = true;
 		},
 		/**
 		* @param {string} mapName - a map a flight may land on
 		*/
 		addEndableMap(mapName) {
 			_endable.add(normalize(mapName));
-			_loaded = true;
+			_loaded$1 = true;
 		},
 		/**
 		* @param {number} itemId - an item that pays for a flight
@@ -168825,13 +170924,13 @@ var init_PrivateAirship$3 = __esmMin((() => {
 		addNeedItem(itemId) {
 			itemId = Number(itemId);
 			if (itemId > 0 && _needItems.indexOf(itemId) === -1) _needItems.push(itemId);
-			_loaded = true;
+			_loaded$1 = true;
 		},
 		/**
 		* @return {boolean} whether the client's table was read
 		*/
 		isLoaded() {
-			return _loaded;
+			return _loaded$1;
 		},
 		/**
 		* @param {string} mapName
@@ -169799,7 +171898,7 @@ function getNavigationTick() {
 }
 function findNearestNavigationPathIndex(currentPos) {
 	let bestIndex = -1;
-	let bestDistance = Infinity;
+	let bestDistance = 1e400;
 	if (!currentPos || !_path || !_path.length) return {
 		index: bestIndex,
 		distance: bestDistance
@@ -171109,7 +173208,7 @@ var init_Navigation = __esmMin((() => {
 		}
 		maxRadius = maxRadius || 10;
 		let radius = 1;
-		let bestDistance = Infinity;
+		let bestDistance = 1e400;
 		let bestCell = null;
 		while (radius <= maxRadius) {
 			for (let offsetY = -radius; offsetY <= radius; offsetY++) for (let offsetX = -radius; offsetX <= radius; offsetX++) {
@@ -171717,7 +173816,7 @@ var init_Navigation = __esmMin((() => {
 				if (useMapCenterFallback) {
 					const centerX = Math.floor(_mapData.width / 2);
 					const centerY = Math.floor(_mapData.height / 2);
-					let bestDistance = Infinity;
+					let bestDistance = 1e400;
 					for (let y = 0; y < _mapData.height; y++) for (let x = 0; x < _mapData.width; x++) {
 						if (!(_mapData.cellTypes[x + y * _mapData.width] & _mapData.walkableType)) continue;
 						const distance = (x - centerX) ** 2 + (y - centerY) ** 2;
@@ -211089,7 +213188,7 @@ var init_Bank$1 = __esmMin((() => {
 	* Render HTML
 	*/
 	Bank.render = () => Bank_default$2;
-	maxInt = 2147483647;
+	maxInt = 0x7fffffff;
 	_preferences$35 = Preferences.get("Bank", {
 		x: 230,
 		y: 295
@@ -211345,7 +213444,7 @@ var init_SoundOption = __esmMin((() => {
 	SoundOption_default = UIManager.addComponent(SoundOption);
 }));
 // src/Renderer/FramePacer.js
-var SAMPLES, MIN_SAMPLES, MAX_INTERVAL, _intervals, _sorted, _count, _next, _lastTick, _frames, _framesLimit, FramePacer;
+var SAMPLES, MIN_SAMPLES, MAX_INTERVAL, _intervals, _sorted, _count, _next, _lastTick$1, _frames, _framesLimit, FramePacer;
 var init_FramePacer = __esmMin((() => {
 	SAMPLES = 31;
 	MIN_SAMPLES = 8;
@@ -211354,7 +213453,7 @@ var init_FramePacer = __esmMin((() => {
 	_sorted = new Float32Array(SAMPLES);
 	_count = 0;
 	_next = 0;
-	_lastTick = 0;
+	_lastTick$1 = 0;
 	_frames = 0;
 	_framesLimit = 0;
 	FramePacer = class FramePacer {
@@ -211364,8 +213463,8 @@ var init_FramePacer = __esmMin((() => {
 		* @param {number} now rAF timestamp (ms)
 		*/
 		static sample(now) {
-			const interval = now - _lastTick;
-			_lastTick = now;
+			const interval = now - _lastTick$1;
+			_lastTick$1 = now;
 			if (interval <= 0 || interval > MAX_INTERVAL) return;
 			_intervals[_next] = interval;
 			_next = (_next + 1) % SAMPLES;
@@ -211468,7 +213567,7 @@ var init_FramePacer = __esmMin((() => {
 		static reset() {
 			_count = 0;
 			_next = 0;
-			_lastTick = 0;
+			_lastTick$1 = 0;
 			_frames = 0;
 			_framesLimit = 0;
 		}
@@ -211498,7 +213597,7 @@ var init_FPS = __esmMin((() => {
 	FPS = new GUIComponent("FPS", FPS_default$1);
 	FPS.render = () => FPS_default$2;
 	_maxFPSRegistered = 0;
-	_minFPSRegistered = Infinity;
+	_minFPSRegistered = 1e400;
 	_tickFn = null;
 	_preferences$33 = Preferences.get("FPS", {
 		show: false,
@@ -211531,7 +213630,7 @@ var init_FPS = __esmMin((() => {
 		const fpsEl = root.querySelector("#fpsCounter");
 		const fpsRoot = root.querySelector("#FPS");
 		const fpsLowEl = root.querySelector("#fpsLowCounter");
-		_minFPSRegistered = Infinity;
+		_minFPSRegistered = 1e400;
 		_maxFPSRegistered = 0;
 		fpsLowEl.textContent = "--";
 		let startTime = 0;
@@ -212897,7 +214996,6 @@ function attachTouchDrag(container, { itemSelector, getPayload, createGhost = nu
 		cancel();
 	};
 }
-var init_TouchDrag = __esmMin((() => {}));
 // src/UI/Components/SkillList/SkillListCommon.js
 function _escapeHTML$2(text) {
 	const div = document.createElement("div");
@@ -213281,12 +215379,9 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 			}
 		}
 		positions[SkillTreeView[JobId]["list"]] = { ...SkillTreeView[JobId] };
-		if (SkillTreeView[JobId]["beforeJob"] !== null) {
-			const beforeJob = SkillTreeView[JobId]["beforeJob"];
-			getSkillPosition(beforeJob).forEach((items, list) => {
-				positions[list] = positions[list] ? Object.assign(positions[list], items) : items;
-			});
-		}
+		if (SkillTreeView[JobId]["beforeJob"] !== null) getSkillPosition(SkillTreeView[JobId]["beforeJob"]).forEach((items, list) => {
+			positions[list] = positions[list] ? Object.assign(positions[list], items) : items;
+		});
 		return positions;
 	}
 	Component.addSkill = function addSkill(skill) {
@@ -213735,7 +215830,6 @@ var init_SkillListCommon = __esmMin((() => {
 	init_SkillInfo();
 	init_SkillTargetSelection();
 	init_SkillTreeView();
-	init_TouchDrag();
 	init_SkillRequirements();
 	init_UIManager();
 }));
@@ -217342,18 +219436,18 @@ var init_Refine = __esmMin((() => {
 	Refine.hammer = 0;
 	itemMessageMapping = {
 		2988: [
-			1000336,
-			1000355,
-			1000368,
-			1000369,
-			1000370,
-			1000371
+			0xf4390,
+			0xf43a3,
+			0xf43b0,
+			0xf43b1,
+			0xf43b2,
+			0xf43b3
 		],
 		2989: [
 			6225,
 			6226,
-			1000331,
-			1000333
+			0xf438b,
+			0xf438d
 		],
 		2990: [6223, 6624]
 	};
@@ -218352,14 +220446,28 @@ var init_EnchantGrade = __esmMin((() => {
 // src/Renderer/Effects/StrEffect.vs?raw
 var StrEffect_default$1;
 var init_StrEffect$2 = __esmMin((() => {
-	StrEffect_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 aPosition;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nuniform float uSpriteAngle;\r\nuniform vec4 uCornerX;\r\nuniform vec4 uCornerY;\r\nuniform vec3 uSpritePosition;\r\nuniform vec2 uSpriteOffset;\r\nuniform float uVerticalBase;\r\n\r\nconst float pixelRatio = 1.0 / 35.0;\r\n\r\nmat4 Project( mat4 mat, vec3 pos) {\r\n\r\n	// xyz = x(-z)y + middle of cell (0.5)\r\n	float x =  pos.x + 0.5;\r\n	float y = -pos.z;\r\n	float z =  pos.y + 0.5;\r\n\r\n	// Matrix translation\r\n	mat[3].x += mat[0].x * x + mat[1].x * y + mat[2].x * z;\r\n	mat[3].y += mat[0].y * x + mat[1].y * y + mat[2].y * z;\r\n	mat[3].z += mat[0].z * x + mat[1].z * y + mat[2].z * z;\r\n	mat[3].w += mat[0].w * x + mat[1].w * y + mat[2].w * z;\r\n\r\n	// Spherical billboard\r\n	mat[0].xyz = vec3( 1.0, 0.0, 0.0 );\r\n	mat[1].xyz = vec3( 0.0, 1.0, 0.0 );\r\n	mat[2].xyz = vec3( 0.0, 0.0, 1.0 );\r\n\r\n	return mat;\r\n}\r\n\r\nvoid main(void) {\r\n	vTextureCoord = aPosition;\r\n\r\n	int corner = int(aPosition.x + aPosition.y * 2.0);\r\n	float r = radians(-uSpriteAngle);\r\n	vec2 p = vec2(uCornerX[corner] * pixelRatio, -uCornerY[corner] * pixelRatio);\r\n	vec4 position = vec4(p.x * cos(r) - p.y * sin(r), p.x * sin(r) + p.y * cos(r), 0.0, 1.0);\r\n	position.x   += uSpriteOffset.x * pixelRatio;\r\n	position.y   -= uSpriteOffset.y * pixelRatio + uVerticalBase;\r\n\r\n	// Project to camera plane\r\n	gl_Position    = uProjectionMat * Project(uModelViewMat, uSpritePosition) * position;\r\n	gl_Position.z -= 0.1;\r\n}";
+	StrEffect_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 aPosition;\r\nin vec4 aCornerX;\r\nin vec4 aCornerY;\r\nin vec4 aSpriteColor;\r\nin vec4 aPosBase;\r\nin vec4 aOffsetAngle;\r\n\r\nout vec2 vTextureCoord;\r\nout vec4 vSpriteColor;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nconst float pixelRatio = 1.0 / 35.0;\r\n\r\nmat4 Project( mat4 mat, vec3 pos) {\r\n\r\n	// xyz = x(-z)y + middle of cell (0.5)\r\n	float x =  pos.x + 0.5;\r\n	float y = -pos.z;\r\n	float z =  pos.y + 0.5;\r\n\r\n	// Matrix translation\r\n	mat[3].x += mat[0].x * x + mat[1].x * y + mat[2].x * z;\r\n	mat[3].y += mat[0].y * x + mat[1].y * y + mat[2].y * z;\r\n	mat[3].z += mat[0].z * x + mat[1].z * y + mat[2].z * z;\r\n	mat[3].w += mat[0].w * x + mat[1].w * y + mat[2].w * z;\r\n\r\n	// Spherical billboard\r\n	mat[0].xyz = vec3( 1.0, 0.0, 0.0 );\r\n	mat[1].xyz = vec3( 0.0, 1.0, 0.0 );\r\n	mat[2].xyz = vec3( 0.0, 0.0, 1.0 );\r\n\r\n	return mat;\r\n}\r\n\r\nvoid main(void) {\r\n	vTextureCoord = aPosition;\r\n	vSpriteColor = aSpriteColor;\r\n\r\n	int corner = int(aPosition.x + aPosition.y * 2.0);\r\n	float r = radians(-aOffsetAngle.z);\r\n	vec2 p = vec2(aCornerX[corner] * pixelRatio, -aCornerY[corner] * pixelRatio);\r\n	vec4 position = vec4(p.x * cos(r) - p.y * sin(r), p.x * sin(r) + p.y * cos(r), 0.0, 1.0);\r\n	position.x   += aOffsetAngle.x * pixelRatio;\r\n	position.y   -= aOffsetAngle.y * pixelRatio + aPosBase.w;\r\n\r\n	// Project to camera plane\r\n	gl_Position    = uProjectionMat * Project(uModelViewMat, aPosBase.xyz) * position;\r\n	gl_Position.z -= 0.1;\r\n}";
 }));
 // src/Renderer/Effects/StrEffect.fs?raw
 var StrEffect_default;
 var init_StrEffect$1 = __esmMin((() => {
-	StrEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform vec4 uSpriteColor;\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	fragColor = texture( uDiffuse, vTextureCoord.st ) * uSpriteColor;\r\n	if ( fragColor.a == 0.0 || (fragColor.r == 0.0 && fragColor.g == 0.0 && fragColor.b == 0.0) ) {\r\n		discard;\r\n	}\r\n\r\n	if ( uFogUse ) {\r\n		float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n		fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n	}\r\n}";
+	StrEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec4 vSpriteColor;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	fragColor = texture( uDiffuse, vTextureCoord.st ) * vSpriteColor;\r\n	if ( fragColor.a == 0.0 || (fragColor.r == 0.0 && fragColor.g == 0.0 && fragColor.b == 0.0) ) {\r\n		discard;\r\n	}\r\n\r\n	if ( uFogUse ) {\r\n		float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n	}\r\n}";
 }));
 // src/Renderer/Effects/StrEffect.js
+function flushBatch(gl) {
+	if (_batchCount$2 === 0) return;
+	gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer$2);
+	gl.bufferData(gl.ARRAY_BUFFER, _instanceData$2.subarray(0, _batchCount$2 * INSTANCE_FLOATS$2), gl.DYNAMIC_DRAW);
+	gl.blendFunc(D3DBLEND[_batchSrcAlpha], D3DBLEND[_batchDestAlpha]);
+	gl.bindTexture(gl.TEXTURE_2D, _batchMaterial);
+	if (_batchAimed) {
+		gl.disable(gl.DEPTH_TEST);
+		gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, _batchCount$2);
+		gl.enable(gl.DEPTH_TEST);
+	} else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, _batchCount$2);
+	_batchCount$2 = 0;
+	_batchMaterial = null;
+}
 /**
 * Turn a frame's four corners as StrEffect.vs would (by the frame's own angle),
 * then mirror them, turn them by the aim and tilt them, in place. The shader
@@ -218398,8 +220506,8 @@ function transformCorners(angle, aim, flipX, flipY, tilt, cornerX, cornerY) {
 		cornerY[i] = -ty;
 	}
 }
-function copyAnim(src) {
-	return {
+function copyAnimInto(src, dst) {
+	if (!dst) dst = {
 		type: src.type,
 		aniframe: src.aniframe,
 		anitype: src.anitype,
@@ -218413,6 +220521,21 @@ function copyAnim(src) {
 		uv: new Float32Array(src.uv),
 		xy: new Float32Array(src.xy)
 	};
+	else {
+		dst.type = src.type;
+		dst.aniframe = src.aniframe;
+		dst.anitype = src.anitype;
+		dst.srcalpha = src.srcalpha;
+		dst.destalpha = src.destalpha;
+		dst.mtpreset = src.mtpreset;
+		dst.delay = src.delay;
+		dst.angle = src.angle;
+		dst.color.set(src.color);
+		dst.pos.set(src.pos);
+		dst.uv.set(src.uv);
+		dst.xy.set(src.xy);
+	}
+	return dst;
 }
 /**
 * Calculate effect animation base on the keyframe structure.
@@ -218490,22 +220613,31 @@ function calculateAnimation(layer, keyIndex, result) {
 	}
 	return true;
 }
-var D3DBLEND, _program$29, _buffer$17, _spriteOffset, _cornerX, _cornerY, _modelView$1, AIM_PIVOT_X, AIM_PIVOT_Y, PIXEL_TO_WORLD_Z, anim, StrEffect;
+var D3DBLEND, _program$32, _buffer$17, INSTANCE_FLOATS$2, INSTANCE_STRIDE$2, _instanceBuffer$2, _instanceData$2, _batchCount$2, _batchMaterial, _batchSrcAlpha, _batchDestAlpha, _batchAimed, _spriteOffset, _cornerX, _cornerY, _modelView$1, AIM_PIVOT_X, AIM_PIVOT_Y, PIXEL_TO_WORLD_Z, anim, StrEffect;
 var init_StrEffect = __esmMin((() => {
 	init_StrEffect$2();
 	init_StrEffect$1();
 	init_WebGL();
 	init_Client();
 	D3DBLEND = {};
-	_program$29 = null;
+	_program$32 = null;
 	_buffer$17 = null;
+	INSTANCE_FLOATS$2 = 20;
+	INSTANCE_STRIDE$2 = 80;
+	_instanceBuffer$2 = null;
+	_instanceData$2 = new Float32Array(256 * INSTANCE_FLOATS$2);
+	_batchCount$2 = 0;
+	_batchMaterial = null;
+	_batchSrcAlpha = 0;
+	_batchDestAlpha = 0;
+	_batchAimed = false;
 	_spriteOffset = /* @__PURE__ */ new Float32Array(2);
 	_cornerX = /* @__PURE__ */ new Float32Array(4);
 	_cornerY = /* @__PURE__ */ new Float32Array(4);
 	_modelView$1 = null;
 	AIM_PIVOT_X = 320;
 	AIM_PIVOT_Y = 240;
-	PIXEL_TO_WORLD_Z = 1 / 5;
+	PIXEL_TO_WORLD_Z = .2;
 	anim = {
 		frame: 0,
 		type: 0,
@@ -218584,7 +220716,7 @@ var init_StrEffect = __esmMin((() => {
 			this.aimAngle = aim - (this.screenTurn || 0);
 			keyIndex = (tick - this.startTick) / 1e3 * strFile.fps;
 			if (this.persistent && strFile && strFile.maxKey) keyIndex = keyIndex % strFile.maxKey;
-			if (!this._lastValidAnim) this._lastValidAnim = {};
+			if (!this._lastValidAnim) this._lastValidAnim = [];
 			let anyFreshFrame = false;
 			for (i = 0; i < strFile.layernum; i++) {
 				layer = strFile.layers[i];
@@ -218593,17 +220725,27 @@ var init_StrEffect = __esmMin((() => {
 						if (layer.materials[anim.aniframe | 0]) {
 							this.renderAnimation(gl, layer.materials[anim.aniframe | 0], anim);
 							anyFreshFrame = true;
-							if (this.persistent && this.ownerEntity) this._lastValidAnim[i] = {
-								anim: copyAnim(anim),
-								material: layer.materials[anim.aniframe | 0]
-							};
+							if (this.persistent && this.ownerEntity) {
+								let cached = this._lastValidAnim[i];
+								if (!cached) {
+									cached = {
+										anim: null,
+										material: null,
+										valid: false
+									};
+									this._lastValidAnim[i] = cached;
+								}
+								cached.anim = copyAnimInto(anim, cached.anim);
+								cached.material = layer.materials[anim.aniframe | 0];
+								cached.valid = true;
+							}
 						}
-					} else if (this.persistent && this.ownerEntity && this._lastValidAnim[i]) this.renderAnimation(gl, this._lastValidAnim[i].material, this._lastValidAnim[i].anim);
+					} else if (this.persistent && this.ownerEntity && this._lastValidAnim[i] && this._lastValidAnim[i].valid) this.renderAnimation(gl, this._lastValidAnim[i].material, this._lastValidAnim[i].anim);
 				}
 			}
 			if (this.persistent && this.ownerEntity && !anyFreshFrame && strFile.maxKey > 0) {
 				this.startTick = tick;
-				this._lastValidAnim = {};
+				for (i = 0; i < this._lastValidAnim.length; i++) if (this._lastValidAnim[i]) this._lastValidAnim[i].valid = false;
 			}
 			if (keyIndex >= strFile.maxKey) this.needCleanUp = true;
 		}
@@ -218679,7 +220821,6 @@ var init_StrEffect = __esmMin((() => {
 		* @param {StrAnimation} animation object
 		*/
 		renderAnimation(gl, material, animat) {
-			const uniform = _program$29.uniform;
 			let sizeScale = 1;
 			if (this.ownerEntity) sizeScale = (this.ownerEntity.xSize + this.ownerEntity.ySize) / 2 / 5;
 			const cornerScale = sizeScale * (this.scale || 1);
@@ -218696,21 +220837,42 @@ var init_StrEffect = __esmMin((() => {
 				transformCorners(animat.angle, this.aimAngle || 0, this.flipX, this.flipY, this.tilt, _cornerX, _cornerY);
 				spriteAngle = 0;
 			}
-			gl.uniform4fv(uniform.uCornerX, _cornerX);
-			gl.uniform4fv(uniform.uCornerY, _cornerY);
 			const verticalBase = this.layout(animat, sizeScale, _spriteOffset);
-			gl.uniform4fv(uniform.uSpriteColor, animat.color);
-			gl.uniform2fv(uniform.uSpriteOffset, _spriteOffset);
-			gl.uniform1f(uniform.uVerticalBase, verticalBase);
-			gl.uniform3fv(uniform.uSpritePosition, this.position);
-			gl.uniform1f(uniform.uSpriteAngle, spriteAngle);
-			gl.blendFunc(D3DBLEND[animat.srcalpha], D3DBLEND[animat.destalpha]);
-			gl.bindTexture(gl.TEXTURE_2D, material);
-			if (this.aimed) {
-				gl.disable(gl.DEPTH_TEST);
-				gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-				gl.enable(gl.DEPTH_TEST);
-			} else gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+			const aimed = !!this.aimed;
+			if (_batchCount$2 > 0 && (_batchMaterial !== material || _batchSrcAlpha !== animat.srcalpha || _batchDestAlpha !== animat.destalpha || _batchAimed !== aimed)) flushBatch(gl);
+			if (_batchCount$2 === 0) {
+				_batchMaterial = material;
+				_batchSrcAlpha = animat.srcalpha;
+				_batchDestAlpha = animat.destalpha;
+				_batchAimed = aimed;
+			}
+			if ((_batchCount$2 + 1) * INSTANCE_FLOATS$2 > _instanceData$2.length) {
+				const next = new Float32Array(_instanceData$2.length * 2);
+				next.set(_instanceData$2);
+				_instanceData$2 = next;
+			}
+			let o = _batchCount$2 * INSTANCE_FLOATS$2;
+			_instanceData$2[o++] = _cornerX[0];
+			_instanceData$2[o++] = _cornerX[1];
+			_instanceData$2[o++] = _cornerX[2];
+			_instanceData$2[o++] = _cornerX[3];
+			_instanceData$2[o++] = _cornerY[0];
+			_instanceData$2[o++] = _cornerY[1];
+			_instanceData$2[o++] = _cornerY[2];
+			_instanceData$2[o++] = _cornerY[3];
+			_instanceData$2[o++] = animat.color[0];
+			_instanceData$2[o++] = animat.color[1];
+			_instanceData$2[o++] = animat.color[2];
+			_instanceData$2[o++] = animat.color[3];
+			_instanceData$2[o++] = this.position[0];
+			_instanceData$2[o++] = this.position[1];
+			_instanceData$2[o++] = this.position[2];
+			_instanceData$2[o++] = verticalBase;
+			_instanceData$2[o++] = _spriteOffset[0];
+			_instanceData$2[o++] = _spriteOffset[1];
+			_instanceData$2[o++] = spriteAngle;
+			_instanceData$2[o] = 0;
+			_batchCount$2++;
 		}
 		/**
 		* Initialize StrEffect
@@ -218732,7 +220894,8 @@ var init_StrEffect = __esmMin((() => {
 					1
 				]), gl.STATIC_DRAW);
 			}
-			if (!_program$29) _program$29 = WebGL_default.createShaderProgram(gl, StrEffect_default$1, StrEffect_default);
+			if (!_instanceBuffer$2) _instanceBuffer$2 = gl.createBuffer();
+			if (!_program$32) _program$32 = WebGL_default.createShaderProgram(gl, StrEffect_default$1, StrEffect_default);
 			D3DBLEND[1] = gl.ZERO;
 			D3DBLEND[2] = gl.ONE;
 			D3DBLEND[3] = gl.SRC_COLOR;
@@ -218754,13 +220917,17 @@ var init_StrEffect = __esmMin((() => {
 		* @param {object} webgl context
 		*/
 		static free(gl) {
-			if (_program$29) {
-				gl.deleteProgram(_program$29);
-				_program$29 = null;
+			if (_program$32) {
+				gl.deleteProgram(_program$32);
+				_program$32 = null;
 			}
 			if (_buffer$17) {
 				gl.deleteBuffer(_buffer$17);
 				_buffer$17 = null;
+			}
+			if (_instanceBuffer$2) {
+				gl.deleteBuffer(_instanceBuffer$2);
+				_instanceBuffer$2 = null;
 			}
 			this.ready = false;
 		}
@@ -218774,20 +220941,38 @@ var init_StrEffect = __esmMin((() => {
 		* @param {number} tick
 		*/
 		static beforeRender(gl, modelView, projection, fog, tick) {
-			const uniform = _program$29.uniform;
-			const attribute = _program$29.attribute;
+			const uniform = _program$32.uniform;
+			const attribute = _program$32.attribute;
 			_modelView$1 = modelView;
+			_batchCount$2 = 0;
+			_batchMaterial = null;
 			gl.depthMask(false);
-			gl.useProgram(_program$29);
+			gl.useProgram(_program$32);
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$17);
 			gl.vertexAttribPointer(attribute.aPosition, 2, gl.FLOAT, false, 0, 0);
+			gl.enableVertexAttribArray(attribute.aPosition);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer$2);
+			const instAttrs = [
+				"aCornerX",
+				"aCornerY",
+				"aSpriteColor",
+				"aPosBase",
+				"aOffsetAngle"
+			];
+			for (let i = 0; i < instAttrs.length; i++) {
+				const loc = attribute[instAttrs[i]];
+				if (loc !== void 0) {
+					gl.enableVertexAttribArray(loc);
+					gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, INSTANCE_STRIDE$2, i * 16);
+					gl.vertexAttribDivisor(loc, 1);
+				}
+			}
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.uniform1f(uniform.uFogNear, fog.near * 100);
 			gl.uniform1f(uniform.uFogFar, fog.far * 150);
 			gl.uniform3fv(uniform.uFogColor, fog.color);
 			gl.uniform1i(uniform.uDiffuse, 0);
-			gl.enableVertexAttribArray(attribute.aPosition);
 			gl.activeTexture(gl.TEXTURE0);
 		}
 		/**
@@ -218796,8 +220981,24 @@ var init_StrEffect = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		static afterRender(gl) {
+			flushBatch(gl);
 			gl.depthMask(true);
-			gl.disableVertexAttribArray(_program$29.attribute.aPosition);
+			const attribute = _program$32.attribute;
+			gl.disableVertexAttribArray(attribute.aPosition);
+			const instAttrs = [
+				"aCornerX",
+				"aCornerY",
+				"aSpriteColor",
+				"aPosBase",
+				"aOffsetAngle"
+			];
+			for (let i = 0; i < instAttrs.length; i++) {
+				const loc = attribute[instAttrs[i]];
+				if (loc !== void 0) {
+					gl.vertexAttribDivisor(loc, 0);
+					gl.disableVertexAttribArray(loc);
+				}
+			}
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 	};
@@ -221813,7 +224014,6 @@ var init_InventoryCommon = __esmMin((() => {
 	init_Enchant();
 	init_Mail$1();
 	init_WriteRodex();
-	init_TouchDrag();
 	init_InventoryItemTransfer();
 }));
 // src/UI/Components/Inventory/InventoryV0/InventoryV0.js
@@ -223483,15 +225683,12 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 				if (SwitchEquip_default.ui) {
 					const switchHost = SwitchEquip_default._host || SwitchEquip_default.ui;
 					switchUIopen = switchHost.style ? switchHost.style.display !== "none" : false;
-					if (switchHost.style) switchHost.style.display = "none";
+					SwitchEquip_default.setVisible(false);
 				}
 				const switchBtn = root.querySelector(".switch_equip");
 				if (switchBtn) switchBtn.style.display = "none";
 			} else {
-				if (SwitchEquip_default.ui && switchUIopen) {
-					const switchHost = SwitchEquip_default._host || SwitchEquip_default.ui;
-					if (switchHost.style) switchHost.style.display = "";
-				}
+				if (SwitchEquip_default.ui && switchUIopen) SwitchEquip_default.setVisible(true);
 				const switchBtn = root.querySelector(".switch_equip");
 				if (switchBtn) switchBtn.style.display = "";
 			}
@@ -223556,15 +225753,13 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 		if (Component.getRoot().querySelector("canvas") && this._host.style.display !== "none") Renderer.render(renderCharacter);
 		if (switchEquip) {
 			SwitchEquip_default.append(switchappend);
-			if (SwitchEquip_default.ui) {
-				const switchHost = SwitchEquip_default._host || SwitchEquip_default.ui;
-				if (switchHost.style) switchHost.style.display = "none";
-			}
+			SwitchEquip_default.setVisible(false);
 		}
 	};
 	Component.onRemove = function onRemove() {
 		if (UIVersionManager.getEquipmentVersion() > 0 && _btnLevelUp && _btnLevelUp.parentNode) _btnLevelUp.remove();
 		Renderer.stop(renderCharacter);
+		if (switchEquip && SwitchEquip_default.ui) SwitchEquip_default.setVisible(false);
 		_list = {};
 		const root = Component.getRoot();
 		root.querySelectorAll(".col1, .col3, .ammo").forEach((el) => {
@@ -228849,16 +231044,9 @@ end
 			};
 			const directPattern = /\b(require|dofile|loadfile)\s*(?:\(\s*(['"])([^'"\r\n]+)\2\s*\)|(['"])([^'"\r\n]+)\4|\(\s*\[\[([^\]]+)\]\s*\]\s*\)|\[\[([^\]]+)\]\])/g;
 			let match;
-			while ((match = directPattern.exec(withoutComments)) !== null) {
-				const fnType = match[1];
-				addDep(fnType, match[3] || match[5] || match[6] || match[7]);
-			}
+			while ((match = directPattern.exec(withoutComments)) !== null) addDep(match[1], match[3] || match[5] || match[6] || match[7]);
 			const pcallPattern = /\bpcall\s*\(\s*(require|dofile|loadfile)\s*,\s*(['"])([^'"\r\n]+)\2\s*\)/g;
-			while ((match = pcallPattern.exec(withoutComments)) !== null) {
-				const fnType = match[1];
-				const target = match[3];
-				addDep(fnType, target);
-			}
+			while ((match = pcallPattern.exec(withoutComments)) !== null) addDep(match[1], match[3]);
 			return dependencies;
 		}
 		/**
@@ -229080,6 +231268,7 @@ var init_liblua5_1 = __esmMin((() => {
 }));
 // node_modules/lodash/lodash.js
 var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) => {
+	var define;
 	/**
 	* @license
 	* Lodash <https://lodash.com/>
@@ -229116,9 +231305,9 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 		/** Used to indicate the type of lazy iteratees. */
 		var LAZY_FILTER_FLAG = 1, LAZY_MAP_FLAG = 2, LAZY_WHILE_FLAG = 3;
 		/** Used as references for various `Number` constants. */
-		var INFINITY = 1 / 0, MAX_SAFE_INTEGER = 9007199254740991, MAX_INTEGER = 17976931348623157e292, NAN = NaN;
+		var INFINITY = 1 / 0, MAX_SAFE_INTEGER = 0x1fffffffffffff, MAX_INTEGER = 17976931348623157e292, NAN = NaN;
 		/** Used as references for the maximum length and index of an array. */
-		var MAX_ARRAY_LENGTH = 4294967295, MAX_ARRAY_INDEX = MAX_ARRAY_LENGTH - 1, HALF_MAX_ARRAY_LENGTH = MAX_ARRAY_LENGTH >>> 1;
+		var MAX_ARRAY_LENGTH = 0xffffffff, MAX_ARRAY_INDEX = MAX_ARRAY_LENGTH - 1, HALF_MAX_ARRAY_LENGTH = MAX_ARRAY_LENGTH >>> 1;
 		/** Used to associate wrap methods with their bit flags. */
 		var wrapFlags = [
 			["ary", WRAP_ARY_FLAG],
@@ -231624,7 +233813,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 			* @returns {Array} Returns the new array of shared values.
 			*/
 			function baseIntersection(arrays, iteratee, comparator) {
-				var includes = comparator ? arrayIncludesWith : arrayIncludes, length = arrays[0].length, othLength = arrays.length, othIndex = othLength, caches = Array(othLength), maxLength = Infinity, result = [];
+				var includes = comparator ? arrayIncludesWith : arrayIncludes, length = arrays[0].length, othLength = arrays.length, othIndex = othLength, caches = Array(othLength), maxLength = 1e400, result = [];
 				while (othIndex--) {
 					var array = arrays[othIndex];
 					if (othIndex && iteratee) array = arrayMap(array, baseUnary(iteratee));
@@ -232438,7 +234627,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 				if (isArray(value)) return arrayMap(value, baseToString) + "";
 				if (isSymbol(value)) return symbolToString ? symbolToString.call(value) : "";
 				var result = value + "";
-				return result == "0" && 1 / value == -Infinity ? "-0" : result;
+				return result == "0" && 1 / value == -1e400 ? "-0" : result;
 			}
 			/**
 			* The base implementation of `_.uniqBy` without support for iteratee shorthands.
@@ -234311,7 +236500,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 			function toKey(value) {
 				if (typeof value == "string" || isSymbol(value)) return value;
 				var result = value + "";
-				return result == "0" && 1 / value == -Infinity ? "-0" : result;
+				return result == "0" && 1 / value == -1e400 ? "-0" : result;
 			}
 			/**
 			* Converts `func` to its source code.
@@ -239388,7 +241577,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 			function toFinite(value) {
 				if (!value) return value === 0 ? value : 0;
 				value = toNumber(value);
-				if (value === INFINITY || value === -Infinity) return (value < 0 ? -1 : 1) * MAX_INTEGER;
+				if (value === INFINITY || value === -1e400) return (value < 0 ? -1 : 1) * MAX_INTEGER;
 				return value === value ? value : 0;
 			}
 			/**
@@ -244089,10 +246278,10 @@ var init_wasmoon_lua5_1 = __esmMin((() => {
 				namewhat,
 				what,
 				source,
-				currentline: currentline === 4294967295 ? "?" : currentline,
+				currentline: currentline === 0xffffffff ? "?" : currentline,
 				nups,
-				linedefined: linedefined === 4294967295 ? "?" : linedefined,
-				lastlinedefined: lastlinedefined === 4294967295 ? "?" : lastlinedefined,
+				linedefined: linedefined === 0xffffffff ? "?" : linedefined,
+				lastlinedefined: lastlinedefined === 0xffffffff ? "?" : lastlinedefined,
 				short_src,
 				i_ci
 			};
@@ -244918,8 +247107,8 @@ var init_wasmoon_lua5_1 = __esmMin((() => {
 					var a = za();
 					0 == a && (a += 4);
 					var b = G[a >> 2], c = G[a + 4 >> 2];
-					34821223 == b && 2310721022 == c || g(`Stack overflow! Stack cookie has been overwritten at ${Aa(a)}, expected hex dwords 0x89BACDFE and 0x2135467, but received ${Aa(c)} ${Aa(b)}`);
-					1668509029 != G[0] && g("Runtime error: The application has corrupted its heap memory area (address zero)!");
+					34821223 == b && 0x89bacdfe == c || g(`Stack overflow! Stack cookie has been overwritten at ${Aa(a)}, expected hex dwords 0x89BACDFE and 0x2135467, but received ${Aa(c)} ${Aa(b)}`);
+					0x63736d65 != G[0] && g("Runtime error: The application has corrupted its heap memory area (address zero)!");
 				}
 			}
 			var Ba = /* @__PURE__ */ new Int16Array(1), Ca = new Int8Array(Ba.buffer);
@@ -247033,7 +249222,7 @@ var init_wasmoon_lua5_1 = __esmMin((() => {
 					return a ? -52 : 0;
 				},
 				_emscripten_throw_longjmp: () => {
-					throw Infinity;
+					throw 1e400;
 				},
 				_gmtime_js: function(a, b, c) {
 					a = Tb(a, b);
@@ -247100,13 +249289,13 @@ var init_wasmoon_lua5_1 = __esmMin((() => {
 					var b = ta.length;
 					a >>>= 0;
 					u(a > b);
-					if (2147483648 < a) return z(`Cannot enlarge memory, requested ${a} bytes, but the limit is 2147483648 bytes!`), !1;
+					if (0x80000000 < a) return z(`Cannot enlarge memory, requested ${a} bytes, but the limit is 2147483648 bytes!`), !1;
 					for (var c = 1; 4 >= c; c *= 2) {
 						var d = b * (1 + .2 / c);
-						d = Math.min(d, a + 100663296);
+						d = Math.min(d, a + 0x6000000);
 						var f = Math;
 						d = Math.max(a, d);
-						f = f.min.call(f, 2147483648, d + (65536 - d % 65536) % 65536);
+						f = f.min.call(f, 0x80000000, d + (65536 - d % 65536) % 65536);
 						a: {
 							d = f;
 							var h = ra.buffer, m = (d - h.byteLength + 65535) / 65536;
@@ -247731,8 +249920,8 @@ var init_wasmoon_lua5_1 = __esmMin((() => {
 					u(0 == (a & 3));
 					0 == a && (a += 4);
 					G[a >> 2] = 34821223;
-					G[a + 4 >> 2] = 2310721022;
-					G[0] = 1668509029;
+					G[a + 4 >> 2] = 0x89bacdfe;
+					G[0] = 0x63736d65;
 					if (e.preRun) for ("function" == typeof e.preRun && (e.preRun = [e.preRun]); e.preRun.length;) a = e.preRun.shift(), Da.unshift(a);
 					for (; 0 < Da.length;) Da.shift()(e);
 					if (!(0 < Ha)) {
@@ -250074,7 +252263,7 @@ var init_SnowWeather = __esmMin((() => {
 			if (!spr || !act) return;
 			this.spr = spr;
 			this.act = act;
-			let remaining = Infinity;
+			let remaining = 1e400;
 			if (this.endTick > 0) {
 				remaining = this.endTick - tick;
 				if (remaining <= 0) {
@@ -250312,7 +252501,7 @@ var init_SakuraWeatherEffect = __esmMin((() => {
 			const spr = Client.loadFile(path + ".spr", null, null, { to_rgba: true });
 			const act = Client.loadFile(path + ".act");
 			if (!spr || !act) return;
-			let remaining = Infinity;
+			let remaining = 1e400;
 			if (this.endTick > 0) {
 				remaining = this.endTick - tick;
 				if (remaining <= 0) {
@@ -250611,8 +252800,1624 @@ var init_PokJukWeatherEffect = __esmMin((() => {
 		}
 	};
 }));
+// src/DB/Effects/WeatherEffect.js
+function toRgbArray(color) {
+	const arr = Array.isArray(color) ? color : color && typeof color === "object" ? Object.values(color) : null;
+	if (!arr || arr.length < 3) return [
+		255,
+		255,
+		255
+	];
+	return [
+		Number(arr[0]) || 0,
+		Number(arr[1]) || 0,
+		Number(arr[2]) || 0
+	];
+}
+function toList(value) {
+	if (Array.isArray(value)) return value;
+	if (value && typeof value === "object") return Object.keys(value).sort((a, b) => Number(a) - Number(b)).map((k) => value[k]);
+	return [];
+}
+/**
+* Build a Cloud_Effect layer object with the shared MapSkyData defaults.
+*
+* @param {object} params
+* @returns {object}
+*/
+function makeCloudLayer(params) {
+	return {
+		Num: Number(params.Num) || 0,
+		CullDist: params.CullDist !== void 0 ? Number(params.CullDist) : 130,
+		Color: toRgbArray(params.Color),
+		Size: Number(params.Size) || 0,
+		Size_Extra: Number(params.Size_Extra) || 0,
+		Expand_Rate: params.Expand_Rate !== void 0 ? Number(params.Expand_Rate) : .05,
+		Alpha_Inc_Time: params.Alpha_Inc_Time !== void 0 ? Number(params.Alpha_Inc_Time) : 80,
+		Alpha_Inc_Time_Extra: params.Alpha_Inc_Time_Extra !== void 0 ? Number(params.Alpha_Inc_Time_Extra) : 50,
+		Alpha_Inc_Speed: params.Alpha_Inc_Speed !== void 0 ? Number(params.Alpha_Inc_Speed) : 1,
+		Alpha_Dec_Time: params.Alpha_Dec_Time !== void 0 ? Number(params.Alpha_Dec_Time) : 300,
+		Alpha_Dec_Time_Extra: params.Alpha_Dec_Time_Extra !== void 0 ? Number(params.Alpha_Dec_Time_Extra) : 200,
+		Alpha_Dec_Speed: params.Alpha_Dec_Speed !== void 0 ? Number(params.Alpha_Dec_Speed) : .5,
+		Height: Number(params.Height) || 0,
+		Height_Extra: params.Height_Extra !== void 0 ? Number(params.Height_Extra) : 0
+	};
+}
+/**
+* Build the recurring 2-layer dark-night cloud configuration.
+*
+* @param {number[]} color1
+* @param {number} height1
+* @param {number} height2
+* @returns {Array<object>}
+*/
+function darkNightClouds(color1 = [
+	24,
+	16,
+	43
+], height1 = 50, height2 = 50) {
+	return [makeCloudLayer({
+		Num: 400,
+		CullDist: 400,
+		Color: color1,
+		Size: 20,
+		Size_Extra: 20,
+		Height: height1
+	}), makeCloudLayer({
+		Num: 200,
+		CullDist: 400,
+		Color: [
+			13,
+			22,
+			35
+		],
+		Size: 25,
+		Size_Extra: 20,
+		Height: height2
+	})];
+}
+/**
+* Build the recurring 1-layer white daytime cloud configuration.
+*
+* @param {number} height
+* @returns {Array<object>}
+*/
+function whiteSkyClouds(height) {
+	return [makeCloudLayer({
+		Num: 500,
+		CullDist: 200,
+		Color: [
+			255,
+			255,
+			255
+		],
+		Size: 20,
+		Size_Extra: 20,
+		Height: height,
+		Height_Extra: 10
+	})];
+}
+function normalizeSkyEntry(rawEntry) {
+	if (!rawEntry || typeof rawEntry !== "object") return null;
+	const entry = {};
+	if (rawEntry.BG_Color !== void 0) entry.BG_Color = toRgbArray(rawEntry.BG_Color);
+	if (rawEntry.Star_Effect !== void 0) entry.Star_Effect = Boolean(rawEntry.Star_Effect);
+	if (rawEntry.BG_Fog !== void 0) entry.BG_Fog = Boolean(rawEntry.BG_Fog);
+	if (rawEntry.Old_Cloud_Effect !== void 0) entry.Old_Cloud_Effect = toList(rawEntry.Old_Cloud_Effect).map((v) => Number(v)).filter((v) => !Number.isNaN(v));
+	if (rawEntry.Cloud_Effect !== void 0) entry.Cloud_Effect = toList(rawEntry.Cloud_Effect).filter((layer) => layer && typeof layer === "object").map((layer) => makeCloudLayer(layer));
+	return entry;
+}
+/**
+* Reset Weather.sky in-place to the built-in defaults (single source of truth).
+*/
+function resetMapSkyData() {
+	for (const key of Object.keys(Weather.sky)) delete Weather.sky[key];
+	for (const [key, entry] of Object.entries(DEFAULT_SKY)) Weather.sky[key] = normalizeSkyEntry(entry);
+}
+/**
+* Merge parsed Lua MapSkyData entries into Weather.sky in-place (adding or replacing keys),
+* so every module importing WeatherEffect.js shares the same single source of truth.
+*
+* @param {object|null} luaTable
+*/
+function mergeMapSkyData(luaTable) {
+	if (!luaTable || typeof luaTable !== "object") return;
+	for (const [rawKey, rawEntry] of Object.entries(luaTable)) {
+		const mapKey = String(rawKey).trim().replace(/\.gat$/i, ".rsw").toLowerCase();
+		if (!mapKey) continue;
+		const normalized = normalizeSkyEntry(rawEntry);
+		if (normalized) Weather.sky[mapKey] = normalized;
+	}
+}
+var WEATHER_EFFECT, DEFAULT_SKY, Weather;
+var init_WeatherEffect = __esmMin((() => {
+	WEATHER_EFFECT = {
+		CLOUD: 0,
+		CLOUD2: 1,
+		CLOUD3: 2,
+		CLOUD4: 3,
+		CLOUD5: 4,
+		CLOUD6: 5,
+		CLOUD7: 7,
+		CLOUD8: 8,
+		STARS: 9,
+		CLOUD10: 10,
+		CN_METEOR: 11,
+		HAMMER_OF_GOD: 15
+	};
+	DEFAULT_SKY = {
+		"uknw_ruin2.rsw": {
+			BG_Color: [
+				140,
+				60,
+				50
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: [makeCloudLayer({
+				Num: 400,
+				CullDist: 400,
+				Color: [
+					150,
+					90,
+					60
+				],
+				Size: 30,
+				Size_Extra: 30,
+				Height: 80
+			}), makeCloudLayer({
+				Num: 200,
+				CullDist: 400,
+				Color: [
+					160,
+					100,
+					90
+				],
+				Size: 30,
+				Size_Extra: 30,
+				Height: 50
+			})]
+		},
+		"ch1_sf02.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: true,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds([
+				24,
+				16,
+				42
+			])
+		},
+		"uknw_ruin.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: true,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"1@ch1a.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: [makeCloudLayer({
+				Num: 400,
+				CullDist: 400,
+				Color: [
+					24,
+					16,
+					43
+				],
+				Size: 20,
+				Size_Extra: 20,
+				Height: 80,
+				Height_Extra: 10
+			})]
+		},
+		"ygg_edge.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: whiteSkyClouds(270)
+		},
+		"moc_akhet.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: true,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"jor_crk_p.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: true,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"jor_crk.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: true,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"t_garden.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: true,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"bl_depth1.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds([
+				24,
+				16,
+				43
+			], 80, 90)
+		},
+		"bl_depth2.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"1@twas.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"1@twbs.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"hero_tra.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: whiteSkyClouds(40)
+		},
+		"herosria.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"hero_ent3.rsw": {
+			BG_Color: [
+				7,
+				7,
+				24
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: darkNightClouds()
+		},
+		"hero_out1.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: whiteSkyClouds(40)
+		},
+		"hero_lb.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: whiteSkyClouds(40)
+		},
+		"1@exhn.rsw": {
+			BG_Color: [
+				18,
+				18,
+				30
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: [makeCloudLayer({
+				Num: 1e3,
+				CullDist: 400,
+				Color: [
+					30,
+					30,
+					80
+				],
+				Size: 20,
+				Size_Extra: 20,
+				Height: 100
+			})]
+		},
+		"1@exds.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: whiteSkyClouds(40)
+		},
+		"2@exds.rsw": {
+			BG_Color: [
+				18,
+				18,
+				30
+			],
+			Star_Effect: false,
+			BG_Fog: true,
+			Cloud_Effect: [makeCloudLayer({
+				Num: 400,
+				CullDist: 400,
+				Color: [
+					60,
+					60,
+					75
+				],
+				Size: 20,
+				Size_Extra: 20,
+				Height: 50
+			}), makeCloudLayer({
+				Num: 200,
+				CullDist: 400,
+				Color: [
+					80,
+					80,
+					95
+				],
+				Size: 25,
+				Size_Extra: 20,
+				Height: 50
+			})]
+		},
+		"yuno.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"valkyrie.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"rwc01.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"himinn.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"airplane.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [4]
+		},
+		"airplane_01.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [4]
+		},
+		"sch_gld.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"bat_fild02.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"gld2_ald.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"que_qsch01.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qsch02.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qsch03.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qsch04.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qsch05.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qaru01.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qaru02.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qaru03.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qaru04.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"que_qaru05.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"bat_b01.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"bat_b02.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"bat_b03.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"bat_b04.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"bat_b05.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"2009rwc_03.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"2009rwc_07.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"air_evt.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"1@pdb.rsw": {
+			BG_Color: [
+				153,
+				204,
+				255
+			],
+			Old_Cloud_Effect: [2]
+		},
+		"gonryun.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"gon_dun02.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"ra_temsky.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"que_temsky.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"sky1.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"defence02.rsw": { BG_Color: [
+			102,
+			153,
+			204
+		] },
+		"1@def02.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"1@dth1.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"1@colo.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"1@air1.rsw": {
+			BG_Color: [
+				102,
+				153,
+				204
+			],
+			Old_Cloud_Effect: [1]
+		},
+		"thana_boss.rsw": {
+			BG_Color: [
+				224,
+				213,
+				194
+			],
+			Old_Cloud_Effect: [5]
+		},
+		"1@tnm2.rsw": {
+			BG_Color: [
+				224,
+				213,
+				194
+			],
+			Old_Cloud_Effect: [5]
+		},
+		"8@thts.rsw": {
+			BG_Color: [
+				224,
+				213,
+				194
+			],
+			Old_Cloud_Effect: [5]
+		},
+		"1@mist.rsw": {
+			BG_Color: [
+				41,
+				0,
+				134
+			],
+			Star_Effect: true
+		},
+		"bif_dun01.rsw": {
+			BG_Color: [
+				41,
+				0,
+				134
+			],
+			Star_Effect: true
+		},
+		"bif_fild01.rsw": {
+			BG_Color: [
+				15,
+				58,
+				147
+			],
+			Star_Effect: true
+		},
+		"1@dth3.rsw": {
+			BG_Color: [
+				15,
+				15,
+				98
+			],
+			Old_Cloud_Effect: [1],
+			Star_Effect: true
+		},
+		"1@air2.rsw": {
+			BG_Color: [
+				15,
+				15,
+				98
+			],
+			Old_Cloud_Effect: [1],
+			Star_Effect: true
+		},
+		"ecl_fild01.rsw": {
+			BG_Color: [
+				6,
+				21,
+				35
+			],
+			Star_Effect: true
+		},
+		"dali.rsw": {
+			BG_Color: [
+				6,
+				21,
+				35
+			],
+			Star_Effect: true
+		},
+		"dali02.rsw": {
+			BG_Color: [
+				6,
+				21,
+				35
+			],
+			Star_Effect: true
+		},
+		"1@infi.rsw": {
+			BG_Color: [
+				6,
+				21,
+				35
+			],
+			Star_Effect: true
+		},
+		"bif_fild02.rsw": {
+			BG_Color: [
+				19,
+				0,
+				59
+			],
+			Star_Effect: true
+		},
+		"1@dth2.rsw": {
+			BG_Color: [
+				255,
+				170,
+				70
+			],
+			Old_Cloud_Effect: [1],
+			Star_Effect: true
+		},
+		"5@tower.rsw": {
+			BG_Color: [
+				51,
+				0,
+				51
+			],
+			Old_Cloud_Effect: [8]
+		},
+		"t_crack.rsw": {
+			BG_Color: [
+				23,
+				42,
+				72
+			],
+			Old_Cloud_Effect: [11],
+			Star_Effect: true
+		},
+		"1@eom.rsw": {
+			BG_Color: [
+				25,
+				10,
+				8
+			],
+			Old_Cloud_Effect: [10]
+		},
+		"1@sthd.rsw": {
+			BG_Color: [
+				25,
+				10,
+				8
+			],
+			Old_Cloud_Effect: [10]
+		},
+		"gef_fild07.rsw": { Old_Cloud_Effect: [0] },
+		"mjolnir_01.rsw": { Old_Cloud_Effect: [0] },
+		"einbroch.rsw": { Old_Cloud_Effect: [3] },
+		"moc_fild22.rsw": { Old_Cloud_Effect: [5] },
+		"moc_fild22b.rsw": { Old_Cloud_Effect: [5] },
+		"d_mond03.rsw": { Star_Effect: true },
+		"first_sp.rsw": { Old_Cloud_Effect: [15] },
+		"6@tower.rsw": { Old_Cloud_Effect: [7] }
+	};
+	Weather = {
+		sky: {},
+		effects: {}
+	};
+	resetMapSkyData();
+	Weather.effects["xmas.rsw"] = { weather: "snow" };
+	Weather.effects["comodo.rsw"] = { weather: "fireworks" };
+}));
+// src/Renderer/Effects/SkySim.js
+/**
+* Integer random in [0, range - 1], matching ClampedRandom(int range).
+*
+* @param {number} range
+* @param {function(): number} [rng]
+* @returns {number}
+*/
+function clampedRandom(range, rng = Math.random) {
+	const n = range | 0;
+	if (n <= 0) return 0;
+	const val = Math.floor(rng() * n);
+	return val >= 0 ? val < n ? val : n - 1 : 0;
+}
+/**
+* Normalize a map name the same way as ScriptMapName() in File/MapName.cpp.
+* Converts .gat -> .rsw, lowercases, and strips 3-digit instance prefixes
+* (e.g. "0011@ch1a.rsw" -> "1@ch1a.rsw").
+*
+* @param {string} mapName
+* @returns {string}
+*/
+function scriptMapName(mapName) {
+	if (!mapName) return "";
+	let name = String(mapName).trim().replace(/\.gat$/i, ".rsw").toLowerCase();
+	const marker = name.lastIndexOf("@");
+	if (marker >= 4) name = name.slice(0, marker - 4) + name.slice(marker - 1);
+	return name;
+}
+/**
+* Blend background clear color with fog color (CRenderer::BlendColor).
+*
+* @param {number[]} baseColor - normalized [r, g, b]
+* @param {Float32Array|number[]} fogColor - normalized [r, g, b]
+* @param {number} fogAlpha - normalized [0..1]
+* @param {Float32Array|number[]} [out]
+* @returns {Float32Array|number[]}
+*/
+function blendBackgroundColor(baseColor, fogColor, fogAlpha, out = /* @__PURE__ */ new Float32Array(4)) {
+	const alpha = Math.max(0, Math.min(1, fogAlpha || 0));
+	const inverse = 1 - alpha;
+	out[0] = baseColor[0] * inverse + fogColor[0] * alpha;
+	out[1] = baseColor[1] * inverse + fogColor[1] * alpha;
+	out[2] = baseColor[2] * inverse + fogColor[2] * alpha;
+	out[3] = 1;
+	return out;
+}
+/**
+* Step a drifting angle and target in [0, 359] (CCloud::Drift / PrimFieldFireflies).
+*
+* @param {number} angle
+* @param {number} target
+* @param {function(): number} rng
+* @returns {[number, number]}
+*/
+function stepDrift(angle, target, rng) {
+	let a = angle;
+	let t = target;
+	if (t > a) {
+		a = Math.min(359, a + 1);
+		if (t < a) t = clampedRandom(a, rng);
+	} else {
+		a = Math.max(0, a - 1);
+		if (t >= a) t = 359 - clampedRandom(a, rng);
+	}
+	return [a, t];
+}
+/**
+* Reset a single CCloud particle (CCloud::ResetParticles).
+*
+* @param {object} cloud
+* @param {function(): number} [rng]
+*/
+function resetMapCloud(cloud, rng = Math.random) {
+	cloud.driftX = clampedRandom(360, rng);
+	cloud.driftTargetX = clampedRandom(360, rng);
+	cloud.driftZ = clampedRandom(360, rng);
+	cloud.driftTargetZ = clampedRandom(360, rng);
+	cloud.phase = clampedRandom(360, rng);
+	cloud.alpha = 0;
+	cloud.baseScale = cloud.scaleBase + clampedRandom(cloud.scaleRange, rng);
+	cloud.scale = cloud.baseScale;
+	cloud.fadeInEnd = cloud.fadeInBase + clampedRandom(cloud.fadeInRange, rng);
+	cloud.fadeOutStart = cloud.fadeOutBase + clampedRandom(cloud.fadeOutRange, rng);
+	cloud.elapsedFrames = 0;
+	cloud.offsetX = clampedRandom(cloud.offsetRangeX, rng);
+	cloud.offsetY = clampedRandom(cloud.offsetRangeY, rng);
+	cloud.offsetZ = clampedRandom(cloud.offsetRangeZ, rng);
+	cloud.texture = MAP_CLOUD_TEXTURES[clampedRandom(4, rng)];
+}
+/**
+* Create all CCloud particles for a map's Cloud_Effect layers
+* (CMapSkyMgr::CreateClouds in MapSkyMgr.cpp).
+*
+* @param {Array<object>} layers - Cloud_Effect array from MapSkyData
+* @param {number} mapWidthCells - terrain width in GAT cells
+* @param {number} mapHeightCells - terrain height in GAT cells
+* @param {function(): number} [rng]
+* @returns {Array<object>}
+*/
+function createMapClouds(layers, mapWidthCells, mapHeightCells, rng = Math.random) {
+	const clouds = [];
+	if (!Array.isArray(layers) || !layers.length) return clouds;
+	const mapWidth = Math.max(1, mapWidthCells) * 5;
+	const mapHeight = Math.max(1, mapHeightCells) * 5;
+	for (let l = 0; l < layers.length; l++) {
+		const layer = layers[l];
+		const count = layer.Num | 0;
+		const spanX = mapWidth / (count + 1);
+		const spanZ = mapHeight / (count + 1);
+		const halfW = Math.trunc(mapWidth * .5);
+		const halfH = Math.trunc(mapHeight * .5);
+		for (let i = 0; i < count; i++) {
+			const signX = clampedRandom(2, rng);
+			const offX = clampedRandom(halfW, rng);
+			const baseX = (1 - 2 * signX) * offX;
+			const signZ = clampedRandom(2, rng);
+			const offZ = clampedRandom(halfH, rng);
+			const baseZ = (1 - 2 * signZ) * offZ;
+			const cloud = {
+				baseX,
+				baseY: layer.Height,
+				baseZ,
+				range: layer.CullDist ?? 130,
+				r: layer.Color[0] / 255,
+				g: layer.Color[1] / 255,
+				b: layer.Color[2] / 255,
+				scaleBase: layer.Size,
+				scaleRange: layer.Size_Extra,
+				scaleAmplitude: layer.Expand_Rate,
+				fadeInBase: layer.Alpha_Inc_Time,
+				fadeInRange: layer.Alpha_Inc_Time_Extra,
+				fadeInStep: layer.Alpha_Inc_Speed,
+				fadeOutBase: layer.Alpha_Dec_Time,
+				fadeOutRange: layer.Alpha_Dec_Time_Extra,
+				fadeOutStep: layer.Alpha_Dec_Speed,
+				offsetRangeX: spanX,
+				offsetRangeY: layer.Height_Extra,
+				offsetRangeZ: spanZ,
+				driftX: 0,
+				driftTargetX: 0,
+				driftZ: 0,
+				driftTargetZ: 0,
+				phase: 0,
+				baseScale: layer.Size,
+				scale: layer.Size,
+				alpha: 0,
+				fadeInEnd: 0,
+				fadeOutStart: 0,
+				elapsedFrames: 0,
+				offsetX: 0,
+				offsetY: 0,
+				offsetZ: 0,
+				texture: "cloud1"
+			};
+			resetMapCloud(cloud, rng);
+			clouds.push(cloud);
+		}
+	}
+	return clouds;
+}
+/**
+* Advance one CCloud particle by one 60 Hz tick (CCloud::OnProcess).
+*
+* @param {object} cloud
+* @param {function(): number} [rng]
+*/
+function stepMapCloud(cloud, rng = Math.random) {
+	if (cloud.elapsedFrames < cloud.fadeInEnd) cloud.alpha = Math.min(cloud.alpha + cloud.fadeInStep, 255);
+	else if (cloud.elapsedFrames > cloud.fadeOutStart) {
+		cloud.alpha -= cloud.fadeOutStep;
+		if (cloud.alpha <= 0) {
+			resetMapCloud(cloud, rng);
+			return;
+		}
+	}
+	const [dx, tx] = stepDrift(cloud.driftX, cloud.driftTargetX, rng);
+	cloud.driftX = dx;
+	cloud.driftTargetX = tx;
+	const [dz, tz] = stepDrift(cloud.driftZ, cloud.driftTargetZ, rng);
+	cloud.driftZ = dz;
+	cloud.driftTargetZ = tz;
+	cloud.offsetX += SIN_TABLE$1[dx] * .05;
+	cloud.offsetZ += SIN_TABLE$1[dz] * .05;
+	cloud.phase = (cloud.phase + 1) % 360;
+	cloud.scale = cloud.baseScale * cloud.scaleAmplitude * SIN_TABLE$1[cloud.phase] + cloud.baseScale;
+	cloud.elapsedFrames++;
+}
+/**
+* Distance check matching CEffect::InRange (compared against CullDist in client units).
+*
+* @param {object} cloud
+* @param {number} playerClientX
+* @param {number} playerClientY
+* @param {number} playerClientZ
+* @returns {boolean}
+*/
+function isMapCloudInRange(cloud, playerClientX, playerClientY, playerClientZ) {
+	const dx = playerClientX - (cloud.baseX + cloud.offsetX);
+	const dy = playerClientY - (cloud.baseY + cloud.offsetY);
+	const dz = playerClientZ - (cloud.baseZ + cloud.offsetZ);
+	return dx * dx + dy * dy + dz * dz < cloud.range * cloud.range;
+}
+/**
+* Return the CRagEffect::SkyCloud sub-kind list and prim count for a WeatherEffectKind.
+*
+* @param {number} kind - WEATHER_EFFECT value
+* @returns {Array<{ subKind: number, primCount: number }>}
+*/
+function getSkyCloudSpawns(kind) {
+	switch (kind) {
+		case WEATHER_EFFECT.CLOUD: return [{
+			subKind: 0,
+			primCount: 40
+		}];
+		case WEATHER_EFFECT.CLOUD2: return [{
+			subKind: 1,
+			primCount: 60
+		}];
+		case WEATHER_EFFECT.CLOUD3: return [{
+			subKind: 2,
+			primCount: 40
+		}];
+		case WEATHER_EFFECT.CLOUD4: return [{
+			subKind: 3,
+			primCount: 80
+		}];
+		case WEATHER_EFFECT.CLOUD5: return [{
+			subKind: 4,
+			primCount: 80
+		}];
+		case WEATHER_EFFECT.CLOUD6: return [{
+			subKind: 5,
+			primCount: 80
+		}];
+		case WEATHER_EFFECT.CLOUD7: return [{
+			subKind: 7,
+			primCount: 80
+		}];
+		case WEATHER_EFFECT.CLOUD8: return [{
+			subKind: 8,
+			primCount: 80
+		}];
+		case WEATHER_EFFECT.STARS: return [{
+			subKind: 9,
+			primCount: 65
+		}];
+		case WEATHER_EFFECT.CLOUD10: return [{
+			subKind: 5,
+			primCount: 30
+		}];
+		case WEATHER_EFFECT.CN_METEOR: return [
+			{
+				subKind: 11,
+				primCount: 40
+			},
+			{
+				subKind: 12,
+				primCount: 40
+			},
+			{
+				subKind: 13,
+				primCount: 40
+			},
+			{
+				subKind: 14,
+				primCount: 40
+			}
+		];
+		case WEATHER_EFFECT.HAMMER_OF_GOD: return [{
+			subKind: 15,
+			primCount: 65
+		}];
+		default: return [];
+	}
+}
+/**
+* Visual & behavioral profile for each SkyCloud sub-kind (RagEffect.cpp + EffectPrimitiveRendering.cpp).
+*
+* @param {number} subKind
+* @returns {object}
+*/
+function getSkyCloudProfile(subKind) {
+	switch (subKind) {
+		case 0: return {
+			color: [
+				1,
+				1,
+				1
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 2,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 2: return {
+			color: [
+				1,
+				1,
+				1
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 2,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 3: return {
+			color: [
+				252 / 255,
+				171 / 255,
+				143 / 255
+			],
+			additive: false,
+			animated: false,
+			textures: FOG_TEXTURES,
+			alphaInc: 1,
+			alphaEnd: 170,
+			driftX: .015,
+			driftZ: .015,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 4: return {
+			color: [
+				1,
+				1,
+				1
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 3,
+			alphaEnd: 80,
+			driftX: .2,
+			driftZ: .05,
+			unidirectionalX: true,
+			yOffset: 0
+		};
+		case 5: return {
+			color: [
+				94 / 255,
+				0,
+				0
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 2,
+			alphaEnd: 80,
+			driftX: .035,
+			driftZ: .035,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 7: return {
+			color: [
+				0,
+				0,
+				0
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 3,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 8: return {
+			color: [
+				1,
+				180 / 255,
+				180 / 255
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 3,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 9: return {
+			color: [
+				1,
+				1,
+				1
+			],
+			additive: true,
+			animated: true,
+			textures: STAR_TEXTURES,
+			alphaInc: 3,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 11: return {
+			color: [
+				94 / 255,
+				0,
+				0
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 1,
+			alphaEnd: 70,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 12: return {
+			color: [
+				0,
+				0,
+				0
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 1,
+			alphaEnd: 70,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 13: return {
+			color: [
+				1,
+				180 / 255,
+				180 / 255
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 1,
+			alphaEnd: 70,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 14: return {
+			color: [
+				63 / 255,
+				72 / 255,
+				.8
+			],
+			additive: true,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 1,
+			alphaEnd: 70,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+		case 15: return {
+			color: [
+				1,
+				1,
+				1
+			],
+			additive: true,
+			animated: false,
+			textures: STAR_TEXTURES,
+			alphaInc: 3,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: -110
+		};
+		default: return {
+			color: [
+				1,
+				1,
+				1
+			],
+			additive: false,
+			animated: false,
+			textures: CLOUD_TEXTURES,
+			alphaInc: 3,
+			alphaEnd: 80,
+			driftX: .05,
+			driftZ: .05,
+			unidirectionalX: false,
+			yOffset: 0
+		};
+	}
+}
+/**
+* Respawn horizontal offsets of a PP_CLOUD particle around playerClientPos.
+*
+* @param {object} p
+* @param {number} playerClientX
+* @param {number} playerClientZ
+* @param {boolean} isEclFild01
+* @param {function(number, number): number} [getTerrainClientY] - (clientX, clientZ) => clientY
+* @param {function(): number} [rng]
+*/
+function placeSkyCloudXZ(p, playerClientX, playerClientZ, isEclFild01, getTerrainClientY, rng) {
+	const k = p.subKind;
+	let offX, offZ;
+	if (k === 0 || k === 2 || k === 3 || k === 5) {
+		offX = clampedRandom(300, rng) - 150;
+		offZ = clampedRandom(300, rng) - 150;
+	} else {
+		const spread = (k === 9 || k === 15) && isEclFild01 ? 400 : 200;
+		offX = clampedRandom(spread, rng) + 25;
+		offZ = clampedRandom(spread, rng) + 25;
+		if (clampedRandom(2, rng) === 0) offX = -offX;
+		if (clampedRandom(2, rng) === 0) offZ = -offZ;
+	}
+	p.x = playerClientX + offX;
+	p.z = playerClientZ + offZ;
+	if (k === 3 && getTerrainClientY) p.y = getTerrainClientY(p.x, p.z) - 20 - clampedRandom(5, rng);
+}
+/**
+* Create PP_CLOUD particles for a list of WeatherEffectKind values (e.g. Old_Cloud_Effect + Star_Effect).
+*
+* @param {number[]} kinds - array of WEATHER_EFFECT values
+* @param {object} opts
+* @param {number} opts.playerClientX
+* @param {number} opts.playerClientY
+* @param {number} opts.playerClientZ
+* @param {string} [opts.mapName]
+* @param {function(number, number): number} [opts.getTerrainClientY]
+* @param {function(): number} [opts.rng]
+* @returns {Array<object>}
+*/
+function createSkyCloudParticles(kinds, opts) {
+	const particles = [];
+	if (!Array.isArray(kinds) || !kinds.length) return particles;
+	const rng = opts.rng || Math.random;
+	const playerClientX = opts.playerClientX || 0;
+	const playerClientY = opts.playerClientY || 0;
+	const playerClientZ = opts.playerClientZ || 0;
+	const isEclFild01 = scriptMapName(opts.mapName || "") === "ecl_fild01.rsw";
+	const getTerrainClientY = opts.getTerrainClientY;
+	for (let ki = 0; ki < kinds.length; ki++) {
+		const spawns = getSkyCloudSpawns(kinds[ki]);
+		for (let si = 0; si < spawns.length; si++) {
+			const { subKind, primCount } = spawns[si];
+			const profile = getSkyCloudProfile(subKind);
+			for (let pi = 0; pi < primCount; pi++) {
+				const baseTexIdx = subKind === 9 || subKind === 15 ? 0 : clampedRandom(3, rng);
+				for (let slot = 0; slot < 4; slot++) {
+					let y;
+					if (subKind === 0) y = clampedRandom(10, rng) - 125;
+					else if (subKind === 2) y = clampedRandom(10, rng);
+					else if (subKind === 3) y = 0;
+					else if (subKind === 5) y = clampedRandom(10, rng) + 20;
+					else if (subKind === 9 || subKind === 15) y = clampedRandom(10, rng) + 80;
+					else y = clampedRandom(10, rng) + 40;
+					const distance = subKind === 3 ? clampedRandom(10, rng) + 35 : clampedRandom(20, rng) + 30;
+					const p = {
+						subKind,
+						x: 0,
+						y,
+						z: 0,
+						yOffset: profile.yOffset,
+						gateY: -152,
+						process: subKind === 0 && playerClientY > -152 ? 300 : 0,
+						alpha: 0,
+						rotStart: clampedRandom(200, rng) + 300,
+						driftX: clampedRandom(360, rng),
+						driftTargetX: clampedRandom(360, rng),
+						driftZ: clampedRandom(360, rng),
+						driftTargetZ: clampedRandom(360, rng),
+						distance,
+						phase: clampedRandom(360, rng),
+						scale: distance,
+						texIdx: baseTexIdx,
+						textures: profile.textures,
+						texture: profile.textures[baseTexIdx],
+						r: profile.color[0],
+						g: profile.color[1],
+						b: profile.color[2],
+						additive: profile.additive,
+						animated: profile.animated,
+						alphaInc: profile.alphaInc,
+						alphaEnd: profile.alphaEnd,
+						driftSpeedX: profile.driftX,
+						driftSpeedZ: profile.driftZ,
+						unidirectionalX: profile.unidirectionalX
+					};
+					placeSkyCloudXZ(p, playerClientX, playerClientZ, isEclFild01, getTerrainClientY, rng);
+					particles.push(p);
+				}
+			}
+		}
+	}
+	return particles;
+}
+/**
+* Advance one PP_CLOUD particle by one 60 Hz tick (PrimFieldFireflies + RenderFieldPanel size).
+*
+* @param {object} p
+* @param {object} opts
+* @param {number} opts.playerClientX
+* @param {number} opts.playerClientY
+* @param {number} opts.playerClientZ
+* @param {boolean} [opts.isEclFild01]
+* @param {function(number, number): number} [opts.getTerrainClientY]
+* @param {function(): number} [opts.rng]
+*/
+function stepSkyCloudParticle(p, opts) {
+	const rng = opts.rng || Math.random;
+	const playerClientX = opts.playerClientX || 0;
+	const playerClientY = opts.playerClientY || 0;
+	const playerClientZ = opts.playerClientZ || 0;
+	const isEclFild01 = !!opts.isEclFild01;
+	p.process++;
+	if (p.animated && p.process % 14 === 0) {
+		p.texIdx = (p.texIdx + 1) % 6;
+		p.texture = p.textures[p.texIdx];
+	}
+	if (p.subKind === 0) {
+		if (p.process < p.alphaEnd && playerClientY < p.gateY) p.alpha += p.alphaInc;
+	} else if (p.process < p.alphaEnd) p.alpha += p.alphaInc;
+	if (p.process > p.rotStart) {
+		p.alpha -= 1;
+		if (p.alpha <= 0) {
+			p.process = p.subKind === 0 && playerClientY > p.gateY ? 300 : 0;
+			p.alpha = 0;
+			placeSkyCloudXZ(p, playerClientX, playerClientZ, isEclFild01, opts.getTerrainClientY, rng);
+		}
+	}
+	if (isEclFild01 && p.alpha > 100) p.alpha = 100;
+	const [dx, tx] = stepDrift(p.driftX, p.driftTargetX, rng);
+	p.driftX = dx;
+	p.driftTargetX = tx;
+	const [dz, tz] = stepDrift(p.driftZ, p.driftTargetZ, rng);
+	p.driftZ = dz;
+	p.driftTargetZ = tz;
+	const sx = SIN_TABLE$1[dx];
+	if (p.unidirectionalX) p.x += Math.abs(sx) * p.driftSpeedX;
+	else p.x += sx * p.driftSpeedX;
+	p.z += SIN_TABLE$1[dz] * p.driftSpeedZ;
+	p.phase = (p.phase + 1) % 360;
+	p.scale = p.distance * SIN_TABLE$1[p.phase] * .05 + p.distance;
+}
+var SKY_TICK_MS, DEG2RAD, SIN_TABLE$1, CLOUD_TEXTURES, FOG_TEXTURES, STAR_TEXTURES, MAP_CLOUD_TEXTURES;
+var init_SkySim = __esmMin((() => {
+	init_WeatherEffect();
+	SKY_TICK_MS = 1e3 / 60;
+	DEG2RAD = Math.PI / 180;
+	SIN_TABLE$1 = /* @__PURE__ */ new Float32Array(360);
+	for (let i = 0; i < 360; i++) SIN_TABLE$1[i] = Math.sin(i * DEG2RAD);
+	CLOUD_TEXTURES = [
+		"cloud4",
+		"cloud1",
+		"cloud2"
+	];
+	FOG_TEXTURES = [
+		"fog1",
+		"fog2",
+		"fog3"
+	];
+	STAR_TEXTURES = [
+		"star01",
+		"star02",
+		"star03",
+		"star04",
+		"star05",
+		"star06"
+	];
+	MAP_CLOUD_TEXTURES = [
+		"cloud1",
+		"cloud2",
+		"cloud3",
+		"cloud4"
+	];
+}));
 // src/Renderer/Effects/CloudWeatherEffect.js
-var FADEOUT_TAIL_MS$1, _instance$1, _mapName$2, PROFILE_MAP, CloudWeatherEffect;
+function getTerrainClientY$1(clientX, clientZ) {
+	const cellX = clientX / 5 + (Altitude.width || 0) * .5 - .5;
+	const cellZ = clientZ / 5 + (Altitude.height || 0) * .5 - .5;
+	return -Altitude.getCellHeight(cellX, cellZ) * 5;
+}
+function getPlayerClientPos$1() {
+	const pos = SessionStorage_default.Entity && SessionStorage_default.Entity.position;
+	const halfW = (Altitude.width || 0) * .5;
+	const halfH = (Altitude.height || 0) * .5;
+	if (!pos) return [
+		0,
+		0,
+		0
+	];
+	return [
+		(pos[0] + .5 - halfW) * 5,
+		-pos[2] * 5,
+		(pos[1] + .5 - halfH) * 5
+	];
+}
+function resolveEffectId(params) {
+	const inst = params && params.Inst;
+	if (!inst) return;
+	return inst.effectID ?? inst.effectId;
+}
+var FADEOUT_TAIL_MS$1, MAX_STEPS_PER_FRAME$1, _instance$1, _mapName$2, EFFECT_TO_WEATHER_KIND, CLOUD_WEATHER_EFFECT_IDS, TEXTURE_PATHS$1, CloudWeatherEffect;
 var init_CloudWeatherEffect = __esmMin((() => {
 	init_WebGL();
 	init_Client();
@@ -250620,133 +254425,76 @@ var init_CloudWeatherEffect = __esmMin((() => {
 	init_SpriteRenderer();
 	init_Renderer();
 	init_MapRenderer();
-	init_gl_matrix();
+	init_Altitude$1();
+	init_WeatherEffect();
+	init_SkySim();
 	FADEOUT_TAIL_MS$1 = 2e3;
+	MAX_STEPS_PER_FRAME$1 = 15;
 	_instance$1 = null;
 	_mapName$2 = "";
-	PROFILE_MAP = {
-		229: {
-			maxClouds: 40,
-			overlay: true,
-			speed: .05,
-			area: 35,
-			zindex: -125,
-			cloudColor: [
-				1,
-				1,
-				1,
-				.18
-			]
-		},
-		230: {
-			maxClouds: 60,
-			overlay: false,
-			speed: .05,
-			area: 35,
-			zindex: 40,
-			cloudColor: [
-				1,
-				1,
-				1,
-				.58
-			]
-		},
-		233: {
-			maxClouds: 40,
-			overlay: true,
-			speed: .015,
-			area: 45,
-			zindex: 1,
-			cloudColor: [
-				.47,
-				.43,
-				.39,
-				.78
-			]
-		},
-		515: {
-			maxClouds: 80,
-			overlay: false,
-			speed: .05,
-			area: 35,
-			zindex: -125,
-			cloudColor: [
-				1,
-				1,
-				1,
-				.58
-			]
-		},
-		516: {
-			maxClouds: 80,
-			overlay: false,
-			speed: .2,
-			area: 50,
-			zindex: 40,
-			cloudColor: [
-				.88,
-				.83,
-				.76,
-				.7
-			]
-		},
-		592: {
-			maxClouds: 80,
-			overlay: false,
-			speed: .035,
-			area: 35,
-			zindex: 40,
-			cloudColor: [
-				1,
-				1,
-				1,
-				.58
-			]
-		},
-		697: {
-			maxClouds: 80,
-			overlay: false,
-			speed: .05,
-			area: 35,
-			zindex: 40,
-			cloudColor: [
-				.2,
-				.31,
-				.63,
-				.55
-			]
-		},
-		698: {
-			maxClouds: 80,
-			overlay: false,
-			speed: .05,
-			area: 35,
-			zindex: 40,
-			cloudColor: [
-				1,
-				.55,
-				.2,
-				.62
-			]
-		}
+	EFFECT_TO_WEATHER_KIND = {
+		229: WEATHER_EFFECT.CLOUD,
+		230: WEATHER_EFFECT.CLOUD2,
+		233: WEATHER_EFFECT.CLOUD3,
+		515: WEATHER_EFFECT.CLOUD4,
+		516: WEATHER_EFFECT.CLOUD5,
+		592: WEATHER_EFFECT.CLOUD6,
+		697: WEATHER_EFFECT.CLOUD7,
+		698: WEATHER_EFFECT.CLOUD8,
+		945: WEATHER_EFFECT.STARS,
+		1045: WEATHER_EFFECT.CLOUD10,
+		1115: WEATHER_EFFECT.CN_METEOR,
+		1145: WEATHER_EFFECT.HAMMER_OF_GOD
+	};
+	CLOUD_WEATHER_EFFECT_IDS = new Set(Object.keys(EFFECT_TO_WEATHER_KIND).map(Number));
+	TEXTURE_PATHS$1 = {
+		cloud1: "data/texture/effect/cloud1.tga",
+		cloud2: "data/texture/effect/cloud2.tga",
+		cloud4: "data/texture/effect/cloud4.tga",
+		fog1: "data/texture/effect/fog1.tga",
+		fog2: "data/texture/effect/fog2.tga",
+		fog3: "data/texture/effect/fog3.tga",
+		star01: "data/texture/effect/star01.bmp",
+		star02: "data/texture/effect/star02.bmp",
+		star03: "data/texture/effect/star03.bmp",
+		star04: "data/texture/effect/star04.bmp",
+		star05: "data/texture/effect/star05.bmp",
+		star06: "data/texture/effect/star06.bmp"
 	};
 	CloudWeatherEffect = class CloudWeatherEffect {
 		constructor(Params) {
-			this.effectID = Params.Inst.effectId;
+			this.effectID = resolveEffectId(Params);
 			this.ownerAID = Params.Init.ownerAID;
 			this.startTick = Params.Inst.startTick;
-			this.endTick = Params.Inst.endTick;
-			this._profile = PROFILE_MAP[this.effectID] || PROFILE_MAP[229];
-			this._clouds = new Array(this._profile.maxClouds);
-			this._textures = [];
-			this._color = null;
-			this._display = true;
+			this.endTick = Params.Inst.endTick ?? -1;
+			this._weatherKind = EFFECT_TO_WEATHER_KIND[this.effectID] ?? WEATHER_EFFECT.CLOUD;
+			this._particles = [];
+			this._textures = Object.create(null);
+			this._texGen = 0;
+			this._lastTick = 0;
+			this._accumulator = 0;
+			this._stepOpts = {
+				playerClientX: 0,
+				playerClientY: 0,
+				playerClientZ: 0,
+				isEclFild01: false,
+				getTerrainClientY: getTerrainClientY$1
+			};
 			this.needCleanUp = false;
 		}
 		static isActive() {
 			return _instance$1;
 		}
-		static beforeRender(gl, modelView, projection, fog) {
+		static supportsEffect(effectId) {
+			return CLOUD_WEATHER_EFFECT_IDS.has(effectId);
+		}
+		static reset(gl) {
+			if (!_instance$1) return;
+			_instance$1._texGen++;
+			_instance$1._textures = Object.create(null);
+			if (gl) _instance$1.loadNeededTextures(gl);
+		}
+		static beforeRender() {
 			SpriteRenderer.shadow = 1;
 			SpriteRenderer.angle = 0;
 			SpriteRenderer.offset[0] = 0;
@@ -250767,13 +254515,20 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		static startOrRestart(Params) {
 			const now = Params.Inst.startTick || Renderer.tick;
 			const currentMap = MapRenderer.currentMap;
+			const effectId = resolveEffectId(Params);
 			if (_mapName$2 !== currentMap) {
+				if (_instance$1) _instance$1.free();
 				_instance$1 = null;
 				_mapName$2 = currentMap;
 			}
 			if (_instance$1 && !_instance$1.needCleanUp) {
-				if (_instance$1.endTick > 0) _instance$1.endTick = -1;
-				return _instance$1;
+				if (_instance$1.effectID !== effectId) {
+					_instance$1.free();
+					_instance$1 = null;
+				} else {
+					if (_instance$1.endTick > 0) _instance$1.endTick = -1;
+					return _instance$1;
+				}
 			}
 			_instance$1 = new CloudWeatherEffect(Params);
 			_mapName$2 = currentMap;
@@ -250783,6 +254538,7 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		static renderAll(gl, modelView, projection, fog, tick) {
 			if (!_instance$1) return;
 			if (_mapName$2 !== MapRenderer.currentMap) {
+				_instance$1.free();
 				_instance$1 = null;
 				return;
 			}
@@ -250794,104 +254550,103 @@ var init_CloudWeatherEffect = __esmMin((() => {
 			}
 			this.afterRender(gl);
 		}
-		static stop(ownerAID, tick) {
+		static stop(ownerAID, tick, effectId = null) {
 			if (!_instance$1) return;
+			if (effectId !== null && effectId !== void 0 && _instance$1.effectID !== effectId) return;
 			const now = tick || Renderer.tick;
 			if (_instance$1.endTick === -1) _instance$1.endTick = now + FADEOUT_TAIL_MS$1;
 		}
 		init(now) {
 			const gl = Renderer.getContext();
-			this._display = true;
-			this._color = this._profile.cloudColor;
-			if (!this._textures.length && this._display) {
-				const files = this.effectID === 233 ? [
-					"fog1",
-					"fog2",
-					"fog3"
-				] : [
-					"cloud4",
-					"cloud1",
-					"cloud2"
-				];
-				this._textures.length = files.length;
-				for (let i = 0; i < files.length; i++) this.loadCloudTexture(gl, i, files[i]);
-			}
-			this.setUpCloudData(now);
+			const [px, py, pz] = getPlayerClientPos$1();
+			this._lastTick = now || 0;
+			this._accumulator = 0;
+			this._particles = createSkyCloudParticles([this._weatherKind], {
+				playerClientX: px,
+				playerClientY: py,
+				playerClientZ: pz,
+				mapName: _mapName$2,
+				getTerrainClientY: getTerrainClientY$1
+			});
+			this.loadNeededTextures(gl);
 		}
-		loadCloudTexture(gl, i, fileName) {
-			Client.loadFile(`data/texture/effect/${fileName}.tga`, (buffer) => {
+		loadNeededTextures(gl) {
+			if (!gl || !this._particles.length) return;
+			const gen = this._texGen;
+			const neededTextures = /* @__PURE__ */ new Set();
+			for (let i = 0; i < this._particles.length; i++) {
+				const texList = this._particles[i].textures;
+				for (let t = 0; t < texList.length; t++) neededTextures.add(texList[t]);
+			}
+			neededTextures.forEach((name) => {
+				if (TEXTURE_PATHS$1[name]) this.loadCloudTexture(gl, name, TEXTURE_PATHS$1[name], gen);
+			});
+		}
+		loadCloudTexture(gl, name, path, gen) {
+			Client.loadFile(path, (buffer) => {
 				WebGL_default.texture(gl, buffer, (texture) => {
-					this._textures[i] = texture;
+					if (!this._textures || gen !== this._texGen) {
+						if (!gl.isContextLost()) gl.deleteTexture(texture);
+						return;
+					}
+					this._textures[name] = texture;
 				});
 			});
 		}
-		setUpCloudData(now) {
-			for (let i = 0; i < this._profile.maxClouds; i++) {
-				if (!this._clouds[i]) this._clouds[i] = {
-					position: vec3$9.create(),
-					direction: vec3$9.create(),
-					born_tick: 0,
-					death_tick: 0
-				};
-				this.cloudInit(this._clouds[i], now);
-				this._clouds[i].sprite = Math.random() * (this._textures.length - 1) | 0;
-				this._clouds[i].death_tick = this._clouds[i].born_tick + Math.random() * 8e3;
-				this._clouds[i].born_tick -= 2e3;
-			}
-			this._clouds.sort(function(a, b) {
-				return a.sprite - b.sprite;
-			});
-		}
-		cloudInit(cloud, now) {
-			const pos = SessionStorage_default.Entity.position;
-			const area = this._profile.area;
-			const speed = this._profile.speed;
-			cloud.position[0] = pos[0] + (Math.random() * area | 0) * (Math.random() > .5 ? 1 : -1);
-			cloud.position[1] = pos[1] + (Math.random() * area | 0) * (Math.random() > .5 ? 1 : -1);
-			cloud.position[2] = -10;
-			cloud.direction[0] = (Math.random() * 2 - 1) * speed;
-			cloud.direction[1] = (Math.random() * 2 - 1) * speed;
-			cloud.direction[2] = (Math.random() * .1 - .05) * speed;
-			cloud.born_tick = cloud.death_tick ? cloud.death_tick + 2e3 : now;
-			cloud.death_tick = cloud.born_tick + 6e3;
-			cloud._lastTick = cloud.born_tick;
-		}
 		render(gl, tick) {
-			if (!this._display) return;
+			if (!this._particles.length) return;
 			if (this.endTick > 0 && tick >= this.endTick) {
 				this.needCleanUp = true;
 				return;
 			}
-			SpriteRenderer.color.set(this._color);
+			let fadeFactor = 1;
+			if (this.endTick > 0) fadeFactor = Math.max(0, (this.endTick - tick) / FADEOUT_TAIL_MS$1);
+			const [px, py, pz] = getPlayerClientPos$1();
+			if (this._lastTick === 0) this._lastTick = tick;
+			const dt = Math.min(Math.max(tick - this._lastTick, 0), 250);
+			this._lastTick = tick;
+			this._accumulator += dt;
+			let steps = 0;
+			while (this._accumulator >= 16.666666666666668 && steps < MAX_STEPS_PER_FRAME$1) {
+				this._accumulator -= SKY_TICK_MS;
+				steps++;
+				this._stepOpts.playerClientX = px;
+				this._stepOpts.playerClientY = py;
+				this._stepOpts.playerClientZ = pz;
+				this._stepOpts.isEclFild01 = _mapName$2.toLowerCase().endsWith("ecl_fild01.rsw");
+				for (let i = 0; i < this._particles.length; i++) stepSkyCloudParticle(this._particles[i], this._stepOpts);
+			}
+			if (steps === MAX_STEPS_PER_FRAME$1) this._accumulator = 0;
+			const halfW = (Altitude.width || 0) * .5;
+			const halfH = (Altitude.height || 0) * .5;
 			SpriteRenderer.shadow = 1;
 			SpriteRenderer.angle = 0;
-			SpriteRenderer.size[0] = 1e3;
-			SpriteRenderer.size[1] = 1e3;
 			SpriteRenderer.offset[0] = 0;
 			SpriteRenderer.offset[1] = 0;
 			SpriteRenderer.image.palette = null;
 			SpriteRenderer.depth = 0;
-			const max = this._profile.maxClouds;
-			const overlay = this._profile.overlay;
-			const zindex = this._profile.zindex;
-			for (let i = 0; i < max; i++) {
-				const cloud = this._clouds[i];
-				let opacity;
-				if (cloud.born_tick + 1e3 > tick) opacity = Math.min((tick - cloud.born_tick) / 1e3, this._color[3]);
-				else if (cloud.death_tick + 2e3 < tick) {
-					this.cloudInit(cloud, tick);
-					opacity = 0;
-				} else if (cloud.death_tick < tick) opacity = this._color[3] - (tick - cloud.death_tick) / 2e3;
-				else opacity = this._color[3];
-				SpriteRenderer.zIndex = zindex;
-				SpriteRenderer.color[3] = opacity;
-				SpriteRenderer.image.texture = this._textures[cloud.sprite];
-				const dt = Math.min(tick - (cloud._lastTick || cloud.born_tick), 250);
-				cloud._lastTick = tick;
-				vec3$9.scaleAndAdd(cloud.position, cloud.position, cloud.direction, dt / 25);
-				SpriteRenderer.position.set(cloud.position);
-				SpriteRenderer.runWithDepth(!overlay, false, !overlay, () => {
-					SpriteRenderer.render();
+			SpriteRenderer.zIndex = 0;
+			for (let i = 0; i < this._particles.length; i++) {
+				const p = this._particles[i];
+				if (p.alpha <= 0) continue;
+				const texture = this._textures[p.texture];
+				if (!texture) continue;
+				const wx = p.x / 5 + halfW;
+				const wy = (p.y + p.yOffset) / 5;
+				const wz = p.z / 5 + halfH;
+				const spriteSize = p.scale * Math.SQRT2 * 7;
+				SpriteRenderer.color[0] = p.r;
+				SpriteRenderer.color[1] = p.g;
+				SpriteRenderer.color[2] = p.b;
+				SpriteRenderer.color[3] = Math.min(1, p.alpha / 255) * fadeFactor;
+				SpriteRenderer.size[0] = spriteSize;
+				SpriteRenderer.size[1] = spriteSize;
+				SpriteRenderer.image.texture = texture;
+				SpriteRenderer.position[0] = wx - .5;
+				SpriteRenderer.position[1] = wz - .5;
+				SpriteRenderer.position[2] = -wy;
+				SpriteRenderer.runWithDepth(true, false, true, () => {
+					SpriteRenderer.render(p.additive);
 				});
 			}
 		}
@@ -250899,9 +254654,16 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		* Cleanup
 		*/
 		free() {
-			this._clouds = null;
+			const gl = Renderer.getContext();
+			if (gl && this._textures && !gl.isContextLost()) {
+				const keys = Object.keys(this._textures);
+				for (let i = 0; i < keys.length; i++) {
+					const tex = this._textures[keys[i]];
+					if (tex) gl.deleteTexture(tex);
+				}
+			}
+			this._particles = [];
 			this._textures = null;
-			this._color = null;
 		}
 	};
 }));
@@ -251017,7 +254779,7 @@ function reloadAliases() {
 	aliases = {};
 	loadAliases();
 }
-var aliases, CommandStore, ProcessCommand_default;
+var aliases, _savedAuraMode, CommandStore, ProcessCommand_default;
 var init_ProcessCommand = __esmMin((() => {
 	init_DBManager();
 	init_Emotions();
@@ -251058,6 +254820,7 @@ var init_ProcessCommand = __esmMin((() => {
 	init_Navigation();
 	init_RankingTypes();
 	aliases = {};
+	_savedAuraMode = 1;
 	CommandStore = {
 		sound: {
 			description: "Toggles playing of sound effects",
@@ -251084,6 +254847,9 @@ var init_ProcessCommand = __esmMin((() => {
 				this.addText(DB.getMessage(23 + Map_default.effect), this.TYPE.INFO, this.FILTER.PUBLIC_LOG);
 				Map_default.effect = !Map_default.effect;
 				Map_default.save();
+				EntityManager.forEach(function(entity) {
+					entity.aura.load(EffectManager);
+				});
 			}
 		},
 		mineffect: {
@@ -251124,10 +254890,13 @@ var init_ProcessCommand = __esmMin((() => {
 			}
 		},
 		aura2: {
-			description: "Disables the aura effect for level 99 and 175 characters",
+			description: "Disables the aura effect for level 99 and max-level characters",
 			callback: function() {
-				this.addText(DB.getMessage(2994 + Map_default.aura, Map_default.aura ? "Aura effect is OFF" : "Aura effect is ON"), this.TYPE.INFO, this.FILTER.PUBLIC_LOG);
-				Map_default.aura = Map_default.aura ? 0 : 1;
+				this.addText(DB.getMessage(2994 + (Map_default.aura ? 1 : 0), Map_default.aura ? "Aura effect is OFF" : "Aura effect is ON"), this.TYPE.INFO, this.FILTER.PUBLIC_LOG);
+				if (Map_default.aura) {
+					_savedAuraMode = Map_default.aura;
+					Map_default.aura = 0;
+				} else Map_default.aura = _savedAuraMode || 1;
 				Map_default.save();
 				EntityManager.forEach(function(entity) {
 					entity.aura.load(EffectManager);
@@ -251914,6 +255683,107 @@ var init_ProcessCommand = __esmMin((() => {
 		reloadAliases
 	};
 }));
+// src/Renderer/Effects/EffectTextureCache.js
+function getContextCache(gl) {
+	let cache = _caches.get(gl);
+	if (!cache) {
+		cache = /* @__PURE__ */ new Map();
+		_caches.set(gl, cache);
+	}
+	return cache;
+}
+var _caches, EffectTextureCache;
+var init_EffectTextureCache = __esmMin((() => {
+	init_Client();
+	init_WebGL();
+	_caches = /* @__PURE__ */ new WeakMap();
+	EffectTextureCache = class EffectTextureCache {
+		/**
+		* Load (or reuse) a texture for the given GL context and file path.
+		*
+		* @param {WebGLRenderingContext} gl
+		* @param {string} path Full VFS path (e.g. 'data/texture/effect/foo.tga')
+		* @param {function} onload Called with the WebGLTexture once ready
+		* @param {string} [cacheKey] Optional key override (e.g. for distinct wrap modes)
+		* @param {function} [onError] Optional error callback when loading/upload fails
+		* @param {object} [options] Optional decode/upload options (e.g. { preserveZeroAlphaRgb: true })
+		*/
+		static getTexture(gl, path, onload, cacheKey, onError, options) {
+			if (!gl || gl.isContextLost && gl.isContextLost()) return;
+			const key = cacheKey || (options && options.preserveZeroAlphaRgb ? `${path}#rgb-lum` : path);
+			const cache = getContextCache(gl);
+			let entry = cache.get(key);
+			if (entry) {
+				if (entry.texture) onload(entry.texture);
+				else entry.waiting.push({
+					onload,
+					onError
+				});
+				return;
+			}
+			entry = {
+				texture: null,
+				waiting: [{
+					onload,
+					onError
+				}]
+			};
+			cache.set(key, entry);
+			const failEntry = () => {
+				const waiting = entry.waiting.splice(0);
+				if (cache.get(key) === entry) cache.delete(key);
+				for (let i = 0; i < waiting.length; ++i) if (waiting[i].onError) waiting[i].onError();
+			};
+			const uploadTexture = WebGL_default.loadTexture || WebGL_default.texture;
+			Client.loadFile(path, (buffer) => {
+				uploadTexture(gl, buffer, (texture) => {
+					if (cache.get(key) !== entry) {
+						if (!gl.isContextLost || !gl.isContextLost()) gl.deleteTexture(texture);
+						return;
+					}
+					entry.texture = texture;
+					const waiting = entry.waiting.splice(0);
+					for (let i = 0; i < waiting.length; ++i) waiting[i].onload(texture);
+				}, failEntry, options);
+			}, failEntry);
+		}
+		/**
+		* Try loading the first available texture from an ordered list of VFS paths.
+		*
+		* @param {WebGLRenderingContext} gl
+		* @param {string[]} paths Ordered candidate paths
+		* @param {function} onload Called with the first loaded WebGLTexture
+		* @param {function} [isCancelled] Optional predicate checked before trying the next candidate
+		* @param {object} [options] Optional decode/upload options
+		*/
+		static getTextureWithFallback(gl, paths, onload, isCancelled, options) {
+			if (!Array.isArray(paths) || paths.length === 0) return;
+			function tryPath(index) {
+				if (index >= paths.length || isCancelled && isCancelled()) return;
+				EffectTextureCache.getTexture(gl, paths[index], (tex) => {
+					if (!isCancelled || !isCancelled()) onload(tex);
+				}, void 0, () => tryPath(index + 1), options);
+			}
+			tryPath(0);
+		}
+		/**
+		* Delete all cached textures for the given GL context (e.g. on map change).
+		*
+		* @param {WebGLRenderingContext} gl
+		*/
+		static clear(gl) {
+			if (!gl) return;
+			const cache = _caches.get(gl);
+			if (!cache) return;
+			const lost = gl.isContextLost && gl.isContextLost();
+			cache.forEach((entry) => {
+				if (entry.texture && !lost) gl.deleteTexture(entry.texture);
+				entry.waiting.length = 0;
+			});
+			cache.clear();
+		}
+	};
+}));
 // src/Renderer/Effects/Cylinder.vs?raw
 var Cylinder_default$1;
 var init_Cylinder$2 = __esmMin((() => {
@@ -251922,9 +255792,30 @@ var init_Cylinder$2 = __esmMin((() => {
 // src/Renderer/Effects/Cylinder.fs?raw
 var Cylinder_default;
 var init_Cylinder$1 = __esmMin((() => {
-	Cylinder_default = "#version 300 es\r\n\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uSpriteRendererColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n\r\n    if (uSpriteRendererColor.a ==  0.0) {\r\n        discard;\r\n    }\r\n\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (textureSample.r < 0.01 && textureSample.g < 0.01 && textureSample.b < 0.01) {\r\n        discard;\r\n    }\r\n\r\n    fragColor   = textureSample * uSpriteRendererColor;\r\n\r\n    if (uFogUse) {\r\n        float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	Cylinder_default = "#version 300 es\r\n\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uSpriteRendererColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n\r\n    if (uSpriteRendererColor.a ==  0.0) {\r\n        discard;\r\n    }\r\n\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (textureSample.r < 0.01 && textureSample.g < 0.01 && textureSample.b < 0.01) {\r\n        discard;\r\n    }\r\n\r\n    fragColor   = textureSample * uSpriteRendererColor;\r\n\r\n    if (uFogUse) {\r\n        float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/Cylinder.js
+function getCylinderGeometry(gl, totalCircleSides, circleSides, repeatTextureX) {
+	let cache = _geometryCaches.get(gl);
+	if (!cache) {
+		cache = /* @__PURE__ */ new Map();
+		_geometryCaches.set(gl, cache);
+	}
+	const key = `${totalCircleSides}:${circleSides}:${repeatTextureX}`;
+	let geom = cache.get(key);
+	if (!geom) {
+		const vertices = generateCylinder(totalCircleSides, circleSides, repeatTextureX);
+		const buffer = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+		gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+		geom = {
+			buffer,
+			verticeCount: vertices.length / 5
+		};
+		cache.set(key, geom);
+	}
+	return geom;
+}
 /**
 * Generate a generic cylinder
 *
@@ -251963,18 +255854,19 @@ function generateCylinder(totalCircleSides, circleSides, repeatTextureX) {
 	}
 	return new Float32Array(mesh);
 }
-var _program$28, blendMode$3, mat4$17, _matrix$5, Cylinder;
+var _program$31, blendMode$3, mat4$16, _matrix$6, _geometryCaches, Cylinder;
 var init_Cylinder = __esmMin((() => {
 	init_WebGL();
 	init_gl_matrix();
-	init_Client();
 	init_Camera();
 	init_SpriteRenderer();
+	init_EffectTextureCache();
 	init_Cylinder$2();
 	init_Cylinder$1();
 	blendMode$3 = {};
-	mat4$17 = gl_matrix_default.mat4;
-	_matrix$5 = mat4$17.create();
+	mat4$16 = gl_matrix_default.mat4;
+	_matrix$6 = mat4$16.create();
+	_geometryCaches = /* @__PURE__ */ new WeakMap();
 	Cylinder = class {
 		constructor(effect, EF_Inst_Par, EF_Init_Par) {
 			const position = EF_Inst_Par.position;
@@ -252039,17 +255931,15 @@ var init_Cylinder = __esmMin((() => {
 		* @param {object} webgl context
 		*/
 		init(gl) {
-			this.vertices = generateCylinder(this.totalCircleSides, this.circleSides, this.repeatTextureX);
-			this.verticeCount = this.vertices.length / 5;
-			this.buffer = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-			gl.bufferData(gl.ARRAY_BUFFER, this.vertices, gl.STATIC_DRAW);
-			Client.loadFile(`data/texture/effect/${this.textureName}.tga`, (buffer) => {
-				WebGL_default.texture(gl, buffer, (texture) => {
-					this.texture = texture;
-					this.ready = true;
-				});
-			});
+			const geom = getCylinderGeometry(gl, this.totalCircleSides, this.circleSides, this.repeatTextureX);
+			this.verticeCount = geom.verticeCount;
+			this.buffer = geom.buffer;
+			const path = `data/texture/effect/${this.textureName}.tga`;
+			const cacheKey = this.repeatTextureX > 1 ? `${path}#repeat` : path;
+			EffectTextureCache.getTexture(gl, path, (texture) => {
+				this.texture = texture;
+				this.ready = true;
+			}, cacheKey);
 		}
 		/**
 		* Destroying data
@@ -252058,6 +255948,8 @@ var init_Cylinder = __esmMin((() => {
 		*/
 		free(gl) {
 			this.ready = false;
+			this.buffer = null;
+			this.texture = null;
 		}
 		/**
 		* Rendering cast
@@ -252067,8 +255959,8 @@ var init_Cylinder = __esmMin((() => {
 		render(gl, tick) {
 			const renderCount = tick - this.startTick;
 			const duration = this.endTick - this.startTick;
-			const uniform = _program$28.uniform;
-			const attribute = _program$28.attribute;
+			const uniform = _program$31.uniform;
+			const attribute = _program$31.attribute;
 			gl.bindTexture(gl.TEXTURE_2D, this.texture);
 			if (this.repeatTextureX > 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
 			gl.enableVertexAttribArray(attribute.aPosition);
@@ -252126,11 +256018,11 @@ var init_Cylinder = __esmMin((() => {
 				this.position[2]
 			];
 			if (this.rotate || this.angleX || this.angleY || this.angleZ || this.rotateWithCamera || this.fixedPerspective) {
-				mat4$17.identity(_matrix$5);
-				if (this.rotate) mat4$17.rotateY(_matrix$5, _matrix$5, tick / 4 / 180 * Math.PI);
-				if (this.angleX) mat4$17.rotateX(_matrix$5, _matrix$5, this.angleX / 180 * Math.PI);
-				if (this.angleY) mat4$17.rotateY(_matrix$5, _matrix$5, this.angleY / 180 * Math.PI);
-				if (this.angleZ) mat4$17.rotateZ(_matrix$5, _matrix$5, this.angleZ / 180 * Math.PI);
+				mat4$16.identity(_matrix$6);
+				if (this.rotate) mat4$16.rotateY(_matrix$6, _matrix$6, tick / 4 / 180 * Math.PI);
+				if (this.angleX) mat4$16.rotateX(_matrix$6, _matrix$6, this.angleX / 180 * Math.PI);
+				if (this.angleY) mat4$16.rotateY(_matrix$6, _matrix$6, this.angleY / 180 * Math.PI);
+				if (this.angleZ) mat4$16.rotateZ(_matrix$6, _matrix$6, this.angleZ / 180 * Math.PI);
 				if (this.rotateWithCamera || this.fixedPerspective) {
 					let magic = this.posY;
 					if (this.fixedPerspective) {
@@ -252139,21 +256031,21 @@ var init_Cylinder = __esmMin((() => {
 							currentPosition[2] += this.posZ * Math.cos(vcRad) - this.posY * Math.sin(vcRad);
 							magic = this.posY * Math.sin(vcRad) + this.posZ * Math.sin(vcRad);
 						}
-						mat4$17.rotateX(_matrix$5, _matrix$5, vcRad);
+						mat4$16.rotateX(_matrix$6, _matrix$6, vcRad);
 					}
 					const hcRad = Camera.angle[1] * Math.PI / 180;
 					if (this.posX || this.posY) {
 						currentPosition[0] += this.posX * Math.cos(hcRad) - magic * Math.sin(hcRad);
 						currentPosition[1] += magic * Math.cos(hcRad) + this.posX * Math.sin(hcRad);
 					}
-					mat4$17.rotateY(_matrix$5, _matrix$5, hcRad);
+					mat4$16.rotateY(_matrix$6, _matrix$6, hcRad);
 				} else {
 					currentPosition[0] += this.posX;
 					currentPosition[1] += this.posY;
 					currentPosition[2] += this.posZ;
 				}
 				gl.uniform1i(uniform.uRotate, true);
-				gl.uniformMatrix4fv(uniform.uRotationMat, false, _matrix$5);
+				gl.uniformMatrix4fv(uniform.uRotationMat, false, _matrix$6);
 			} else {
 				currentPosition[0] += this.posX;
 				currentPosition[1] += this.posY;
@@ -252188,7 +256080,7 @@ var init_Cylinder = __esmMin((() => {
 			blendMode$3[13] = gl.CONSTANT_ALPHA;
 			blendMode$3[14] = gl.ONE_MINUS_CONSTANT_ALPHA;
 			blendMode$3[15] = gl.SRC_ALPHA_SATURATE;
-			_program$28 = WebGL_default.createShaderProgram(gl, Cylinder_default$1, Cylinder_default);
+			_program$31 = WebGL_default.createShaderProgram(gl, Cylinder_default$1, Cylinder_default);
 			this.ready = true;
 			this.renderBeforeEntities = false;
 		}
@@ -252198,11 +256090,18 @@ var init_Cylinder = __esmMin((() => {
 		* @param {object} webgl context
 		*/
 		static free(gl) {
-			if (_program$28) {
-				gl.deleteProgram(_program$28);
-				_program$28 = null;
+			if (_program$31) {
+				gl.deleteProgram(_program$31);
+				_program$31 = null;
 			}
-			if (this.buffer) gl.deleteBuffer(this.buffer);
+			const cache = _geometryCaches.get(gl);
+			if (cache) {
+				const lost = gl.isContextLost && gl.isContextLost();
+				cache.forEach((geom) => {
+					if (geom.buffer && !lost) gl.deleteBuffer(geom.buffer);
+				});
+				cache.clear();
+			}
 			this.ready = false;
 		}
 		/**
@@ -252211,8 +256110,8 @@ var init_Cylinder = __esmMin((() => {
 		* @param {object} webgl context
 		*/
 		static beforeRender(gl, modelView, projection, fog, tick) {
-			const uniform = _program$28.uniform;
-			gl.useProgram(_program$28);
+			const uniform = _program$31.uniform;
+			gl.useProgram(_program$31);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
@@ -252228,8 +256127,8 @@ var init_Cylinder = __esmMin((() => {
 		* @param {object} webgl context
 		*/
 		static afterRender(gl) {
-			gl.disableVertexAttribArray(_program$28.attribute.aPosition);
-			gl.disableVertexAttribArray(_program$28.attribute.aTextureCoord);
+			gl.disableVertexAttribArray(_program$31.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$31.attribute.aTextureCoord);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 	};
@@ -252447,9 +256346,9 @@ function buildPrimGeometry(out, effect, state, center) {
 	else if (effect.prim === "quad") buildQuad(out, effect, state, center);
 	else buildRing$1(out, effect, state, center);
 }
-var PRIM_TICK_MS;
+var PRIM_TICK_MS$1;
 var init_EffectPrimSim = __esmMin((() => {
-	PRIM_TICK_MS = 1e3 / 60;
+	PRIM_TICK_MS$1 = 1e3 / 60;
 }));
 // src/Renderer/Effects/EffectPrim.vs?raw
 var EffectPrim_default$1;
@@ -252459,10 +256358,10 @@ var init_EffectPrim$2 = __esmMin((() => {
 // src/Renderer/Effects/EffectPrim.fs?raw
 var EffectPrim_default;
 var init_EffectPrim$1 = __esmMin((() => {
-	EffectPrim_default = "#version 300 es\r\n\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = textureSample * uColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n        fragColor       = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n    }\r\n}\r\n";
+	EffectPrim_default = "#version 300 es\r\n\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = textureSample * uColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor       = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n    }\r\n}\r\n";
 }));
 // src/Renderer/Effects/EffectPrim.js
-var _program$27, EffectPrim;
+var _program$30, EffectPrim;
 var init_EffectPrim = __esmMin((() => {
 	init_WebGL();
 	init_Client();
@@ -252470,7 +256369,7 @@ var init_EffectPrim = __esmMin((() => {
 	init_EffectPrimSim();
 	init_EffectPrim$2();
 	init_EffectPrim$1();
-	_program$27 = null;
+	_program$30 = null;
 	EffectPrim = class {
 		/**
 		* @param {object} effect description
@@ -252481,7 +256380,7 @@ var init_EffectPrim = __esmMin((() => {
 			this.position = EF_Inst_Par.position;
 			this.startTick = EF_Inst_Par.startTick;
 			this.state = createPrimState(effect);
-			this.endTick = this.startTick + this.state.frames * PRIM_TICK_MS;
+			this.endTick = this.startTick + this.state.frames * PRIM_TICK_MS$1;
 			this.vertexCount = primVertexCount(effect);
 			this.vertices = new Float32Array(this.vertexCount * 5);
 			const color = effect.color || [
@@ -252496,6 +256395,7 @@ var init_EffectPrim = __esmMin((() => {
 				0
 			]);
 			this.dirty = true;
+			this._initGen = 0;
 		}
 		/**
 		* Create the buffer and load the texture
@@ -252503,10 +256403,12 @@ var init_EffectPrim = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		init(gl) {
+			const gen = ++this._initGen;
 			this.buffer = gl.createBuffer();
+			this.dirty = true;
 			Client.loadFile(`data/texture/effect/${this.effect.texture}.tga`, (buffer) => {
 				WebGL_default.texture(gl, buffer, (texture) => {
-					if (this.freed) {
+					if (this.freed || gen !== this._initGen) {
 						gl.deleteTexture(texture);
 						return;
 					}
@@ -252514,14 +256416,27 @@ var init_EffectPrim = __esmMin((() => {
 					this.ready = true;
 				});
 			}, () => {
+				if (gen !== this._initGen) return;
 				this.needCleanUp = true;
 			});
+		}
+		/**
+		* Invalidate GPU handles on context reset without permanently disposing the instance
+		*/
+		reset() {
+			this._initGen++;
+			this.ready = false;
+			this.needInit = true;
+			this.dirty = true;
+			this.buffer = null;
+			this.texture = null;
 		}
 		/**
 		* @param {object} gl context
 		*/
 		free(gl) {
 			this.freed = true;
+			this._initGen++;
 			this.ready = false;
 			if (this.buffer) {
 				gl.deleteBuffer(this.buffer);
@@ -252542,8 +256457,8 @@ var init_EffectPrim = __esmMin((() => {
 				this.needCleanUp = true;
 				return;
 			}
-			const frame = Math.floor((tick - this.startTick) / PRIM_TICK_MS);
-			const attribute = _program$27.attribute;
+			const frame = Math.floor((tick - this.startTick) / PRIM_TICK_MS$1);
+			const attribute = _program$30.attribute;
 			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
 			if (advancePrim(this.state, frame) || this.dirty) {
 				buildPrimGeometry(this.vertices, this.effect, this.state, this.position);
@@ -252552,7 +256467,7 @@ var init_EffectPrim = __esmMin((() => {
 			}
 			this.color[3] = this.state.alpha / 255;
 			if (this.color[3] <= 0) return;
-			gl.uniform4fv(_program$27.uniform.uColor, this.color);
+			gl.uniform4fv(_program$30.uniform.uColor, this.color);
 			gl.bindTexture(gl.TEXTURE_2D, this.texture);
 			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
 			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
@@ -252564,7 +256479,7 @@ var init_EffectPrim = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		static init(gl) {
-			_program$27 = WebGL_default.createShaderProgram(gl, EffectPrim_default$1, EffectPrim_default);
+			_program$30 = WebGL_default.createShaderProgram(gl, EffectPrim_default$1, EffectPrim_default);
 			this.ready = true;
 			this.renderBeforeEntities = false;
 		}
@@ -252572,9 +256487,9 @@ var init_EffectPrim = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		static free(gl) {
-			if (_program$27) {
-				gl.deleteProgram(_program$27);
-				_program$27 = null;
+			if (_program$30) {
+				gl.deleteProgram(_program$30);
+				_program$30 = null;
 			}
 			this.ready = false;
 		}
@@ -252585,9 +256500,9 @@ var init_EffectPrim = __esmMin((() => {
 		* @param {object} fog
 		*/
 		static beforeRender(gl, modelView, projection, fog) {
-			const uniform = _program$27.uniform;
-			const attribute = _program$27.attribute;
-			gl.useProgram(_program$27);
+			const uniform = _program$30.uniform;
+			const attribute = _program$30.attribute;
+			gl.useProgram(_program$30);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
@@ -252604,8 +256519,8 @@ var init_EffectPrim = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		static afterRender(gl) {
-			gl.disableVertexAttribArray(_program$27.attribute.aPosition);
-			gl.disableVertexAttribArray(_program$27.attribute.aTextureCoord);
+			gl.disableVertexAttribArray(_program$30.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$30.attribute.aTextureCoord);
 		}
 	};
 }));
@@ -252772,7 +256687,7 @@ var init_GroundScatter = __esmMin((() => {}));
 * @return {number}
 */
 function pathLeft(elapsed) {
-	return 1 - STEP$1 * (elapsed / TICK_MS + 1);
+	return 1 - STEP$1 * (elapsed / TICK_MS$2 + 1);
 }
 /**
 * A world point moved `cells` up the screen.
@@ -252882,9 +256797,9 @@ function fromWorld(point) {
 		-point[1]
 	];
 }
-var TICK_MS, STEP$1, TURN_NEAR, TURN_FAR;
+var TICK_MS$2, STEP$1, TURN_NEAR, TURN_FAR;
 var init_BezierArcThrowSim = __esmMin((() => {
-	TICK_MS = 1e3 / 60;
+	TICK_MS$2 = 1e3 / 60;
 	STEP$1 = .07;
 	TURN_NEAR = 4 * Math.PI / 3;
 	TURN_FAR = 2 * Math.PI / 3;
@@ -252926,683 +256841,6 @@ var init_BezierArcThrow = __esmMin((() => {
 		}
 	};
 }));
-// src/Renderer/Effects/RsmEffect.vs?raw
-var RsmEffect_default$1;
-var init_RsmEffect$2 = __esmMin((() => {
-	RsmEffect_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec3 aVertexNormal;\r\nin vec2 aTextureCoord;\r\nin float aAlpha;\r\n\r\nout vec2 vTextureCoord;\r\nout float vLightWeighting;\r\nout float vAlpha;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uModelMat;\r\nuniform mat3 uNodeNormalMat;\r\nuniform float uApplyNodeNormal;\r\n\r\nuniform vec3 uLightDirection;\r\nuniform mat3 uNormalMat;\r\n\r\nuniform vec3 uPosition;\r\nuniform float uSize;\r\n\r\nvoid main(void) {\r\n\r\n	vec4 position  = vec4(uPosition.x + 0.55, -uPosition.z - 0.5, uPosition.y, 1.0);\r\n	vec3 wp = (uModelMat * vec4(aPosition, 1.0)).xyz;  \r\n	position += vec4(wp.x * uSize, wp.y * -uSize, wp.z * uSize, 0.0);\r\n\r\n	gl_Position	 = uProjectionMat * uModelViewMat * position;\r\n\r\n	vTextureCoord   = aTextureCoord;\r\n	vAlpha		  = aAlpha;\r\n\r\n	vec4 lDirection  = uModelViewMat * vec4( uLightDirection, 0.0);\r\n	vec3 dirVector   = normalize(lDirection.xyz);\r\n	vec3 worldNormal = uApplyNodeNormal > 0.5 ? (uNodeNormalMat * aVertexNormal) : aVertexNormal;\r\n	vec3 viewNormal  = uNormalMat * worldNormal;\r\n	float dotProduct = dot( viewNormal, dirVector );\r\n	vLightWeighting  = max( dotProduct, 0.5 );\r\n}";
-}));
-// src/Renderer/Effects/RsmEffect.fs?raw
-var RsmEffect_default;
-var init_RsmEffect$1 = __esmMin((() => {
-	RsmEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vLightWeighting;\r\nin float vAlpha;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nuniform vec3  uLightAmbient;\r\nuniform vec3  uLightDiffuse;\r\nuniform float uLightOpacity;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample  = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n	if (textureSample.a == 0.0) {\r\n		discard;\r\n	}\r\n\r\n	vec3 Ambient	= uLightAmbient * uLightOpacity;\r\n	vec3 Diffuse	= uLightDiffuse * vLightWeighting;\r\n	vec4 LightColor = vec4( Ambient + Diffuse, 1.0);\r\n\r\n	fragColor	= textureSample * clamp(LightColor, 0.0, 1.0);\r\n	fragColor.a *= vAlpha;\r\n\r\n	if (uFogUse) {\r\n		float depth	 = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n		fragColor	= mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n	}\r\n}";
-}));
-// src/Renderer/Effects/RsmEffect.js
-/**
-* Create a per-effect scratchpad context to avoid shared mutable state
-* across effect instances.
-*/
-function createScratch() {
-	return {
-		matrix: mat4$16.create(),
-		nodeMatrix: mat4$16.create(),
-		mat4Node: mat4$16.create(),
-		quat: quat.create(),
-		vec3Pos: vec3$3.create(),
-		vec3Scale: vec3$3.create(),
-		vec3BoxCenter: vec3$3.create(),
-		normalMat: mat4$16.create(),
-		tempVec: vec3$3.create()
-	};
-}
-/**
-* Interpolate between two quaternions using SLERP
-*/
-function slerpQuat(ctx, q1, q2, t) {
-	quat.slerp(ctx.quat, q1, q2, t);
-	return ctx.quat;
-}
-/**
-* Interpolate between two vec3 using linear interpolation
-*/
-function lerpVec3(ctx, v1, v2, t) {
-	vec3$3.lerp(ctx.vec3Scale, v1, v2, t);
-	return ctx.vec3Scale;
-}
-/**
-* Get rotation at a specific frame from keyframes
-*/
-function getRotationAtFrame(ctx, rotKeyframes, frame, animLen) {
-	if (!rotKeyframes || rotKeyframes.length === 0) return null;
-	if (rotKeyframes.length === 1) return rotKeyframes[0].q;
-	let prevIdx = 0;
-	let nextIdx = 0;
-	for (let i = 0; i < rotKeyframes.length; i++) {
-		if (rotKeyframes[i].frame <= frame) prevIdx = i;
-		if (rotKeyframes[i].frame >= frame) {
-			nextIdx = i;
-			break;
-		}
-	}
-	if (nextIdx === 0 || rotKeyframes[nextIdx].frame < frame) {
-		prevIdx = rotKeyframes.length - 1;
-		nextIdx = 0;
-	}
-	if (prevIdx === nextIdx) return rotKeyframes[prevIdx].q;
-	const prevFrame = rotKeyframes[prevIdx].frame;
-	let nextFrame = rotKeyframes[nextIdx].frame;
-	if (nextFrame < prevFrame) nextFrame += animLen;
-	if (frame < prevFrame) frame += animLen;
-	let t = nextFrame - prevFrame > 0 ? (frame - prevFrame) / (nextFrame - prevFrame) : 0;
-	t = Math.max(0, Math.min(1, t));
-	return slerpQuat(ctx, rotKeyframes[prevIdx].q, rotKeyframes[nextIdx].q, t);
-}
-/**
-* Get position at a specific frame from keyframes
-*/
-function getPositionAtFrame(ctx, posKeyframes, frame, animLen) {
-	if (!posKeyframes || posKeyframes.length === 0) return null;
-	if (posKeyframes.length === 1) {
-		ctx.vec3Pos[0] = posKeyframes[0].px;
-		ctx.vec3Pos[1] = posKeyframes[0].py;
-		ctx.vec3Pos[2] = posKeyframes[0].pz;
-		return ctx.vec3Pos;
-	}
-	let prevIdx = 0;
-	let nextIdx = 0;
-	for (let i = 0; i < posKeyframes.length; i++) {
-		if (posKeyframes[i].frame <= frame) prevIdx = i;
-		if (posKeyframes[i].frame >= frame) {
-			nextIdx = i;
-			break;
-		}
-	}
-	if (nextIdx === 0 || posKeyframes[nextIdx].frame < frame) {
-		prevIdx = posKeyframes.length - 1;
-		nextIdx = 0;
-	}
-	if (prevIdx === nextIdx) {
-		const kf = posKeyframes[prevIdx];
-		ctx.vec3Pos[0] = kf.px;
-		ctx.vec3Pos[1] = kf.py;
-		ctx.vec3Pos[2] = kf.pz;
-		return ctx.vec3Pos;
-	}
-	const prevFrame = posKeyframes[prevIdx].frame;
-	let nextFrame = posKeyframes[nextIdx].frame;
-	if (nextFrame < prevFrame) nextFrame += animLen;
-	if (frame < prevFrame) frame += animLen;
-	let t = nextFrame - prevFrame > 0 ? (frame - prevFrame) / (nextFrame - prevFrame) : 0;
-	t = Math.max(0, Math.min(1, t));
-	const p1 = posKeyframes[prevIdx];
-	const p2 = posKeyframes[nextIdx];
-	ctx.vec3Pos[0] = p1.px + (p2.px - p1.px) * t;
-	ctx.vec3Pos[1] = p1.py + (p2.py - p1.py) * t;
-	ctx.vec3Pos[2] = p1.pz + (p2.pz - p1.pz) * t;
-	return ctx.vec3Pos;
-}
-/**
-* Get scale at a specific frame from keyframes
-*/
-function getScaleAtFrame(ctx, scaleKeyFrames, frame, animLen) {
-	if (!scaleKeyFrames || scaleKeyFrames.length === 0) return null;
-	if (scaleKeyFrames.length === 1) return scaleKeyFrames[0].Scale;
-	let prevIdx = 0;
-	let nextIdx = 0;
-	for (let i = 0; i < scaleKeyFrames.length; i++) {
-		if (scaleKeyFrames[i].Frame <= frame) prevIdx = i;
-		if (scaleKeyFrames[i].Frame >= frame) {
-			nextIdx = i;
-			break;
-		}
-	}
-	if (nextIdx === 0 || scaleKeyFrames[nextIdx].Frame < frame) {
-		prevIdx = scaleKeyFrames.length - 1;
-		nextIdx = 0;
-	}
-	if (prevIdx === nextIdx) return scaleKeyFrames[prevIdx].Scale;
-	const prevFrame = scaleKeyFrames[prevIdx].Frame;
-	let nextFrame = scaleKeyFrames[nextIdx].Frame;
-	if (nextFrame < prevFrame) nextFrame += animLen;
-	if (frame < prevFrame) frame += animLen;
-	let t = nextFrame - prevFrame > 0 ? (frame - prevFrame) / (nextFrame - prevFrame) : 0;
-	t = Math.max(0, Math.min(1, t));
-	return lerpVec3(ctx, scaleKeyFrames[prevIdx].Scale, scaleKeyFrames[nextIdx].Scale, t);
-}
-/**
-* Calculate normals (NONE type)
-*/
-function calcNormal_NONE(out) {
-	for (let i = 1, count = out.length; i < count; i += 3) out[i] = -1;
-}
-/**
-* Calculate normals (FLAT type) - uses identity normalMat (local space)
-*/
-function calcNormal_FLAT(node, out, groupUsed, tempVec) {
-	let i, j, count;
-	let face;
-	const faces = node.faces;
-	const vertices = node.vertices;
-	for (i = 0, j = 0, count = faces.length; i < count; ++i, j += 3) {
-		face = faces[i];
-		vec3$3.calcNormal(vertices[face.vertidx[0]], vertices[face.vertidx[1]], vertices[face.vertidx[2]], tempVec);
-		out[j] = tempVec[0];
-		out[j + 1] = tempVec[1];
-		out[j + 2] = tempVec[2];
-		if (face.smoothGroup !== void 0) groupUsed[face.smoothGroup] = true;
-	}
-}
-/**
-* Calculate normals (SMOOTH type)
-*/
-function calcNormal_SMOOTH(node, normal, groupUsed, group) {
-	let i, j, k, l, v, x, y, z, len;
-	const size = node.vertices.length;
-	const faces = node.faces;
-	let face, norm;
-	const count = faces.length;
-	for (j = 0; j < 32; ++j) {
-		if (!groupUsed[j]) continue;
-		group[j] = new Float32Array(size * 3);
-		norm = group[j];
-		for (v = 0, l = 0; v < size; ++v, l += 3) {
-			x = 0;
-			y = 0;
-			z = 0;
-			for (i = 0, k = 0; i < count; ++i, k += 3) {
-				face = faces[i];
-				if (face.smoothGroup === j && (face.vertidx[0] === v || face.vertidx[1] === v || face.vertidx[2] === v)) {
-					x += normal[k];
-					y += normal[k + 1];
-					z += normal[k + 2];
-				}
-			}
-			len = 1 / Math.sqrt(x * x + y * y + z * z);
-			if (!isFinite(len)) len = 1;
-			norm[l] = x * len;
-			norm[l + 1] = y * len;
-			norm[l + 2] = z * len;
-		}
-	}
-}
-/**
-* Generate mesh (FLAT normals)
-*/
-function generate_mesh_FLAT(node, vert, norm, mesh) {
-	let a, b, o, i, j, k, t, count;
-	const faces = node.faces;
-	const textures = node.textures;
-	const tver = node.tvertices;
-	const alpha = node.main.alpha;
-	const offset = [];
-	let face, idx, tidx, out;
-	for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
-	for (i = 0, o = 0, k = 0, count = faces.length; i < count; ++i, k += 3) {
-		face = faces[i];
-		idx = face.vertidx;
-		tidx = face.tvertidx;
-		t = textures[face.texid];
-		out = mesh[t];
-		o = offset[t];
-		for (j = 0; j < 3; j++, o += 9) {
-			a = idx[j] * 3;
-			b = tidx[j] * 6;
-			out[o + 0] = vert[a + 0];
-			out[o + 1] = vert[a + 1];
-			out[o + 2] = vert[a + 2];
-			out[o + 3] = norm[k + 0];
-			out[o + 4] = norm[k + 1];
-			out[o + 5] = norm[k + 2];
-			out[o + 6] = tver[b + 4];
-			out[o + 7] = tver[b + 5];
-			out[o + 8] = alpha;
-		}
-		offset[t] = o;
-	}
-}
-/**
-* Generate mesh (SMOOTH normals)
-*/
-function generate_mesh_SMOOTH(node, vert, shadeGroup, mesh) {
-	let a, b, o, i, j, t, count;
-	const faces = node.faces;
-	const textures = node.textures;
-	const tver = node.tvertices;
-	const alpha = node.main.alpha;
-	const offset = [];
-	let norm, face, idx, tidx, out;
-	for (i = 0, count = textures.length; i < count; ++i) offset[textures[i]] = 0;
-	for (i = 0, o = 0, count = faces.length; i < count; ++i) {
-		face = faces[i];
-		norm = shadeGroup[face.smoothGroup];
-		idx = face.vertidx;
-		tidx = face.tvertidx;
-		t = textures[face.texid];
-		out = mesh[t];
-		o = offset[t];
-		for (j = 0; j < 3; j++, o += 9) {
-			a = idx[j] * 3;
-			b = tidx[j] * 6;
-			out[o + 0] = vert[a + 0];
-			out[o + 1] = vert[a + 1];
-			out[o + 2] = vert[a + 2];
-			out[o + 3] = norm[a + 0];
-			out[o + 4] = norm[a + 1];
-			out[o + 5] = norm[a + 2];
-			out[o + 6] = tver[b + 4];
-			out[o + 7] = tver[b + 5];
-			out[o + 8] = alpha;
-		}
-		offset[t] = o;
-	}
-}
-/**
-* Get node matrix at a specific animation frame (world space, no camera view)
-*/
-function getNodeMatrixAtFrame(ctx, node, instanceMatrix, frame, animLen, outMat, outNormalMat) {
-	const matrix = ctx.matrix;
-	mat4$16.identity(matrix);
-	ctx.vec3BoxCenter[0] = -node.main.box.center[0];
-	ctx.vec3BoxCenter[1] = -node.main.box.max[1];
-	ctx.vec3BoxCenter[2] = -node.main.box.center[2];
-	mat4$16.translate(matrix, matrix, ctx.vec3BoxCenter);
-	const nodeMatrix = ctx.nodeMatrix;
-	if (node._parentMatrix) mat4$16.copy(nodeMatrix, node._parentMatrix);
-	else mat4$16.identity(nodeMatrix);
-	if (node.baseMatrix) mat4$16.multiply(nodeMatrix, nodeMatrix, node.baseMatrix);
-	const animPos = getPositionAtFrame(ctx, node.posKeyframes, frame, animLen);
-	if (animPos) mat4$16.translate(nodeMatrix, nodeMatrix, animPos);
-	else mat4$16.translate(nodeMatrix, nodeMatrix, node.pos);
-	const animRot = getRotationAtFrame(ctx, node.rotKeyframes, frame, animLen);
-	if (animRot) mat4$16.rotateQuat(nodeMatrix, nodeMatrix, animRot);
-	else if (node.rotKeyframes && node.rotKeyframes.length > 0) mat4$16.rotateQuat(nodeMatrix, nodeMatrix, node.rotKeyframes[0].q);
-	else mat4$16.rotate(nodeMatrix, nodeMatrix, node.rotangle, node.rotaxis);
-	const animScale = getScaleAtFrame(ctx, node.scaleKeyFrames, frame, animLen);
-	if (animScale) mat4$16.scale(nodeMatrix, nodeMatrix, animScale);
-	else mat4$16.scale(nodeMatrix, nodeMatrix, node.scale);
-	mat4$16.multiply(matrix, matrix, nodeMatrix);
-	if (!node.is_only) mat4$16.translate(matrix, matrix, node.offset);
-	mat4$16.multiply(matrix, matrix, mat3$1.toMat4(node.mat3, ctx.mat4Node));
-	mat4$16.multiply(outMat, instanceMatrix, matrix);
-	mat4$16.extractRotation(ctx.normalMat, outMat);
-	mat3$1.fromMat4(outNormalMat, ctx.normalMat);
-}
-/**
-* Compile a node in LOCAL space (no modelViewMat, no instance matrix)
-*/
-function compileNodeLocal(ctx, node) {
-	const textures = node.textures;
-	const faces = node.faces;
-	const vertices = node.vertices;
-	const mesh = {};
-	const mesh_size = [];
-	const shadeGroup = new Array(32).fill(null);
-	const shadeGroupUsed = new Array(32).fill(false);
-	let i, x, y, z, count;
-	count = vertices.length;
-	const vert = new Float32Array(count * 3);
-	for (i = 0; i < count; ++i) {
-		x = vertices[i][0];
-		y = vertices[i][1];
-		z = vertices[i][2];
-		vert[i * 3 + 0] = x;
-		vert[i * 3 + 1] = y;
-		vert[i * 3 + 2] = z;
-	}
-	const face_normal = new Float32Array(faces.length * 3);
-	for (i = 0, count = textures.length; i < count; ++i) mesh_size[textures[i]] = 0;
-	for (i = 0, count = faces.length; i < count; ++i) mesh_size[textures[faces[i].texid]]++;
-	for (i = 0, count = textures.length; i < count; ++i) mesh[textures[i]] = new Float32Array(mesh_size[textures[i]] * 9 * 3);
-	switch (node.main.shadeType) {
-		default:
-		case 0:
-			calcNormal_NONE(face_normal);
-			generate_mesh_FLAT(node, vert, face_normal, mesh);
-			break;
-		case 1:
-			calcNormal_FLAT(node, face_normal, shadeGroupUsed, ctx.tempVec);
-			generate_mesh_FLAT(node, vert, face_normal, mesh);
-			break;
-		case 2:
-			calcNormal_FLAT(node, face_normal, shadeGroupUsed, ctx.tempVec);
-			calcNormal_SMOOTH(node, face_normal, shadeGroupUsed, shadeGroup);
-			generate_mesh_SMOOTH(node, vert, shadeGroup, mesh);
-	}
-	return mesh;
-}
-/**
-* Get node matrix for non-animated model (mirrors Node.compile in Loaders/Model.js)
-*/
-function getNodeMatrixStatic(ctx, node, instanceMatrix, outMat, outNormalMat) {
-	const matrix = ctx.matrix;
-	mat4$16.identity(matrix);
-	ctx.vec3BoxCenter[0] = -node.main.box.center[0];
-	ctx.vec3BoxCenter[1] = -node.main.box.max[1];
-	ctx.vec3BoxCenter[2] = -node.main.box.center[2];
-	mat4$16.translate(matrix, matrix, ctx.vec3BoxCenter);
-	mat4$16.multiply(matrix, matrix, node.matrix);
-	if (!node.is_only) mat4$16.translate(matrix, matrix, node.offset);
-	mat4$16.multiply(matrix, matrix, mat3$1.toMat4(node.mat3, ctx.mat4Node));
-	mat4$16.multiply(outMat, instanceMatrix, matrix);
-	mat4$16.extractRotation(ctx.normalMat, outMat);
-	mat3$1.fromMat4(outNormalMat, ctx.normalMat);
-}
-function initModel(gl, data) {
-	const self = this;
-	const count = data.infos.length;
-	this.objects.length = count;
-	if (!this.buffer) this.buffer = gl.createBuffer();
-	gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-	gl.bufferData(gl.ARRAY_BUFFER, data.buffer, gl.STATIC_DRAW);
-	const glTextureCache = /* @__PURE__ */ new Map();
-	const pending = /* @__PURE__ */ new Map();
-	for (let i = 0; i < count; ++i) {
-		if (!this.objects[i]) this.objects[i] = {};
-		const info = data.infos[i];
-		const obj = this.objects[i];
-		obj.vertCount = info.vertCount;
-		obj.vertOffset = info.vertOffset;
-		obj.complete = false;
-		obj.modelMat = info.modelMat;
-		obj.normalMat = info.normalMat;
-		obj.nodeIndex = info.nodeIndex;
-		obj.instIndex = info.instIndex;
-		obj.applyNodeNormal = info.shadeType === 1 || info.shadeType === 2;
-		if (!info.textureData) continue;
-		const texPath = info.texPath;
-		if (glTextureCache.has(texPath)) {
-			obj.texture = glTextureCache.get(texPath);
-			obj.complete = true;
-			continue;
-		}
-		if (pending.has(texPath)) {
-			pending.get(texPath).push(i);
-			continue;
-		}
-		const waiting = [i];
-		pending.set(texPath, waiting);
-		WebGL_default.texture(gl, info.textureData, function(texture) {
-			glTextureCache.set(texPath, texture);
-			pending.delete(texPath);
-			for (let k = 0; k < waiting.length; ++k) {
-				self.objects[waiting[k]].texture = texture;
-				self.objects[waiting[k]].complete = true;
-			}
-		});
-	}
-}
-/**
-* Update node matrices for current animation frame
-*/
-function updateNodeMatrices(self, frame) {
-	const ctx = self._scratch;
-	const model = self.model;
-	const nodes = model.nodes;
-	const instances = model.instances;
-	for (let i = 0, count = self.objects.length; i < count; ++i) {
-		const obj = self.objects[i];
-		const node = nodes[obj.nodeIndex];
-		const instanceMatrix = instances[obj.instIndex];
-		getNodeMatrixAtFrame(ctx, node, instanceMatrix, frame, model.animLen, obj.modelMat, obj.normalMat);
-	}
-}
-var _program$26, _normalMat, mat4$16, mat3$1, quat, vec3$3, _light, RsmEffect;
-var init_RsmEffect = __esmMin((() => {
-	init_RsmEffect$2();
-	init_RsmEffect$1();
-	init_WebGL();
-	init_gl_matrix();
-	init_Client();
-	init_Model();
-	_program$26 = null;
-	_normalMat = /* @__PURE__ */ new Float32Array(9);
-	mat4$16 = gl_matrix_default.mat4;
-	mat3$1 = gl_matrix_default.mat3;
-	quat = gl_matrix_default.quat;
-	vec3$3 = gl_matrix_default.vec3;
-	_light = {
-		opacity: 1,
-		ambient: new Float32Array([
-			Math.PI,
-			Math.PI,
-			Math.PI
-		]),
-		diffuse: new Float32Array([
-			0,
-			0,
-			0
-		]),
-		direction: new Float32Array([
-			0,
-			1,
-			0
-		])
-	};
-	RsmEffect = class {
-		constructor(params) {
-			this.position = params.Inst.position;
-			this.size = params.effect.size || 1;
-			this.filename = "data\\model\\" + params.effect.file + ".rsm";
-			this.objects = [];
-			this.buffer = null;
-			this.model = null;
-			this.startTick = params.Inst.startTick || 0;
-			this.lastFrame = -1;
-			this.isAnimated = false;
-			this.animLen = 0;
-			this.fps = 30;
-			this.globalParameters = {
-				position: /* @__PURE__ */ new Float32Array(3),
-				rotation: /* @__PURE__ */ new Float32Array(3),
-				scale: new Float32Array([
-					-.075,
-					-.075,
-					.075
-				]),
-				filename: null
-			};
-			this._Params = params;
-			this._scratch = createScratch();
-		}
-		static init(gl) {
-			_program$26 = WebGL_default.createShaderProgram(gl, RsmEffect_default$1, RsmEffect_default);
-			this.ready = true;
-		}
-		init(gl, tick) {
-			const self = this;
-			let count, total, offset, length;
-			Client.getFile(this.filename, function(buf) {
-				self.model = new RSM(buf);
-				self.isAnimated = false;
-				self.animLen = self.model.animLen || 0;
-				self.fps = self.model.frameRatePerSecond || 30;
-				for (let n = 0; n < self.model.nodes.length; n++) {
-					const node = self.model.nodes[n];
-					if (node.rotKeyframes && node.rotKeyframes.length > 0 || node.posKeyframes && node.posKeyframes.length > 0 || node.scaleKeyFrames && node.scaleKeyFrames.length > 0) {
-						self.isAnimated = true;
-						break;
-					}
-				}
-				const objects = [];
-				let object;
-				self.globalParameters.filename = self.filename.replace("data/model/", "") + Math.floor(Math.random() * 15);
-				self.model.createInstance(self.globalParameters, 0, 0);
-				const nodes = self.model.nodes;
-				const instances = self.model.instances;
-				if (self.animLen <= 0) for (let ni = 0; ni < nodes.length; ni++) {
-					const node = nodes[ni];
-					node._parentMatrix = null;
-					if (node.parentname && node.parentname !== node.name) {
-						const parent = nodes.find((n) => n.name === node.parentname);
-						if (parent && !parent.absoluteTransform) node._parentMatrix = parent.matrix;
-					}
-				}
-				for (let ni = 0; ni < nodes.length; ni++) {
-					const localMesh = compileNodeLocal(self._scratch, nodes[ni]);
-					const textureKeys = Object.keys(localMesh);
-					for (let ki = 0; ki < textureKeys.length; ki++) {
-						const texIdx = textureKeys[ki];
-						objects.push({
-							texture: self.model.textures[texIdx],
-							alpha: self.model.alpha,
-							mesh: localMesh[texIdx],
-							nodeIndex: ni
-						});
-					}
-				}
-				total = 0;
-				const objCount = objects.length;
-				for (let i = 0; i < objCount; ++i) {
-					object = objects[i];
-					length = object.mesh.length;
-					object.vertOffset = total / 9;
-					object.vertCount = length / 9;
-					total += length;
-				}
-				const buffer = new Float32Array(total);
-				offset = 0;
-				for (let i = 0; i < objCount; ++i) {
-					object = objects[i];
-					length = object.mesh.length;
-					buffer.set(object.mesh, offset);
-					offset += length;
-				}
-				const drawInfos = [];
-				for (let ii = 0; ii < instances.length; ii++) for (let oi = 0; oi < objCount; oi++) {
-					const obj = objects[oi];
-					drawInfos.push({
-						texPath: `data/texture/${obj.texture}`,
-						textureData: null,
-						vertOffset: obj.vertOffset,
-						vertCount: obj.vertCount,
-						nodeIndex: obj.nodeIndex,
-						instIndex: ii,
-						modelMat: mat4$16.create(),
-						normalMat: mat3$1.create(),
-						shadeType: nodes[obj.nodeIndex].main.shadeType
-					});
-				}
-				count = drawInfos.length;
-				const textureDataCache = /* @__PURE__ */ new Map();
-				let i = -1;
-				function loadNextTexture() {
-					if (++i === count) {
-						initModel.call(self, gl, {
-							buffer,
-							infos: drawInfos
-						});
-						if (self.isAnimated) updateNodeMatrices(self, 0);
-						else for (let k = 0; k < count; ++k) {
-							const obj = self.objects[k];
-							getNodeMatrixStatic(self._scratch, nodes[obj.nodeIndex], instances[obj.instIndex], obj.modelMat, obj.normalMat);
-						}
-						self.ready = true;
-						return;
-					}
-					const info = drawInfos[i];
-					const texPath = info.texPath;
-					if (textureDataCache.has(texPath)) {
-						info.textureData = textureDataCache.get(texPath);
-						loadNextTexture();
-						return;
-					}
-					Client.loadFile(texPath, (_data) => {
-						textureDataCache.set(texPath, _data);
-						info.textureData = _data;
-						loadNextTexture();
-					}, () => {
-						loadNextTexture();
-					});
-				}
-				loadNextTexture();
-			});
-			this.needInit = false;
-		}
-		free(gl) {
-			const deletedTextures = /* @__PURE__ */ new Set();
-			for (let i = 0, count = this.objects.length; i < count; ++i) {
-				const obj = this.objects[i];
-				if (obj && obj.texture && !deletedTextures.has(obj.texture)) {
-					deletedTextures.add(obj.texture);
-					gl.deleteTexture(obj.texture);
-				}
-			}
-			if (this.buffer) {
-				gl.deleteBuffer(this.buffer);
-				this.buffer = null;
-			}
-			this.objects.length = 0;
-			this.ready = false;
-		}
-		static free(gl) {
-			if (_program$26) {
-				gl.deleteProgram(_program$26);
-				_program$26 = null;
-			}
-			this.ready = false;
-		}
-		static beforeRender(gl, modelView, projection, fog, tick) {
-			mat4$16.toInverseMat3(modelView, _normalMat);
-			mat3$1.transpose(_normalMat, _normalMat);
-			const uniform = _program$26.uniform;
-			const attribute = _program$26.attribute;
-			gl.useProgram(_program$26);
-			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
-			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
-			gl.uniformMatrix3fv(uniform.uNormalMat, false, _normalMat);
-			gl.uniform3fv(uniform.uLightDirection, _light.direction);
-			gl.uniform1f(uniform.uLightOpacity, _light.opacity);
-			gl.uniform3fv(uniform.uLightAmbient, _light.ambient);
-			gl.uniform3fv(uniform.uLightDiffuse, _light.diffuse);
-			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
-			gl.uniform1f(uniform.uFogNear, fog.near);
-			gl.uniform1f(uniform.uFogFar, fog.far);
-			gl.uniform3fv(uniform.uFogColor, fog.color);
-			gl.enableVertexAttribArray(attribute.aPosition);
-			gl.enableVertexAttribArray(attribute.aVertexNormal);
-			gl.enableVertexAttribArray(attribute.aTextureCoord);
-			gl.enableVertexAttribArray(attribute.aAlpha);
-			gl.activeTexture(gl.TEXTURE0);
-			gl.uniform1i(uniform.uDiffuse, 0);
-		}
-		render(gl, tick) {
-			const uniform = _program$26.uniform;
-			if (this.isAnimated && this.model && this.animLen > 0) {
-				const elapsed = tick - this.startTick;
-				const frame = Math.floor(elapsed * this.fps / 1e3 % this.animLen);
-				if (frame !== this.lastFrame) {
-					updateNodeMatrices(this, frame);
-					this.lastFrame = frame;
-				}
-			}
-			gl.uniform3fv(uniform.uPosition, this.position);
-			gl.uniform1f(uniform.uSize, this.size);
-			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-			const attribute = _program$26.attribute;
-			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 36, 0);
-			gl.vertexAttribPointer(attribute.aVertexNormal, 3, gl.FLOAT, false, 36, 12);
-			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 36, 24);
-			gl.vertexAttribPointer(attribute.aAlpha, 1, gl.FLOAT, false, 36, 32);
-			for (let i = 0, count = this.objects.length; i < count; ++i) {
-				const obj = this.objects[i];
-				if (obj && obj.complete) {
-					gl.bindTexture(gl.TEXTURE_2D, obj.texture);
-					gl.uniformMatrix4fv(uniform.uModelMat, false, obj.modelMat);
-					gl.uniformMatrix3fv(uniform.uNodeNormalMat, false, obj.normalMat);
-					gl.uniform1f(uniform.uApplyNodeNormal, obj.applyNodeNormal ? 1 : 0);
-					gl.drawArrays(gl.TRIANGLES, obj.vertOffset, obj.vertCount);
-				}
-			}
-		}
-		static afterRender(gl) {
-			const attribute = _program$26.attribute;
-			gl.disableVertexAttribArray(attribute.aPosition);
-			gl.disableVertexAttribArray(attribute.aVertexNormal);
-			gl.disableVertexAttribArray(attribute.aTextureCoord);
-			gl.disableVertexAttribArray(attribute.aAlpha);
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-		}
-	};
-}));
 // src/Renderer/Effects/TwoDEffect.js
 function getRandomIntInclusive(min, max) {
 	min = Math.ceil(min);
@@ -253636,10 +256874,9 @@ function twoDPulse(fx, start) {
 }
 var blendMode$2, shadow_index, TwoDEffect;
 var init_TwoDEffect = __esmMin((() => {
-	init_WebGL();
-	init_Client();
 	init_SpriteRenderer();
 	init_Camera();
+	init_EffectTextureCache();
 	blendMode$2 = {};
 	shadow_index = 0;
 	TwoDEffect = class {
@@ -253876,11 +257113,9 @@ var init_TwoDEffect = __esmMin((() => {
 			this.endTick = endTick;
 		}
 		init(gl) {
-			Client.loadFile(`data/texture/${this.textureName}`, (buffer) => {
-				WebGL_default.texture(gl, buffer, (texture) => {
-					this.texture = texture;
-					this.ready = true;
-				});
+			EffectTextureCache.getTexture(gl, `data/texture/${this.textureName}`, (texture) => {
+				this.texture = texture;
+				this.ready = true;
 			});
 		}
 		free(gl) {
@@ -254136,6 +257371,7 @@ var init_ThreeDEffect = __esmMin((() => {
 	init_Altitude$1();
 	init_Camera();
 	init_Entity$1();
+	init_EffectTextureCache();
 	blendMode$1 = {};
 	_sharedTextures = /* @__PURE__ */ new Map();
 	_soulStrikeFirstEffect = null;
@@ -254413,12 +257649,10 @@ var init_ThreeDEffect = __esmMin((() => {
 			this.textureList = [];
 			if (this.textureNameList.length > 0) {
 				const textureCount = this.textureNameList.length;
-				for (let i = 0; i < textureCount; i++) Client.loadFile(`data/texture/${this.textureNameList[i]}`, (buffer) => {
-					WebGL_default.texture(gl, buffer, (texture) => {
-						this.textureList[i] = texture;
-						this.loadedTextures++;
-						if (this.loadedTextures == textureCount) this.ready = true;
-					});
+				for (let i = 0; i < textureCount; i++) EffectTextureCache.getTexture(gl, `data/texture/${this.textureNameList[i]}`, (texture) => {
+					this.textureList[i] = texture;
+					this.loadedTextures++;
+					if (this.loadedTextures == textureCount) this.ready = true;
 				});
 			} else if (this.sharedTexture) {
 				this.sharedTextureName = this.textureName.slice(7);
@@ -254426,11 +257660,9 @@ var init_ThreeDEffect = __esmMin((() => {
 					this.texture = texture;
 					this.ready = true;
 				});
-			} else if (this.textureName) Client.loadFile(`data/texture/${this.textureName}`, (buffer) => {
-				WebGL_default.texture(gl, buffer, (texture) => {
-					this.texture = texture;
-					this.ready = true;
-				});
+			} else if (this.textureName) EffectTextureCache.getTexture(gl, `data/texture/${this.textureName}`, (texture) => {
+				this.texture = texture;
+				this.ready = true;
 			});
 			else this.ready = true;
 		}
@@ -254735,6 +257967,1228 @@ var init_ThreeDEffect = __esmMin((() => {
 		}
 	};
 }));
+// src/Renderer/Effects/Level99Bubble.vs?raw
+var Level99Bubble_default$1;
+var init_Level99Bubble$2 = __esmMin((() => {
+	Level99Bubble_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform float uZIndex;\r\n\r\nvoid main(void) {\r\n	gl_Position = uProjectionMat * uModelViewMat * vec4(aPosition, 1.0);\r\n	gl_Position.z -= uZIndex;\r\n	vTextureCoord = aTextureCoord;\r\n}";
+}));
+// src/Renderer/Effects/Level99Bubble.fs?raw
+var Level99Bubble_default;
+var init_Level99Bubble$1 = __esmMin((() => {
+	Level99Bubble_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\nuniform bool uSolidBg;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n	textureSample *= uColor;\r\n	fragColor = textureSample;\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}";
+}));
+// src/Renderer/Effects/Level99Bubble.js
+function randRange$1(min, max) {
+	return min + Math.random() * (max - min);
+}
+function wrapDegrees(angle) {
+	angle %= 360;
+	if (angle < 0) angle += 360;
+	return angle;
+}
+/**
+* Advance a phase angle toward a random target, reseed when reached.
+* Returns { angle, target }
+*/
+function advancePhase(current, target, stepScale = 1) {
+	let diff = target - current;
+	diff = (diff + 540) % 360 - 180;
+	const step = (2 + Math.random()) * stepScale;
+	if (Math.abs(diff) <= step) {
+		current = target;
+		target = randRange$1(0, 360);
+	} else current = wrapDegrees(current + Math.sign(diff) * step);
+	return {
+		angle: current,
+		target
+	};
+}
+function pickColor(flag1) {
+	if (flag1 === 1) return {
+		r: 80 / 255,
+		g: 80 / 255,
+		b: 1
+	};
+	if (flag1 === 11 || flag1 === 3) return {
+		r: .85,
+		g: .85,
+		b: .85
+	};
+	return {
+		r: 1,
+		g: 1,
+		b: 1
+	};
+}
+/**
+* Create an anchor with initial state
+*/
+function createAnchor(isGhost, seedMaxUnits) {
+	return {
+		x: 0,
+		y: randRange$1(0, seedMaxUnits),
+		z: 0
+	};
+}
+var DEG_TO_RAD$4, GAME_TO_WORLD, NUM_COLUMNS, ANCHORS_PER_COL, BASE_LIFT, REF_RADIUS, REF_SPEED, REF_DRIFT_K, REF_SEED_MAX, REF_RESET_Y, REF_ALPHA_OFFSET, REF_ALPHA_GAIN, ANCHOR_SIGNS, ANCHOR_PHASE_OFFSETS, debugConfig, _program$29, _buffer$16, BILLBOARD_CORNERS, Level99Bubble;
+var init_Level99Bubble = __esmMin((() => {
+	init_Level99Bubble$2();
+	init_Level99Bubble$1();
+	init_WebGL();
+	init_Camera();
+	init_Altitude$1();
+	init_SpriteRenderer();
+	init_EffectTextureCache();
+	DEG_TO_RAD$4 = Math.PI / 180;
+	GAME_TO_WORLD = .1 * 2.2;
+	NUM_COLUMNS = 4;
+	ANCHORS_PER_COL = 4;
+	BASE_LIFT = .05;
+	REF_RADIUS = 2.4;
+	REF_SPEED = .15;
+	REF_DRIFT_K = .15;
+	REF_SEED_MAX = 99;
+	REF_RESET_Y = -30;
+	REF_ALPHA_OFFSET = 20;
+	REF_ALPHA_GAIN = 30;
+	ANCHOR_SIGNS = [
+		{
+			kx: 1,
+			kz: 1
+		},
+		{
+			kx: -1,
+			kz: -1
+		},
+		{
+			kx: 1,
+			kz: -1
+		},
+		{
+			kx: -1,
+			kz: 1
+		}
+	];
+	ANCHOR_PHASE_OFFSETS = [
+		{
+			pa: 0,
+			pb: 2
+		},
+		{
+			pa: 4,
+			pb: 6
+		},
+		{
+			pa: 8,
+			pb: 10
+		},
+		{
+			pa: 12,
+			pb: 14
+		}
+	];
+	debugConfig = {
+		scaleMult: .6,
+		seedMax: REF_SEED_MAX,
+		ghostSeedMax: 60,
+		showRedBg: false,
+		bgAlpha: .3,
+		bgRadiusFactor: 2,
+		fallSpeedMult: 1,
+		respawnDepthMult: 1,
+		alphaOffset: REF_ALPHA_OFFSET,
+		alphaGain: REF_ALPHA_GAIN,
+		floorLimit: Math.abs(REF_RESET_Y)
+	};
+	BILLBOARD_CORNERS = [
+		{
+			x: -1,
+			y: -1
+		},
+		{
+			x: 1,
+			y: -1
+		},
+		{
+			x: 1,
+			y: 1
+		},
+		{
+			x: -1,
+			y: 1
+		}
+	];
+	Level99Bubble = class {
+		constructor(position, textureName, tick, flag1, options = {}) {
+			this.position = position;
+			this.textureName = textureName || "whitelight.tga";
+			this.tick = tick || 0;
+			this._lastTick = tick || Date.now();
+			this.flag1 = flag1 === 0 || flag1 ? flag1 : 1;
+			const isGhost = this.flag1 === 11 || this.flag1 === 3;
+			this.baseRadius = typeof options.baseRadius === "number" ? options.baseRadius : this.flag1 === 1 ? REF_RADIUS : isGhost ? 3.2 : .8;
+			this.fallSpeed = isGhost ? .6 : REF_SPEED;
+			this.seedMax = isGhost ? debugConfig.ghostSeedMax : debugConfig.seedMax;
+			this.resetY = isGhost ? -debugConfig.ghostSeedMax : REF_RESET_Y;
+			this.driftK = REF_DRIFT_K;
+			this.color = pickColor(this.flag1);
+			this.isGhost = isGhost;
+			this.passCount = typeof options.passCount === "number" ? options.passCount : this.flag1 === 1 ? 2 : 1;
+			this.columns = [];
+			const numCols = isGhost ? 1 : NUM_COLUMNS;
+			for (let ec = 0; ec < numCols; ec++) {
+				const column = {
+					life: true,
+					anchors: [],
+					phases: /* @__PURE__ */ new Float32Array(16),
+					phaseTargets: /* @__PURE__ */ new Float32Array(16)
+				};
+				for (let p = 0; p < 16; p++) {
+					column.phases[p] = randRange$1(0, 360);
+					column.phaseTargets[p] = randRange$1(0, 360);
+				}
+				for (let a = 0; a < ANCHORS_PER_COL; a++) {
+					const anchor = createAnchor(isGhost, this.seedMax);
+					column.anchors.push(anchor);
+				}
+				this.columns.push(column);
+			}
+			this.quadData = /* @__PURE__ */ new Float32Array(30);
+			this.tmpPoints = [
+				[
+					0,
+					0,
+					0
+				],
+				[
+					0,
+					0,
+					0
+				],
+				[
+					0,
+					0,
+					0
+				],
+				[
+					0,
+					0,
+					0
+				]
+			];
+		}
+		init(gl) {
+			this._freed = false;
+			EffectTextureCache.getTexture(gl, `data/texture/effect/${this.textureName}`, (texture) => {
+				if (this._freed) return;
+				this.texture = texture;
+				this.ready = true;
+			});
+		}
+		free(gl) {
+			this._freed = true;
+			this.texture = null;
+			this.ready = false;
+		}
+		/**
+		* Compute alpha based on height using reference formula:
+		* alpha(y) = clamp(250 + gain*(y + offset), 0, 250)
+		* Full above y=-offset, fades out by y=-(offset + 250/gain)
+		*/
+		computeAlpha(localY) {
+			const offset = debugConfig.alphaOffset;
+			let alpha255 = 250 + debugConfig.alphaGain * (localY + offset);
+			alpha255 = Math.max(0, Math.min(250, alpha255));
+			return alpha255 / 255;
+		}
+		/**
+		* Update all phases in a column (advance toward random targets)
+		*/
+		updatePhases(column, stepScale = 1) {
+			for (let i = 0; i < 16; i++) {
+				const result = advancePhase(column.phases[i], column.phaseTargets[i], stepScale);
+				column.phases[i] = result.angle;
+				column.phaseTargets[i] = result.target;
+			}
+		}
+		/**
+		* Update a single anchor within a column
+		* Reference behavior:
+		* - X,Z jitter: x += kx * sin(phaseA), z += kz * sin(phaseB) when y < 0
+		* - Y drift: y -= v each frame
+		* - Reset when y < resetY: x=z=0, y=rand[0,seedMax], reseed phases
+		*/
+		updateAnchor(column, anchorIndex, stepScale = 1) {
+			const anchor = column.anchors[anchorIndex];
+			const signs = ANCHOR_SIGNS[anchorIndex];
+			const phaseOffsets = ANCHOR_PHASE_OFFSETS[anchorIndex];
+			if (anchor.y < 0) {
+				const phaseA = column.phases[phaseOffsets.pa] * DEG_TO_RAD$4;
+				const phaseB = column.phases[phaseOffsets.pb] * DEG_TO_RAD$4;
+				anchor.x += signs.kx * this.driftK * Math.sin(phaseA) * stepScale;
+				anchor.z += signs.kz * this.driftK * Math.sin(phaseB) * stepScale;
+			}
+			anchor.y -= this.fallSpeed * debugConfig.fallSpeedMult * stepScale;
+			const resetLimit = this.resetY * debugConfig.respawnDepthMult;
+			if (anchor.y < resetLimit) {
+				anchor.x = 0;
+				anchor.z = 0;
+				anchor.y = randRange$1(0, this.seedMax);
+				column.phases[phaseOffsets.pa] = randRange$1(0, 360);
+				column.phaseTargets[phaseOffsets.pa] = randRange$1(0, 360);
+				column.phases[phaseOffsets.pb] = randRange$1(0, 360);
+				column.phaseTargets[phaseOffsets.pb] = randRange$1(0, 360);
+			}
+		}
+		fillQuad(points, quadData) {
+			quadData[0] = points[0][0];
+			quadData[1] = points[0][1];
+			quadData[2] = points[0][2];
+			quadData[3] = 0;
+			quadData[4] = 0;
+			quadData[5] = points[1][0];
+			quadData[6] = points[1][1];
+			quadData[7] = points[1][2];
+			quadData[8] = 1;
+			quadData[9] = 0;
+			quadData[10] = points[2][0];
+			quadData[11] = points[2][1];
+			quadData[12] = points[2][2];
+			quadData[13] = 1;
+			quadData[14] = 1;
+			quadData[15] = points[2][0];
+			quadData[16] = points[2][1];
+			quadData[17] = points[2][2];
+			quadData[18] = 1;
+			quadData[19] = 1;
+			quadData[20] = points[3][0];
+			quadData[21] = points[3][1];
+			quadData[22] = points[3][2];
+			quadData[23] = 0;
+			quadData[24] = 1;
+			quadData[25] = points[0][0];
+			quadData[26] = points[0][1];
+			quadData[27] = points[0][2];
+			quadData[28] = 0;
+			quadData[29] = 0;
+		}
+		render(gl, tick) {
+			if (!this.ready || !this.texture) return;
+			const uniform = _program$29.uniform;
+			const groundZ = Altitude.getCellHeight(this.position[0], this.position[1]);
+			const basePos = [
+				this.position[0] + .5,
+				-groundZ - BASE_LIFT,
+				this.position[1] + .5
+			];
+			const viewPitch = Camera.angle[0];
+			const viewYaw = Camera.angle[1];
+			const beta = (360 - viewPitch + 90) % 360 * DEG_TO_RAD$4;
+			const alpha = (360 - viewYaw) % 360 * DEG_TO_RAD$4;
+			const sinBeta = Math.sin(beta);
+			const cosBeta = Math.cos(beta);
+			const sinAlpha = Math.sin(alpha);
+			const cosAlpha = Math.cos(alpha);
+			gl.bindTexture(gl.TEXTURE_2D, this.texture);
+			if (debugConfig.showRedBg) this.renderBackground(gl, basePos);
+			const radius = this.baseRadius * GAME_TO_WORLD * debugConfig.scaleMult;
+			const RAG_TICK_MS = 25;
+			const dt = Math.min(tick - (this._lastTick || tick), 250);
+			this._lastTick = tick;
+			const stepScale = dt / RAG_TICK_MS;
+			for (let ec = 0; ec < this.columns.length; ec++) {
+				const column = this.columns[ec];
+				if (!column.life) continue;
+				this.updatePhases(column, stepScale);
+				for (let ai = 0; ai < column.anchors.length; ai++) {
+					this.updateAnchor(column, ai, stepScale);
+					const anchor = column.anchors[ai];
+					const anchorWorldX = anchor.x * GAME_TO_WORLD;
+					const anchorWorldY = anchor.y * GAME_TO_WORLD;
+					const anchorWorldZ = anchor.z * GAME_TO_WORLD;
+					for (let k = 0; k < BILLBOARD_CORNERS.length; k++) {
+						const corner = BILLBOARD_CORNERS[k];
+						const localX = corner.x * radius;
+						const localZ = corner.y * radius;
+						const ry = -localZ * sinBeta;
+						let rz = localZ * cosBeta;
+						const rx = localX * cosAlpha + rz * sinAlpha;
+						rz = -localX * sinAlpha + rz * cosAlpha;
+						const finalX = basePos[0] + anchorWorldX + rx;
+						const finalY = basePos[1] + anchorWorldY + ry;
+						const finalZ = basePos[2] + anchorWorldZ + rz;
+						this.tmpPoints[k][0] = finalX;
+						this.tmpPoints[k][1] = finalY;
+						this.tmpPoints[k][2] = finalZ;
+					}
+					if (anchor.y > 0) continue;
+					const alphaValue = this.computeAlpha(anchor.y);
+					if (alphaValue <= 0) continue;
+					this.fillQuad(this.tmpPoints, this.quadData);
+					gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.quadData);
+					const self = this;
+					SpriteRenderer.runWithDepth(true, false, false, function() {
+						for (let pass = 0; pass < self.passCount; pass++) {
+							gl.uniform4f(uniform.uColor, self.color.r, self.color.g, self.color.b, alphaValue);
+							gl.uniform1f(uniform.uZIndex, .01 + ec * .002 + ai * 1e-4 + pass * 5e-5);
+							gl.drawArrays(gl.TRIANGLES, 0, 6);
+						}
+					});
+				}
+			}
+		}
+		renderBackground(gl, basePos) {
+			const uniform = _program$29.uniform;
+			const radius = this.baseRadius * GAME_TO_WORLD * debugConfig.bgRadiusFactor;
+			const height = this.seedMax * GAME_TO_WORLD;
+			function drawQuad(v0, v1, v2, v3) {
+				for (let i = 0; i < 3; i++) {
+					this.tmpPoints[0][i] = v0[i];
+					this.tmpPoints[1][i] = v1[i];
+					this.tmpPoints[2][i] = v2[i];
+					this.tmpPoints[3][i] = v3[i];
+				}
+				this.fillQuad(this.tmpPoints, this.quadData);
+				gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.quadData);
+				gl.uniform1i(uniform.uSolidBg, 1);
+				gl.uniform4f(uniform.uColor, 1, 0, 0, debugConfig.bgAlpha);
+				gl.uniform1f(uniform.uZIndex, 5e-4);
+				SpriteRenderer.runWithDepth(true, true, false, function() {
+					gl.drawArrays(gl.TRIANGLES, 0, 6);
+				});
+			}
+			const x0 = basePos[0] - radius;
+			const x1 = basePos[0] + radius;
+			const z0 = basePos[2] - radius;
+			const z1 = basePos[2] + radius;
+			const y0 = basePos[1];
+			const y1 = basePos[1] + height;
+			drawQuad.call(this, [
+				x0,
+				y0,
+				z0
+			], [
+				x1,
+				y0,
+				z0
+			], [
+				x1,
+				y0,
+				z1
+			], [
+				x0,
+				y0,
+				z1
+			]);
+			drawQuad.call(this, [
+				x0,
+				y1,
+				z0
+			], [
+				x1,
+				y1,
+				z0
+			], [
+				x1,
+				y1,
+				z1
+			], [
+				x0,
+				y1,
+				z1
+			]);
+			drawQuad.call(this, [
+				x0,
+				y0,
+				z0
+			], [
+				x1,
+				y0,
+				z0
+			], [
+				x1,
+				y1,
+				z0
+			], [
+				x0,
+				y1,
+				z0
+			]);
+			drawQuad.call(this, [
+				x1,
+				y0,
+				z0
+			], [
+				x1,
+				y0,
+				z1
+			], [
+				x1,
+				y1,
+				z1
+			], [
+				x1,
+				y1,
+				z0
+			]);
+			drawQuad.call(this, [
+				x1,
+				y0,
+				z1
+			], [
+				x0,
+				y0,
+				z1
+			], [
+				x0,
+				y1,
+				z1
+			], [
+				x1,
+				y1,
+				z1
+			]);
+			drawQuad.call(this, [
+				x0,
+				y0,
+				z1
+			], [
+				x0,
+				y0,
+				z0
+			], [
+				x0,
+				y1,
+				z0
+			], [
+				x0,
+				y1,
+				z1
+			]);
+			gl.uniform1i(uniform.uSolidBg, 0);
+		}
+		static init(gl) {
+			_program$29 = WebGL_default.createShaderProgram(gl, Level99Bubble_default$1, Level99Bubble_default);
+			_buffer$16 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$16);
+			gl.bufferData(gl.ARRAY_BUFFER, 120, gl.DYNAMIC_DRAW);
+			this.ready = true;
+			this.renderBeforeEntities = true;
+		}
+		static free(gl) {
+			if (_program$29) {
+				gl.deleteProgram(_program$29);
+				_program$29 = null;
+			}
+			if (_buffer$16) {
+				gl.deleteBuffer(_buffer$16);
+				_buffer$16 = null;
+			}
+			this.ready = false;
+		}
+		static beforeRender(gl, modelView, projection, fog) {
+			const uniform = _program$29.uniform;
+			const attribute = _program$29.attribute;
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+			gl.useProgram(_program$29);
+			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
+			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
+			gl.uniform1f(uniform.uFogNear, fog.near);
+			gl.uniform1f(uniform.uFogFar, fog.far);
+			gl.uniform3fv(uniform.uFogColor, fog.color);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.uniform1i(uniform.uDiffuse, 0);
+			gl.uniform1i(uniform.uSolidBg, 0);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$16);
+			gl.enableVertexAttribArray(attribute.aPosition);
+			gl.enableVertexAttribArray(attribute.aTextureCoord);
+			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
+			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
+		}
+		static afterRender(gl) {
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+			gl.disableVertexAttribArray(_program$29.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$29.attribute.aTextureCoord);
+		}
+	};
+}));
+// src/Renderer/Effects/LevelAura.fs?raw
+var LevelAura_default;
+var init_LevelAura = __esmMin((() => {
+	LevelAura_default = "#version 300 es\r\n\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n	// Additive RO effect textures may store intensity in RGB with zero alpha (32-bit TGA)\r\n	// or use a black background with alpha 1.0 (24-bit TGA/BMP).\r\n	float lum = max(textureSample.r, max(textureSample.g, textureSample.b));\r\n	float alpha = textureSample.a > 0.004 ? textureSample.a : lum;\r\n\r\n	if (alpha < 0.01 || lum < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	fragColor = vec4(textureSample.rgb, alpha) * uColor;\r\n\r\n	if (uFogUse) {\r\n		float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor       = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}\r\n";
+}));
+// src/Renderer/Effects/LevelAuraEffect.js
+function bubbleTexturePath(frame) {
+	return `data/texture/effect/w_bubble${String(frame + 1).padStart(2, "0")}.tga`;
+}
+function writeVertex$2(out, offset, x, y, z, u, v) {
+	out[offset + 0] = x;
+	out[offset + 1] = y;
+	out[offset + 2] = z;
+	out[offset + 3] = u;
+	out[offset + 4] = v;
+	return offset + 5;
+}
+var DEG_TO_RAD$3, TICK_MS$1, UNITS_PER_CELL$3, BUBBLE_FRAMES$1, BUBBLE_SEGMENTS, BAND_VERTS, SHOCK_VERTS, SHOCK_LIFT, SIN_80, COS_80, TIER_PALETTES, _program$28, LevelAuraEffect;
+var init_LevelAuraEffect = __esmMin((() => {
+	init_WebGL();
+	init_Altitude$1();
+	init_Camera();
+	init_SpriteRenderer();
+	init_EffectTextureCache();
+	init_EffectConst();
+	init_EffectPrim$2();
+	init_LevelAura();
+	DEG_TO_RAD$3 = Math.PI / 180;
+	TICK_MS$1 = 1e3 / 60;
+	UNITS_PER_CELL$3 = 5;
+	BUBBLE_FRAMES$1 = 27;
+	BUBBLE_SEGMENTS = 21;
+	BAND_VERTS = 126;
+	SHOCK_VERTS = 6;
+	SHOCK_LIFT = .05;
+	SIN_80 = Math.sin(80 * DEG_TO_RAD$3);
+	COS_80 = Math.cos(80 * DEG_TO_RAD$3);
+	TIER_PALETTES = {
+		[EffectConst_default.EF_LEVEL150]: {
+			bubble: [
+				100 / 255,
+				100 / 255,
+				1
+			],
+			shock2: [
+				105 / 255,
+				105 / 255,
+				1
+			],
+			shock3: [
+				35 / 255,
+				35 / 255,
+				1
+			]
+		},
+		[EffectConst_default.EF_LEVEL160]: {
+			bubble: [
+				1,
+				1,
+				100 / 255
+			],
+			shock2: [
+				1,
+				1,
+				105 / 255
+			],
+			shock3: [
+				1,
+				1,
+				35 / 255
+			]
+		},
+		[EffectConst_default.EF_LEVEL185]: {
+			bubble: [
+				1,
+				155 / 255,
+				155 / 255
+			],
+			shock2: [
+				1,
+				155 / 255,
+				155 / 255
+			],
+			shock3: [
+				1,
+				55 / 255,
+				55 / 255
+			]
+		},
+		[EffectConst_default.EF_LEVEL4TH]: {
+			bubble: [
+				1,
+				155 / 255,
+				0
+			],
+			shock2: [
+				1,
+				155 / 255,
+				0
+			],
+			shock3: [
+				1,
+				155 / 255,
+				0
+			]
+		}
+	};
+	_program$28 = null;
+	LevelAuraEffect = class {
+		/**
+		* @param {Float32Array|number[]} position owner entity position
+		* @param {number} startTick
+		* @param {number} effectId EF_LEVEL150 | EF_LEVEL160 | EF_LEVEL185 | EF_LEVEL4TH
+		*/
+		constructor(position, startTick, effectId) {
+			this.position = position;
+			this.startTick = startTick || 0;
+			this.effectId = effectId || EffectConst_default.EF_LEVEL150;
+			this.palette = TIER_PALETTES[this.effectId] || TIER_PALETTES[EffectConst_default.EF_LEVEL150];
+			this.bands = [];
+			const alphaOffsets = [45, 25];
+			for (let setIdx = 0; setIdx < alphaOffsets.length; setIdx++) {
+				const alphaOffset = alphaOffsets[setIdx];
+				for (let ring = 0; ring < 4; ring++) this.bands.push({
+					ring,
+					startAngle: (ring + 2) * 90 % 360,
+					speedParam: 30 - ring,
+					tilt: 80,
+					scale: 3.5,
+					alpha: alphaOffset + (3 - ring) * 45,
+					elapsedFrames: 0
+				});
+			}
+			this.shocks = [
+				{
+					kind: 2,
+					segment: 0,
+					phase: 0,
+					size: 11,
+					rgb: this.palette.shock2
+				},
+				{
+					kind: 2,
+					segment: 1,
+					phase: 180,
+					size: 11,
+					rgb: this.palette.shock2
+				},
+				{
+					kind: 3,
+					segment: 0,
+					phase: 0,
+					size: 18,
+					rgb: this.palette.shock3
+				},
+				{
+					kind: 3,
+					segment: 1,
+					phase: 180,
+					size: 18,
+					rgb: this.palette.shock3
+				}
+			];
+			this._ticks = 0;
+			this._freed = false;
+			this.buffer = null;
+			this.bubbleTextures = new Array(BUBBLE_FRAMES$1).fill(null);
+			this._fallbackBubbleTex = null;
+			this.shock2Texture = null;
+			this.shock3Texture = null;
+			this.bandVertices = /* @__PURE__ */ new Float32Array(630);
+			this.shockVertices = /* @__PURE__ */ new Float32Array(30);
+			this.color = /* @__PURE__ */ new Float32Array(4);
+		}
+		init(gl) {
+			this._freed = false;
+			this.buffer = gl.createBuffer();
+			this.ready = true;
+			const texOptions = { preserveZeroAlphaRgb: true };
+			for (let i = 0; i < BUBBLE_FRAMES$1; i++) EffectTextureCache.getTexture(gl, bubbleTexturePath(i), (tex) => {
+				if (this._freed) return;
+				this.bubbleTextures[i] = tex;
+				if (!this._fallbackBubbleTex) this._fallbackBubbleTex = tex;
+			}, void 0, void 0, texOptions);
+			EffectTextureCache.getTextureWithFallback(gl, [
+				"data/texture/effect/emp shock.tga",
+				"data/texture/effect/emp shock.bmp",
+				"data/texture/effect/cir0002.tga",
+				"data/texture/effect/cir0002.bmp",
+				"data/texture/effect/ring_blue.tga"
+			], (tex) => {
+				this.shock2Texture = tex;
+			}, () => this._freed, texOptions);
+			EffectTextureCache.getTextureWithFallback(gl, [
+				"data/texture/effect/cir0002.tga",
+				"data/texture/effect/cir0002.bmp",
+				"data/texture/effect/ring_blue.tga"
+			], (tex) => {
+				this.shock3Texture = tex;
+			}, () => this._freed, texOptions);
+		}
+		reset() {
+			this.ready = false;
+			this.needInit = true;
+			this.buffer = null;
+			this.bubbleTextures.fill(null);
+			this._fallbackBubbleTex = null;
+			this.shock2Texture = null;
+			this.shock3Texture = null;
+		}
+		free(gl) {
+			this._freed = true;
+			this.ready = false;
+			if (this.buffer && gl) gl.deleteBuffer(this.buffer);
+			this.buffer = null;
+			this.bubbleTextures.fill(null);
+			this._fallbackBubbleTex = null;
+			this.shock2Texture = null;
+			this.shock3Texture = null;
+		}
+		stepTick() {
+			for (let i = 0; i < this.bands.length; i++) {
+				const band = this.bands[i];
+				band.tilt -= 1;
+				band.scale += .07;
+				if (band.tilt < 10) {
+					band.tilt = 10;
+					band.alpha = 0;
+				}
+				if (band.scale >= 3.5) {
+					band.alpha -= 3;
+					if (band.alpha <= 0) {
+						band.tilt = 74;
+						band.scale = 2.87;
+					}
+					if (band.alpha < 0) band.alpha = 0;
+				} else band.alpha += 10;
+				band.elapsedFrames++;
+			}
+			for (let i = 0; i < this.shocks.length; i++) this.shocks[i].phase = (this.shocks[i].phase + 3) % 360;
+		}
+		buildBandGeometry(band, groundZ) {
+			const out = this.bandVertices;
+			const cx = this.position[0] + .5;
+			const cy = -groundZ;
+			const cz = this.position[1] + .5;
+			const scaleXZ = band.scale * .5;
+			const sinTilt = Math.sin(band.tilt * DEG_TO_RAD$3);
+			let prevInnerX = 0;
+			let prevInnerZ = 0;
+			let prevOuterX = 0;
+			let prevOuterY = 0;
+			let prevOuterZ = 0;
+			let o = 0;
+			for (let seg = 0; seg <= BUBBLE_SEGMENTS; seg++) {
+				const dirRad = (18 * seg + band.startAngle) % 360 * DEG_TO_RAD$3;
+				const cosDir = Math.cos(dirRad);
+				const sinDir = Math.sin(dirRad);
+				const mod = 1 + .15 * Math.sin(seg * 9 * DEG_TO_RAD$3);
+				const baseRadius = band.speedParam * mod;
+				const spread = baseRadius * COS_80;
+				const height = baseRadius * SIN_80;
+				const scaleY = sinTilt / mod;
+				const innerX = cx + cosDir * 3.5 * scaleXZ / UNITS_PER_CELL$3;
+				const innerZ = cz + sinDir * 3.5 * scaleXZ / UNITS_PER_CELL$3;
+				const outerX = cx + (cosDir * 3.5 + spread * cosDir) * scaleXZ / UNITS_PER_CELL$3;
+				const outerZ = cz + (sinDir * 3.5 + spread * sinDir) * scaleXZ / UNITS_PER_CELL$3;
+				const outerY = cy - height * scaleY / UNITS_PER_CELL$3;
+				if (seg > 0) {
+					const u0 = seg / BUBBLE_SEGMENTS;
+					const u1 = (seg + 1) / BUBBLE_SEGMENTS;
+					o = writeVertex$2(out, o, prevOuterX, prevOuterY, prevOuterZ, u0, 0);
+					o = writeVertex$2(out, o, outerX, outerY, outerZ, u1, 0);
+					o = writeVertex$2(out, o, prevInnerX, cy, prevInnerZ, u0, 1);
+					o = writeVertex$2(out, o, outerX, outerY, outerZ, u1, 0);
+					o = writeVertex$2(out, o, innerX, cy, innerZ, u1, 1);
+					o = writeVertex$2(out, o, prevInnerX, cy, prevInnerZ, u0, 1);
+				}
+				prevInnerX = innerX;
+				prevInnerZ = innerZ;
+				prevOuterX = outerX;
+				prevOuterY = outerY;
+				prevOuterZ = outerZ;
+			}
+		}
+		buildShockGeometry(shock, groundZ, yawDeg) {
+			const out = this.shockVertices;
+			const s = (shock.size * .1 * Math.sin(shock.phase * DEG_TO_RAD$3) + 1 + shock.size * .8) / UNITS_PER_CELL$3;
+			const angleRad = (shock.segment * 23 - 160 - yawDeg) * DEG_TO_RAD$3;
+			const cosA = Math.cos(angleRad);
+			const sinA = Math.sin(angleRad);
+			const cx = this.position[0] + .5;
+			const cy = -groundZ - SHOCK_LIFT;
+			const cz = this.position[1] + .5;
+			const rx = cosA * s;
+			const rz = sinA * s;
+			const ux = -sinA * s;
+			const uz = cosA * s;
+			const x0 = cx - rx - ux;
+			const z0 = cz - rz - uz;
+			const x1 = cx + rx - ux;
+			const z1 = cz + rz - uz;
+			const x2 = cx - rx + ux;
+			const z2 = cz - rz + uz;
+			const x3 = cx + rx + ux;
+			const z3 = cz + rz + uz;
+			let o = 0;
+			o = writeVertex$2(out, o, x0, cy, z0, 0, 0);
+			o = writeVertex$2(out, o, x1, cy, z1, 1, 0);
+			o = writeVertex$2(out, o, x2, cy, z2, 0, 1);
+			o = writeVertex$2(out, o, x1, cy, z1, 1, 0);
+			o = writeVertex$2(out, o, x3, cy, z3, 1, 1);
+			writeVertex$2(out, o, x2, cy, z2, 0, 1);
+		}
+		render(gl, tick) {
+			if (!this.ready || !this.buffer) return;
+			const targetTicks = Math.max(1, Math.floor((tick - this.startTick) / TICK_MS$1) + 1);
+			if (targetTicks - this._ticks > 60) this._ticks = targetTicks - 1;
+			while (this._ticks < targetTicks) {
+				this.stepTick();
+				this._ticks++;
+			}
+			const groundZ = Altitude.getCellHeight(this.position[0], this.position[1]);
+			const attribute = _program$28.attribute;
+			const colorUniform = _program$28.uniform.uColor;
+			const yawDeg = Camera.angle[1];
+			const self = this;
+			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+			SpriteRenderer.runWithDepth(true, false, false, function() {
+				gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+				self.color[0] = self.palette.bubble[0];
+				self.color[1] = self.palette.bubble[1];
+				self.color[2] = self.palette.bubble[2];
+				for (let i = 0; i < self.bands.length; i++) {
+					const band = self.bands[i];
+					const alpha = Math.min(255, band.alpha);
+					if (alpha <= 0) continue;
+					const tex = self.bubbleTextures[band.elapsedFrames % BUBBLE_FRAMES$1] || self._fallbackBubbleTex;
+					if (!tex) continue;
+					self.buildBandGeometry(band, groundZ);
+					gl.bufferData(gl.ARRAY_BUFFER, self.bandVertices, gl.DYNAMIC_DRAW);
+					gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
+					gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
+					gl.bindTexture(gl.TEXTURE_2D, tex);
+					self.color[3] = alpha / 255;
+					gl.uniform4fv(colorUniform, self.color);
+					gl.drawArrays(gl.TRIANGLES, 0, BAND_VERTS);
+				}
+				for (let i = 0; i < self.shocks.length; i++) {
+					const shock = self.shocks[i];
+					const tex = shock.kind === 3 ? self.shock3Texture : self.shock2Texture;
+					if (!tex) continue;
+					self.buildShockGeometry(shock, groundZ, yawDeg);
+					gl.bufferData(gl.ARRAY_BUFFER, self.shockVertices, gl.DYNAMIC_DRAW);
+					gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
+					gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
+					gl.bindTexture(gl.TEXTURE_2D, tex);
+					self.color[0] = shock.rgb[0];
+					self.color[1] = shock.rgb[1];
+					self.color[2] = shock.rgb[2];
+					self.color[3] = 200 / 255;
+					gl.uniform4fv(colorUniform, self.color);
+					gl.drawArrays(gl.TRIANGLES, 0, SHOCK_VERTS);
+				}
+			});
+		}
+		static init(gl) {
+			_program$28 = WebGL_default.createShaderProgram(gl, EffectPrim_default$1, LevelAura_default);
+			this.ready = true;
+			this.renderBeforeEntities = true;
+		}
+		static free(gl) {
+			if (_program$28) {
+				gl.deleteProgram(_program$28);
+				_program$28 = null;
+			}
+			this.ready = false;
+		}
+		static beforeRender(gl, modelView, projection, fog) {
+			const uniform = _program$28.uniform;
+			const attribute = _program$28.attribute;
+			gl.useProgram(_program$28);
+			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
+			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
+			gl.uniform1f(uniform.uFogNear, fog.near);
+			gl.uniform1f(uniform.uFogFar, fog.far);
+			gl.uniform3fv(uniform.uFogColor, fog.color);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.uniform1i(uniform.uDiffuse, 0);
+			gl.enableVertexAttribArray(attribute.aPosition);
+			gl.enableVertexAttribArray(attribute.aTextureCoord);
+		}
+		static afterRender(gl) {
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+			gl.disableVertexAttribArray(_program$28.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$28.attribute.aTextureCoord);
+		}
+	};
+}));
+// src/Renderer/Effects/LevelAuraSubEffect.js
+function writeVertex$1(out, offset, x, y, z, u, v) {
+	out[offset + 0] = x;
+	out[offset + 1] = y;
+	out[offset + 2] = z;
+	out[offset + 3] = u;
+	out[offset + 4] = v;
+	return offset + 5;
+}
+var DEG_TO_RAD$2, TICK_MS, UNITS_PER_CELL$2, QUAD_VERTS, RING_COLORS, _program$27, LevelAuraSubEffect;
+var init_LevelAuraSubEffect = __esmMin((() => {
+	init_WebGL();
+	init_Altitude$1();
+	init_SpriteRenderer();
+	init_EffectTextureCache();
+	init_EffectConst();
+	init_EffectPrim$2();
+	init_LevelAura();
+	DEG_TO_RAD$2 = Math.PI / 180;
+	TICK_MS = 1e3 / 60;
+	UNITS_PER_CELL$2 = 5;
+	QUAD_VERTS = 6;
+	RING_COLORS = {
+		[EffectConst_default.EF_LEVEL150_SUB]: [
+			[
+				105 / 255,
+				105 / 255,
+				1
+			],
+			[
+				5 / 255,
+				5 / 255,
+				1
+			],
+			[
+				55 / 255,
+				55 / 255,
+				1
+			],
+			[
+				155 / 255,
+				155 / 255,
+				1
+			]
+		],
+		[EffectConst_default.EF_LEVEL160_SUB]: [
+			[
+				1,
+				1,
+				105 / 255
+			],
+			[
+				1,
+				1,
+				5 / 255
+			],
+			[
+				1,
+				1,
+				55 / 255
+			],
+			[
+				1,
+				1,
+				155 / 255
+			]
+		],
+		[EffectConst_default.EF_LEVEL185_SUB]: [
+			[
+				1,
+				105 / 255,
+				105 / 255
+			],
+			[
+				1,
+				5 / 255,
+				5 / 255
+			],
+			[
+				1,
+				55 / 255,
+				55 / 255
+			],
+			[
+				1,
+				155 / 255,
+				155 / 255
+			]
+		],
+		[EffectConst_default.EF_LEVEL4TH_SUB]: [
+			[
+				1,
+				155 / 255,
+				0
+			],
+			[
+				1,
+				155 / 255,
+				0
+			],
+			[
+				1,
+				155 / 255,
+				0
+			],
+			[
+				1,
+				155 / 255,
+				0
+			]
+		]
+	};
+	_program$27 = null;
+	LevelAuraSubEffect = class {
+		/**
+		* @param {Float32Array|number[]} position owner entity position
+		* @param {number} startTick
+		* @param {number} effectId EF_LEVEL150_SUB | EF_LEVEL160_SUB | EF_LEVEL185_SUB | EF_LEVEL4TH_SUB
+		*/
+		constructor(position, startTick, effectId) {
+			this.position = position;
+			this.startTick = startTick || 0;
+			this.effectId = effectId || EffectConst_default.EF_LEVEL150_SUB;
+			const palette = RING_COLORS[this.effectId] || RING_COLORS[EffectConst_default.EF_LEVEL150_SUB];
+			this.particles = [];
+			for (let ring = 0; ring < 4; ring++) for (let index = 0; index < 2; index++) this.particles.push({
+				ring,
+				rgb: palette[ring],
+				angle: Math.floor(Math.random() * 360),
+				alpha: 200,
+				size: 10,
+				height: 10,
+				elapsedFrames: ring === 0 ? 0 : -20 * ring
+			});
+			this._ticks = 0;
+			this._freed = false;
+			this.buffer = null;
+			this.texture = null;
+			this.vertices = /* @__PURE__ */ new Float32Array(30);
+			this.color = /* @__PURE__ */ new Float32Array(4);
+		}
+		init(gl) {
+			this._freed = false;
+			this.buffer = gl.createBuffer();
+			EffectTextureCache.getTextureWithFallback(gl, [
+				"data/texture/effect/emp shock.tga",
+				"data/texture/effect/emp shock.bmp",
+				"data/texture/effect/cir0002.tga",
+				"data/texture/effect/cir0002.bmp",
+				"data/texture/effect/ring_blue.tga"
+			], (tex) => {
+				this.texture = tex;
+				this.ready = true;
+			}, () => this._freed, { preserveZeroAlphaRgb: true });
+		}
+		reset() {
+			this.ready = false;
+			this.needInit = true;
+			this.buffer = null;
+			this.texture = null;
+		}
+		free(gl) {
+			this._freed = true;
+			this.ready = false;
+			if (this.buffer && gl) gl.deleteBuffer(this.buffer);
+			this.buffer = null;
+			this.texture = null;
+		}
+		stepTick() {
+			for (let i = 0; i < this.particles.length; i++) {
+				const p = this.particles[i];
+				if (p.elapsedFrames > 0) {
+					p.size *= 1.02;
+					if (p.size > 20) {
+						p.alpha -= 3;
+						if (p.alpha <= 0) {
+							p.alpha = 200;
+							p.size = 10;
+							p.angle = Math.floor(Math.random() * 360);
+						}
+					}
+				}
+				p.elapsedFrames++;
+			}
+		}
+		buildParticleGeometry(p, groundZ) {
+			const out = this.vertices;
+			const half = p.size * .5 / UNITS_PER_CELL$2;
+			const yCenter = -groundZ - p.height / UNITS_PER_CELL$2;
+			const angleRad = p.angle * DEG_TO_RAD$2;
+			const cosA = Math.cos(angleRad);
+			const sinA = Math.sin(angleRad);
+			const cx = this.position[0] + .5;
+			const cz = this.position[1] + .5;
+			const rx = cosA * half;
+			const rz = sinA * half;
+			const yTop = yCenter - half;
+			const yBot = yCenter + half;
+			const xLeft = cx - rx;
+			const zLeft = cz - rz;
+			const xRight = cx + rx;
+			const zRight = cz + rz;
+			let o = 0;
+			o = writeVertex$1(out, o, xLeft, yTop, zLeft, 0, 0);
+			o = writeVertex$1(out, o, xRight, yTop, zRight, 1, 0);
+			o = writeVertex$1(out, o, xLeft, yBot, zLeft, 0, 1);
+			o = writeVertex$1(out, o, xRight, yTop, zRight, 1, 0);
+			o = writeVertex$1(out, o, xRight, yBot, zRight, 1, 1);
+			writeVertex$1(out, o, xLeft, yBot, zLeft, 0, 1);
+		}
+		render(gl, tick) {
+			if (!this.ready || !this.texture || !this.buffer) return;
+			const targetTicks = Math.max(1, Math.floor((tick - this.startTick) / TICK_MS) + 1);
+			if (targetTicks - this._ticks > 60) this._ticks = targetTicks - 1;
+			while (this._ticks < targetTicks) {
+				this.stepTick();
+				this._ticks++;
+			}
+			const groundZ = Altitude.getCellHeight(this.position[0], this.position[1]);
+			const attribute = _program$27.attribute;
+			const colorUniform = _program$27.uniform.uColor;
+			const self = this;
+			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+			gl.bindTexture(gl.TEXTURE_2D, this.texture);
+			SpriteRenderer.runWithDepth(true, false, false, function() {
+				gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+				for (let i = 0; i < self.particles.length; i++) {
+					const p = self.particles[i];
+					if (p.elapsedFrames <= 0 || p.alpha <= 0) continue;
+					self.buildParticleGeometry(p, groundZ);
+					gl.bufferData(gl.ARRAY_BUFFER, self.vertices, gl.DYNAMIC_DRAW);
+					gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
+					gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
+					self.color[0] = p.rgb[0];
+					self.color[1] = p.rgb[1];
+					self.color[2] = p.rgb[2];
+					self.color[3] = p.alpha / 255;
+					gl.uniform4fv(colorUniform, self.color);
+					gl.drawArrays(gl.TRIANGLES, 0, QUAD_VERTS);
+				}
+			});
+		}
+		static init(gl) {
+			_program$27 = WebGL_default.createShaderProgram(gl, EffectPrim_default$1, LevelAura_default);
+			this.ready = true;
+			this.renderBeforeEntities = true;
+		}
+		static free(gl) {
+			if (_program$27) {
+				gl.deleteProgram(_program$27);
+				_program$27 = null;
+			}
+			this.ready = false;
+		}
+		static beforeRender(gl, modelView, projection, fog) {
+			const uniform = _program$27.uniform;
+			const attribute = _program$27.attribute;
+			gl.useProgram(_program$27);
+			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
+			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
+			gl.uniform1f(uniform.uFogNear, fog.near);
+			gl.uniform1f(uniform.uFogFar, fog.far);
+			gl.uniform3fv(uniform.uFogColor, fog.color);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.uniform1i(uniform.uDiffuse, 0);
+			gl.enableVertexAttribArray(attribute.aPosition);
+			gl.enableVertexAttribArray(attribute.aTextureCoord);
+		}
+		static afterRender(gl) {
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+			gl.disableVertexAttribArray(_program$27.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$27.attribute.aTextureCoord);
+		}
+	};
+}));
 // src/Renderer/Effects/ScreenDirection.js
 /**
 * Project a cell position to screen pixels, y going down.
@@ -254766,7 +259220,7 @@ function toScreen(position, matrix, width, height) {
 * @return {number}
 */
 function screenAngle(from, to, matrix, width = Renderer.width, height = Renderer.height) {
-	if (!matrix) matrix = mat4$15.multiply(_matrix$4, Camera.projection, Camera.modelView);
+	if (!matrix) matrix = mat4$15.multiply(_matrix$5, Camera.projection, Camera.modelView);
 	const [x1, y1] = toScreen(from, matrix, width, height);
 	const [x2, y2] = toScreen(to, matrix, width, height);
 	const dx = x2 - x1;
@@ -254797,13 +259251,13 @@ function screenSector(angle) {
 function screenSide(angle) {
 	return angle <= 90 || angle >= 270 ? "right" : "left";
 }
-var mat4$15, vec4$7, _matrix$4, _point;
+var mat4$15, vec4$7, _matrix$5, _point;
 var init_ScreenDirection = __esmMin((() => {
 	init_gl_matrix();
 	init_Camera();
 	init_Renderer();
 	({mat4: mat4$15, vec4: vec4$7} = gl_matrix_default);
-	_matrix$4 = mat4$15.create();
+	_matrix$5 = mat4$15.create();
 	_point = vec4$7.create();
 }));
 // src/Renderer/Effects/ShuffledGrid.js
@@ -254879,10 +259333,10 @@ var init_QuadHorn$2 = __esmMin((() => {
 // src/Renderer/Effects/QuadHorn.fs?raw
 var QuadHorn_default;
 var init_QuadHorn$1 = __esmMin((() => {
-	QuadHorn_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nuniform vec4 uColor;\r\nuniform sampler2D uDiffuse;\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\nout vec4 fragColor;\r\n\r\nvoid main(void) {\r\n    \r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    \r\n    if (textureSample.a == 0.0 ) { discard; }\r\n    if (textureSample.r < 0.01 && textureSample.g < 0.01 && textureSample.b < 0.01) {\r\n        discard;\r\n        }\r\n    \r\n    fragColor = textureSample * uColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	QuadHorn_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nuniform vec4 uColor;\r\nuniform sampler2D uDiffuse;\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\nout vec4 fragColor;\r\n\r\nvoid main(void) {\r\n    \r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    \r\n    if (textureSample.a == 0.0 ) { discard; }\r\n    if (textureSample.r < 0.01 && textureSample.g < 0.01 && textureSample.b < 0.01) {\r\n        discard;\r\n        }\r\n    \r\n    fragColor = textureSample * uColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/QuadHorn.js
-var _program$25, mat4$14, blendMode, vertices, texCoords, rand$1, QuadHorn;
+var _program$26, mat4$14, blendMode, vertices, texCoords, rand$1, QuadHorn;
 var init_QuadHorn = __esmMin((() => {
 	init_WebGL();
 	init_gl_matrix();
@@ -255018,8 +259472,8 @@ var init_QuadHorn = __esmMin((() => {
 			this.ready = false;
 		}
 		render(gl, tick) {
-			const uniform = _program$25.uniform;
-			const attribute = _program$25.attribute;
+			const uniform = _program$26.uniform;
+			const attribute = _program$26.attribute;
 			const deltaStart = (tick - this.startTick) / 1e3;
 			const deltaEnd = (tick - this.endTick) / 1e3;
 			gl.bindTexture(gl.TEXTURE_2D, this.texture);
@@ -255106,7 +259560,7 @@ var init_QuadHorn = __esmMin((() => {
 			gl.flush();
 		}
 		static init(gl) {
-			_program$25 = WebGL_default.createShaderProgram(gl, QuadHorn_default$1, QuadHorn_default);
+			_program$26 = WebGL_default.createShaderProgram(gl, QuadHorn_default$1, QuadHorn_default);
 			blendMode[1] = gl.ZERO;
 			blendMode[2] = gl.ONE;
 			blendMode[3] = gl.SRC_COLOR;
@@ -255126,16 +259580,16 @@ var init_QuadHorn = __esmMin((() => {
 			this.renderBeforeEntities = true;
 		}
 		static free(gl) {
-			if (_program$25) {
-				gl.deleteProgram(_program$25);
-				_program$25 = null;
+			if (_program$26) {
+				gl.deleteProgram(_program$26);
+				_program$26 = null;
 			}
 			if (this.buffer) gl.deleteBuffer(this.buffer);
 			this.ready = false;
 		}
 		static beforeRender(gl, modelView, projection, fog, tick) {
-			const uniform = _program$25.uniform;
-			gl.useProgram(_program$25);
+			const uniform = _program$26.uniform;
+			gl.useProgram(_program$26);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
@@ -255146,9 +259600,9 @@ var init_QuadHorn = __esmMin((() => {
 			gl.uniform1i(uniform.uDiffuse, 0);
 		}
 		static afterRender(gl) {
-			gl.disableVertexAttribArray(_program$25.attribute.aPosition);
-			gl.disableVertexAttribArray(_program$25.attribute.aTextureCoord);
-			gl.disableVertexAttribArray(_program$25.attribute.aColor);
+			gl.disableVertexAttribArray(_program$26.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$26.attribute.aTextureCoord);
+			gl.disableVertexAttribArray(_program$26.attribute.aColor);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 	};
@@ -255178,7 +259632,7 @@ var init_Trail = __esmMin((() => {
 			];
 			this.position = EF_Inst_Par.position;
 			if (effect.angles) {
-				this.targetDistance = Infinity;
+				this.targetDistance = 1e400;
 				this.directions = effect.angles.map((angle) => {
 					const rad = angle * Math.PI / 180;
 					return [Math.cos(rad), Math.sin(rad)];
@@ -255204,12 +259658,13 @@ var init_Trail = __esmMin((() => {
 		}
 		init() {}
 		free() {}
+		reset() {}
 		render(gl, tick) {
 			if (Map_default.mineffect || tick >= this.endTick) {
 				this.needCleanUp = true;
 				return;
 			}
-			const maxDistance = this.stopAtTarget ? this.targetDistance + this.overshoot : Infinity;
+			const maxDistance = this.stopAtTarget ? this.targetDistance + this.overshoot : 1e400;
 			const cellsPerMs = this.speed / 1e3;
 			while (this.nextSpawnTick <= tick) {
 				const distance = this.startOffset + (this.nextSpawnTick - this.startTick) * cellsPerMs;
@@ -255273,7 +259728,7 @@ var init_WaterfallEffect$2 = __esmMin((() => {
 // src/Renderer/Effects/WaterfallEffect.fs?raw
 var WaterfallEffect_default;
 var init_WaterfallEffect$1 = __esmMin((() => {
-	WaterfallEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uTexture;\r\nuniform bool uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3 uFogColor;\r\nuniform float uOpacity;\r\n\r\nvoid main(void) {\r\n	fragColor = texture(uTexture, vTextureCoord);\r\n	fragColor.a *= uOpacity;\r\n	if (fragColor.a < 0.01) {\r\n		discard;\r\n	}\r\n	if (uFogUse) {\r\n		float fogFactor = smoothstep(uFogNear, uFogFar, gl_FragCoord.z / gl_FragCoord.w);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.a), fogFactor);\r\n	}\r\n}\r\n";
+	WaterfallEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uTexture;\r\nuniform bool uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3 uFogColor;\r\nuniform float uOpacity;\r\n\r\nvoid main(void) {\r\n	fragColor = texture(uTexture, vTextureCoord);\r\n	fragColor.a *= uOpacity;\r\n	if (fragColor.a < 0.01) {\r\n		discard;\r\n	}\r\n	if (uFogUse) {\r\n		float fogFactor = clamp((gl_FragCoord.z / gl_FragCoord.w - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.a), fogFactor);\r\n	}\r\n}\r\n";
 }));
 // src/Renderer/Effects/WaterfallParticle.vs?raw
 var WaterfallParticle_default$1;
@@ -255283,7 +259738,7 @@ var init_WaterfallParticle$1 = __esmMin((() => {
 // src/Renderer/Effects/WaterfallParticle.fs?raw
 var WaterfallParticle_default;
 var init_WaterfallParticle = __esmMin((() => {
-	WaterfallParticle_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vAlpha;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uTexture;\r\nuniform vec3 uColor;\r\nuniform bool uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\n\r\nvoid main(void) {\r\n	fragColor = texture(uTexture, vTextureCoord);\r\n	fragColor.rgb *= uColor;\r\n	fragColor.a *= vAlpha;\r\n	if (uFogUse) {\r\n		float fogFactor = smoothstep(uFogNear, uFogFar, gl_FragCoord.z / gl_FragCoord.w);\r\n		fragColor.a *= 1.0 - fogFactor;\r\n	}\r\n	if (fragColor.a < 0.01) {\r\n		discard;\r\n	}\r\n}\r\n";
+	WaterfallParticle_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vAlpha;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uTexture;\r\nuniform vec3 uColor;\r\nuniform bool uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\n\r\nvoid main(void) {\r\n	fragColor = texture(uTexture, vTextureCoord);\r\n	fragColor.rgb *= uColor;\r\n	fragColor.a *= vAlpha;\r\n	if (uFogUse) {\r\n		float fogFactor = clamp((gl_FragCoord.z / gl_FragCoord.w - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor.a *= 1.0 - fogFactor;\r\n	}\r\n	if (fragColor.a < 0.01) {\r\n		discard;\r\n	}\r\n}\r\n";
 }));
 // src/Renderer/Effects/WaterfallEffect.js
 function textureFiles(textureSet) {
@@ -255293,7 +259748,7 @@ function textureFiles(textureSet) {
 	return files;
 }
 function loadTextures(gl, textureSet, effect) {
-	let cache = _textureCache.get(textureSet);
+	let cache = _textureCache$1.get(textureSet);
 	if (!cache) {
 		const files = textureFiles(textureSet);
 		cache = {
@@ -255302,7 +259757,7 @@ function loadTextures(gl, textureSet, effect) {
 			ready: false,
 			active: true
 		};
-		_textureCache.set(textureSet, cache);
+		_textureCache$1.set(textureSet, cache);
 		files.forEach((file, index) => {
 			Client.loadFile(file, (buffer) => {
 				WebGL_default.texture(gl, buffer, (texture) => {
@@ -255357,7 +259812,7 @@ function setVertex(index, x, y, z, u, v) {
 	_vertices[offset + 3] = u;
 	_vertices[offset + 4] = v;
 }
-var mat4$13, _matrix$3, UNIT, LAYER_COUNT, SEGMENT_COUNT, TEXTURE_COUNT, SEGMENT_HEIGHT, EFFECT_TICK_MS, OPACITY, PARTICLE_TEXTURE, PARTICLE_CYCLE_MS, PARTICLE_SIZE, PARTICLE_COLOR, PARTICLE_FLOATS, PARTICLE_CORNERS, _program$24, _particleProgram, _textureCache, _vertices, WaterfallEffect;
+var mat4$13, _matrix$4, UNIT, LAYER_COUNT, SEGMENT_COUNT, TEXTURE_COUNT, SEGMENT_HEIGHT, EFFECT_TICK_MS, OPACITY, PARTICLE_TEXTURE, PARTICLE_CYCLE_MS, PARTICLE_SIZE, PARTICLE_COLOR, PARTICLE_FLOATS, PARTICLE_CORNERS, _program$25, _particleProgram, _textureCache$1, _vertices, WaterfallEffect;
 var init_WaterfallEffect = __esmMin((() => {
 	init_WebGL();
 	init_gl_matrix();
@@ -255367,8 +259822,8 @@ var init_WaterfallEffect = __esmMin((() => {
 	init_WaterfallParticle$1();
 	init_WaterfallParticle();
 	mat4$13 = gl_matrix_default.mat4;
-	_matrix$3 = mat4$13.create();
-	UNIT = 1 / 5;
+	_matrix$4 = mat4$13.create();
+	UNIT = .2;
 	LAYER_COUNT = 4;
 	SEGMENT_COUNT = 5;
 	TEXTURE_COUNT = 3;
@@ -255394,7 +259849,7 @@ var init_WaterfallEffect = __esmMin((() => {
 		1,
 		1
 	]);
-	_textureCache = /* @__PURE__ */ new Map();
+	_textureCache$1 = /* @__PURE__ */ new Map();
 	_vertices = /* @__PURE__ */ new Float32Array(20);
 	WaterfallEffect = class {
 		constructor(effect, instance, init) {
@@ -255430,16 +259885,16 @@ var init_WaterfallEffect = __esmMin((() => {
 			this.textureCache = loadTextures(gl, this.textureSet, this);
 		}
 		render(gl, tick) {
-			const uniform = _program$24.uniform;
-			const attribute = _program$24.attribute;
-			mat4$13.identity(_matrix$3);
-			mat4$13.translate(_matrix$3, _matrix$3, [
+			const uniform = _program$25.uniform;
+			const attribute = _program$25.attribute;
+			mat4$13.identity(_matrix$4);
+			mat4$13.translate(_matrix$4, _matrix$4, [
 				this.position[0] + .5,
 				1 - this.position[2],
 				this.position[1] + .5
 			]);
-			if (this.vertical) mat4$13.rotateY(_matrix$3, _matrix$3, Math.PI / 2);
-			gl.uniformMatrix4fv(uniform.uModelMat, false, _matrix$3);
+			if (this.vertical) mat4$13.rotateY(_matrix$4, _matrix$4, Math.PI / 2);
+			gl.uniformMatrix4fv(uniform.uModelMat, false, _matrix$4);
 			const elapsed = tick - this.startTick;
 			const process = Math.floor(elapsed / EFFECT_TICK_MS);
 			gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
@@ -255485,7 +259940,7 @@ var init_WaterfallEffect = __esmMin((() => {
 			const uniform = _particleProgram.uniform;
 			const attribute = _particleProgram.attribute;
 			gl.useProgram(_particleProgram);
-			gl.uniformMatrix4fv(uniform.uModelMat, false, _matrix$3);
+			gl.uniformMatrix4fv(uniform.uModelMat, false, _matrix$4);
 			gl.uniform1f(uniform.uTime, elapsed / PARTICLE_CYCLE_MS);
 			gl.uniform1f(uniform.uSize, PARTICLE_SIZE);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
@@ -255502,9 +259957,9 @@ var init_WaterfallEffect = __esmMin((() => {
 			gl.disableVertexAttribArray(attribute.aCorner);
 			gl.disableVertexAttribArray(attribute.aSeed);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-			gl.useProgram(_program$24);
-			gl.enableVertexAttribArray(_program$24.attribute.aPosition);
-			gl.enableVertexAttribArray(_program$24.attribute.aTextureCoord);
+			gl.useProgram(_program$25);
+			gl.enableVertexAttribArray(_program$25.attribute.aPosition);
+			gl.enableVertexAttribArray(_program$25.attribute.aTextureCoord);
 		}
 		/**
 		* Free WebGL resources
@@ -255549,9 +260004,9 @@ var init_WaterfallEffect = __esmMin((() => {
 			gl.uniform1f(_particleProgram.uniform.uFogFar, fog.far);
 			gl.uniform1i(_particleProgram.uniform.uTexture, 0);
 			gl.uniform3fv(_particleProgram.uniform.uColor, PARTICLE_COLOR);
-			const uniform = _program$24.uniform;
-			const attribute = _program$24.attribute;
-			gl.useProgram(_program$24);
+			const uniform = _program$25.uniform;
+			const attribute = _program$25.attribute;
+			gl.useProgram(_program$25);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.uniform1i(uniform.uFogUse, fogUse);
@@ -255574,8 +260029,8 @@ var init_WaterfallEffect = __esmMin((() => {
 		*/
 		static afterRender(gl) {
 			gl.depthMask(true);
-			gl.disableVertexAttribArray(_program$24.attribute.aPosition);
-			gl.disableVertexAttribArray(_program$24.attribute.aTextureCoord);
+			gl.disableVertexAttribArray(_program$25.attribute.aPosition);
+			gl.disableVertexAttribArray(_program$25.attribute.aTextureCoord);
 		}
 		/**
 		* Initialize the effect type
@@ -255583,7 +260038,7 @@ var init_WaterfallEffect = __esmMin((() => {
 		* @param {WebGLRenderingContext} gl
 		*/
 		static init(gl) {
-			_program$24 = WebGL_default.createShaderProgram(gl, WaterfallEffect_default$1, WaterfallEffect_default);
+			_program$25 = WebGL_default.createShaderProgram(gl, WaterfallEffect_default$1, WaterfallEffect_default);
 			_particleProgram = WebGL_default.createShaderProgram(gl, WaterfallParticle_default$1, WaterfallParticle_default);
 			this.ready = true;
 		}
@@ -255593,17 +260048,17 @@ var init_WaterfallEffect = __esmMin((() => {
 		* @param {WebGLRenderingContext} gl
 		*/
 		static free(gl) {
-			_textureCache.forEach((cache) => {
+			_textureCache$1.forEach((cache) => {
 				cache.active = false;
 				cache.textures.forEach((texture) => {
 					if (texture) gl.deleteTexture(texture);
 				});
 				cache.waiters.clear();
 			});
-			_textureCache.clear();
-			if (_program$24) gl.deleteProgram(_program$24);
+			_textureCache$1.clear();
+			if (_program$25) gl.deleteProgram(_program$25);
 			if (_particleProgram) gl.deleteProgram(_particleProgram);
-			_program$24 = null;
+			_program$25 = null;
 			_particleProgram = null;
 			this.ready = false;
 			this.needInit = true;
@@ -255613,6 +260068,39 @@ var init_WaterfallEffect = __esmMin((() => {
 	WaterfallEffect.needInit = true;
 }));
 // src/Renderer/EffectManager.js
+function isEffectOwnerAlive(effect) {
+	const init = effect._Params && effect._Params.Init;
+	if (!init || init.ownerAID == null && !init.ownerEntity) return true;
+	const ownerEntity = init.ownerEntity;
+	const ownerAID = init.ownerAID;
+	if (!ownerEntity || ownerEntity.GID < 0 || ownerEntity.remove_tick > 0) return false;
+	if (EntityManager.get(ownerAID) === ownerEntity) return true;
+	return ownerEntity.objecttype === Entity.TYPE_PC && ownerEntity.action === ownerEntity.ACTION.DIE && ownerEntity.remove_tick === 0 && ownerEntity.GID === ownerAID;
+}
+function prewarm(gl) {
+	if (!gl || gl.isContextLost && gl.isContextLost()) return;
+	const ctors = [
+		StrEffect,
+		TwoDEffect,
+		ThreeDEffect,
+		Cylinder,
+		EffectPrim,
+		Level99Bubble,
+		LevelAuraEffect,
+		LevelAuraSubEffect,
+		RsmEffect,
+		QuadHorn,
+		Trail
+	];
+	for (let i = 0; i < ctors.length; ++i) {
+		const ctor = ctors[i];
+		if (!ctor.ready && typeof ctor.init === "function") {
+			ctor.init(gl);
+			ctor.needInit = false;
+			_initializedCtors.add(ctor);
+		}
+	}
+}
 /**
 * Create a new EF_Init_Par object and attach existing call params
 */
@@ -255632,8 +260120,8 @@ function PrepareInit(callParams) {
 	};
 	Object.assign(Params, callParams);
 	if (!Params.startTick) Params.startTick = Renderer.tick;
-	Params.ownerEntity = EntityManager.get(Params.ownerAID);
-	Params.otherEntity = EntityManager.get(Params.otherAID);
+	Params.ownerEntity = callParams.ownerEntity || EntityManager.get(Params.ownerAID);
+	Params.otherEntity = callParams.otherEntity || EntityManager.get(Params.otherAID);
 	return Params;
 }
 /**
@@ -255764,12 +260252,15 @@ function clean(name, AID, effectID) {
 	const list = _list$3[name];
 	count = list.length;
 	for (i = 0; i < count; ++i) if ((!AID || list[i]._Params.Init.ownerAID === AID) && (!effectID || effectIdList.includes(list[i]._Params.Inst.effectID))) {
-		if (list[i].free) list[i].free(_gl);
+		if (list[i].free) list[i].free(_gl$1);
 		list.splice(i, 1);
 		i--;
 		count--;
 	}
-	if (!count) delete _list$3[name];
+	if (!count) {
+		delete _list$3[name];
+		_keysDirty = true;
+	}
 }
 function cleanRepeat(name, AID, effectID) {
 	const effectIdList = Array.isArray(effectID) ? effectID : [effectID];
@@ -255780,7 +260271,15 @@ function cleanRepeat(name, AID, effectID) {
 		}
 	});
 }
-var _gl, _list$3, _uniqueId, targetableUnits, traps, EffectManager;
+function resetConstructor(ctor, gl, reinit) {
+	if (ctor.free) ctor.free(gl);
+	if (ctor.init) {
+		ctor.ready = false;
+		if (reinit) ctor.needInit = true;
+	}
+	_initializedCtors.delete(ctor);
+}
+var _gl$1, _list$3, _keys, _keysDirty, _center, _initializedCtors, AURA_EFFECT_IDS, _uniqueId, targetableUnits, traps, EffectManager;
 var init_EffectManager = __esmMin((() => {
 	init_EffectTable();
 	init_SkillEffect();
@@ -255791,6 +260290,7 @@ var init_EffectManager = __esmMin((() => {
 	init_ProcessCommand();
 	init_Events();
 	init_Configs();
+	init_EffectTextureCache();
 	init_Cylinder();
 	init_EffectPrim();
 	init_AreaSpawner();
@@ -255800,6 +260300,9 @@ var init_EffectManager = __esmMin((() => {
 	init_RsmEffect();
 	init_TwoDEffect();
 	init_ThreeDEffect();
+	init_Level99Bubble();
+	init_LevelAuraEffect();
+	init_LevelAuraSubEffect();
 	init_Entity$1();
 	init_EntityManager();
 	init_ScreenDirection();
@@ -255815,6 +260318,29 @@ var init_EffectManager = __esmMin((() => {
 	init_SessionStorage();
 	init_Graphics();
 	_list$3 = {};
+	_keys = [];
+	_keysDirty = true;
+	_center = /* @__PURE__ */ new Float32Array(3);
+	_initializedCtors = /* @__PURE__ */ new Set();
+	AURA_EFFECT_IDS = /* @__PURE__ */ new Set([
+		200,
+		201,
+		202,
+		362,
+		397,
+		398,
+		881,
+		976,
+		977,
+		978,
+		979,
+		1022,
+		1023,
+		1226,
+		1227,
+		2275,
+		2276
+	]);
 	_uniqueId = 1;
 	targetableUnits = [SkillUnitConst_default.UNT_ICEWALL, SkillUnitConst_default.UNT_REVERBERATION];
 	traps = [
@@ -255844,7 +260370,8 @@ var init_EffectManager = __esmMin((() => {
 		* Initialize effects manager
 		*/
 		static init(gl) {
-			_gl = gl;
+			_gl$1 = gl;
+			prewarm(gl);
 			if (Configs.get("development")) ProcessCommand_default.add("d_effectmanager", "Print EffectManager list to console.", function() {
 				EffectManager.debug();
 			}, ["d_em"], true);
@@ -255860,22 +260387,18 @@ var init_EffectManager = __esmMin((() => {
 			const name = effect.constructor.name || effect.constructor._uid || (effect.constructor._uid = _uniqueId++);
 			if (!(name in _list$3)) {
 				_list$3[name] = [];
-				if (effect.constructor.init) effect.constructor.needInit = true;
+				_keysDirty = true;
+				if (effect.constructor.init && !effect.constructor.ready) effect.constructor.needInit = true;
 			}
 			if (effect.init) effect.needInit = true;
 			effect._Params = Params;
 			if (effect._Params && effect._Params.Inst && typeof effect._Params.Inst.renderBeforeEntities !== "undefined") effect.renderBeforeEntities = !!effect._Params.Inst.renderBeforeEntities;
 			else effect.renderBeforeEntities = !!effect.constructor.renderBeforeEntities;
 			if (effect._Params && effect._Params.Inst && effect._Params.Inst.effectID) {
-				if ([
-					200,
-					201,
-					202,
-					362,
-					397,
-					398,
-					881
-				].indexOf(effect._Params.Inst.effectID) !== -1) effect.renderBeforeEntities = true;
+				if (AURA_EFFECT_IDS.has(effect._Params.Inst.effectID)) {
+					effect.renderBeforeEntities = true;
+					effect._isAura = true;
+				}
 			}
 			_list$3[name].push(effect);
 		}
@@ -255885,13 +260408,52 @@ var init_EffectManager = __esmMin((() => {
 		static free(gl) {
 			Object.keys(_list$3).forEach((key) => {
 				const list = _list$3[key];
-				const constructor = list[0].constructor;
+				const constructor = list[0]?.constructor;
 				list.forEach((item) => {
 					if (item.free) item.free(gl);
 				});
-				if (constructor.free) constructor.free(gl);
+				if (constructor) resetConstructor(constructor, gl, false);
 				delete _list$3[key];
+				_keysDirty = true;
 			});
+			Array.from(_initializedCtors).forEach((ctor) => {
+				resetConstructor(ctor, gl, false);
+			});
+			_initializedCtors.clear();
+			EffectTextureCache.clear(gl);
+			prewarm(gl);
+		}
+		/**
+		* Reset GPU resources after WebGL context loss/restoration without dropping live effects
+		*
+		* @param {object} [gl] webgl context
+		*/
+		static reset(gl = _gl$1) {
+			if (!gl) return;
+			Object.keys(_list$3).forEach((key) => {
+				const list = _list$3[key];
+				if (!list.length) {
+					delete _list$3[key];
+					_keysDirty = true;
+					return;
+				}
+				const constructor = list[0].constructor;
+				list.forEach((item) => {
+					if (typeof item.reset === "function") item.reset(gl);
+					else if (typeof item.init === "function") {
+						if (item.free) item.free(gl);
+						item.ready = false;
+						item.needInit = true;
+					}
+				});
+				resetConstructor(constructor, gl, true);
+			});
+			Array.from(_initializedCtors).forEach((ctor) => {
+				resetConstructor(ctor, gl, true);
+			});
+			_initializedCtors.clear();
+			EffectTextureCache.clear(gl);
+			prewarm(gl);
 		}
 		/**
 		* Renderering all effects
@@ -255906,33 +260468,47 @@ var init_EffectManager = __esmMin((() => {
 		* @param {boolean} render before entities ?
 		*/
 		static render(gl, modelView, projection, fog, tick, renderBeforeEntities) {
-			const keys = Object.keys(_list$3);
+			if (_keysDirty) {
+				_keys = Object.keys(_list$3);
+				_keysDirty = false;
+			}
+			const keys = _keys;
 			const count = keys.length;
 			let i, j, size, list, constructor;
-			let center = [
-				0,
-				0,
-				0
-			];
+			let center = _center;
 			if (SessionStorage_default.Entity && SessionStorage_default.Entity.position) center = SessionStorage_default.Entity.position;
+			else {
+				_center[0] = 0;
+				_center[1] = 0;
+				_center[2] = 0;
+			}
 			const area_size = GraphicsSettings.performanceMode ? GraphicsSettings.viewArea : 20;
 			const cullDistanceSq = area_size * area_size;
 			for (i = 0; i < count; ++i) {
 				list = _list$3[keys[i]];
 				if (!list.length) {
 					delete _list$3[keys[i]];
+					_keysDirty = true;
 					continue;
 				}
 				constructor = list[0].constructor;
 				if (!constructor.ready && constructor.needInit) {
 					constructor.init(gl);
 					constructor.needInit = false;
+					_initializedCtors.add(constructor);
 				}
 				if (constructor.ready) {
 					constructor.beforeRender(gl, modelView, projection, fog, tick, null);
 					for (j = 0, size = list.length; j < size; ++j) {
-						if (!!list[j].renderBeforeEntities !== renderBeforeEntities) continue;
 						const effect = list[j];
+						if (effect._isAura && !isEffectOwnerAlive(effect)) {
+							if (effect.free) effect.free(_gl$1);
+							list.splice(j, 1);
+							j--;
+							size--;
+							continue;
+						}
+						if (!!effect.renderBeforeEntities !== renderBeforeEntities) continue;
 						const pos = effect._Params && effect._Params.Inst ? effect._Params.Inst.position : null;
 						stopEndedCastLoop(effect, tick);
 						let culled = false;
@@ -255967,8 +260543,8 @@ var init_EffectManager = __esmMin((() => {
 					}
 					constructor.afterRender(gl);
 					if (size === 0) {
-						if (constructor.free) constructor.free(gl);
 						delete _list$3[keys[i]];
+						_keysDirty = true;
 					}
 				}
 			}
@@ -256598,11 +261174,14 @@ var init_EffectManager = __esmMin((() => {
 				for (let i = list.length - 1; i >= 0; --i) {
 					const Params = list[i]._Params;
 					if (Params && Params.effect && Params.effect.castLoop && Params.Init.ownerAID === AID) {
-						if (list[i].free) list[i].free(_gl);
+						if (list[i].free) list[i].free(_gl$1);
 						list.splice(i, 1);
 					}
 				}
-				if (!list.length) delete _list$3[name];
+				if (!list.length) {
+					delete _list$3[name];
+					_keysDirty = true;
+				}
 			});
 		}
 		/**
@@ -256746,7 +261325,7 @@ var init_EffectManager = __esmMin((() => {
 			if (!(AID == null)) {
 				const entity = EntityManager.get(AID);
 				if (entity) {
-					if (entity.objecttype === entity.constructor.TYPE_EFFECT) EntityManager.remove(AID);
+					if (entity.objecttype === entity.constructor.TYPE_EFFECT && effectID == null) EntityManager.remove(AID);
 					else if (!(effectID == null)) {
 						entity.attachments.remove(effectID);
 						if (entity._hatEffects && entity._hatEffects[effectID]) delete entity._hatEffects[effectID];
@@ -256780,7 +261359,7 @@ function add(mapEffect) {
 /**
 * Remove data from memory
 */
-function free$1() {
+function free$2() {
 	_list$2.length = 0;
 }
 /**
@@ -256827,7 +261406,7 @@ var init_Effects = __esmMin((() => {
 	_list$2 = [];
 	Effects_default = {
 		add,
-		free: free$1,
+		free: free$2,
 		get,
 		remove,
 		spam
@@ -256952,16 +261531,19 @@ var init_EntitySignboard = __esmMin((() => {
 	EntitySignboard_default = UIManager.addComponent(EntitySignboard);
 }));
 // src/Renderer/SignboardManager.js
-var signboards, mat4$12, vec4$6, _pos$7, _size$6, SignboardManager;
+var signboards, mat4$12, vec4$6, _matrix$3, _vector, _pos$7, _size$6, SignboardManager;
 var init_SignboardManager = __esmMin((() => {
 	init_gl_matrix();
 	init_Renderer();
+	init_Altitude$1();
 	init_DBManager();
 	init_EntitySignboard();
 	init_VerticalFlip();
 	signboards = [];
 	mat4$12 = gl_matrix_default.mat4;
 	vec4$6 = gl_matrix_default.vec4;
+	_matrix$3 = mat4$12.create();
+	_vector = vec4$6.create();
 	_pos$7 = /* @__PURE__ */ new Float32Array(4);
 	_size$6 = /* @__PURE__ */ new Float32Array(2);
 	SignboardManager = class {
@@ -256973,54 +261555,65 @@ var init_SignboardManager = __esmMin((() => {
 		*/
 		static add(x, y, signboardData) {
 			const signboardUI = EntitySignboard_default.clone("EntitySignboard", true);
-			signboardData.icon_location = signboardData.icon_location.replace("À¯ÀúÀÎÅÍÆäÀÌ½º\\", "");
+			const iconLocation = (signboardData.icon_location || "").replace("À¯ÀúÀÎÅÍÆäÀÌ½º\\", "");
 			signboardUI.prepare();
 			signboardUI.append();
-			if (signboardData.type === 1) signboardUI.setIconOnly(DB.INTERFACE_PATH + signboardData.icon_location);
-			else signboardUI.setTitle(DB.getTranslatedSignBoard(signboardData.description), DB.INTERFACE_PATH + signboardData.icon_location);
+			signboardUI.ui[0].style.display = "none";
+			if (signboardData.type === 1) signboardUI.setIconOnly(DB.INTERFACE_PATH + iconLocation);
+			else signboardUI.setTitle(DB.getTranslatedSignBoard(signboardData.description), DB.INTERFACE_PATH + iconLocation);
 			signboards.push({
 				type: signboardData.type,
 				x,
 				y,
 				data: signboardData,
-				icon_location: signboardData.icon_location,
+				icon_location: iconLocation,
 				ui: signboardUI,
 				posX: signboardData.type === 1 ? 120 : 140,
 				posY: signboardData.type === 1 ? 15 : 70
 			});
 		}
 		static render(gl, modelView, projection) {
-			const _matrix = mat4$12.create();
-			const _vector = vec4$6.create();
+			if (!signboards.length || !Renderer.width || !Renderer.height) return;
+			_size$6[0] = Renderer.width / 2;
+			_size$6[1] = Renderer.height / 2;
 			signboards.forEach((signboard) => {
 				const ui = signboard.ui.ui[0];
 				_vector[0] = signboard.x + .5;
-				_vector[1] = 0;
+				_vector[1] = -Altitude.getCellHeight(signboard.x, signboard.y);
 				_vector[2] = signboard.y + .5;
-				mat4$12.translate(_matrix, modelView, _vector);
-				_matrix[0] = 1;
-				_matrix[1] = 0;
-				_matrix[2] = 0;
-				_matrix[4] = 0;
-				_matrix[5] = 1;
-				_matrix[6] = 0;
-				_matrix[8] = 0;
-				_matrix[9] = 0;
-				_matrix[10] = 1;
-				mat4$12.multiply(_matrix, projection, _matrix);
+				mat4$12.translate(_matrix$3, modelView, _vector);
+				_matrix$3[0] = 1;
+				_matrix$3[1] = 0;
+				_matrix$3[2] = 0;
+				_matrix$3[4] = 0;
+				_matrix$3[5] = 1;
+				_matrix$3[6] = 0;
+				_matrix$3[8] = 0;
+				_matrix$3[9] = 0;
+				_matrix$3[10] = 1;
+				mat4$12.multiply(_matrix$3, projection, _matrix$3);
 				_pos$7[0] = 0;
 				_pos$7[1] = signboard.posX / 35;
 				_pos$7[2] = 0;
 				_pos$7[3] = 1;
-				_size$6[0] = Renderer.width / 2;
-				_size$6[1] = Renderer.height / 2;
-				vec4$6.transformMat4(_pos$7, _pos$7, _matrix);
-				const z = _pos$7[3] === 0 ? 1 : 1 / _pos$7[3];
+				vec4$6.transformMat4(_pos$7, _pos$7, _matrix$3);
+				if (_pos$7[3] <= 0) {
+					ui.style.display = "none";
+					return;
+				}
+				const z = 1 / _pos$7[3];
 				_pos$7[0] = _size$6[0] + Math.round(_size$6[0] * (_pos$7[0] * z));
 				_pos$7[1] = _size$6[1] - Math.round(_size$6[1] * (_pos$7[1] * z));
 				if (VerticalFlip.isActive()) _pos$7[1] = Renderer.height - _pos$7[1];
-				ui.style.top = (_pos$7[1] | 0) + "px";
-				ui.style.left = (_pos$7[0] - signboard.posY | 0) + "px";
+				const left = _pos$7[0] - signboard.posY | 0;
+				const top = _pos$7[1] | 0;
+				if (left + 200 < 0 || left > Renderer.width + 50 || top + 60 < 0 || top > Renderer.height + 50) {
+					ui.style.display = "none";
+					return;
+				}
+				ui.style.display = "";
+				ui.style.top = top + "px";
+				ui.style.left = left + "px";
 			});
 		}
 		static free() {
@@ -257028,172 +261621,6 @@ var init_SignboardManager = __esmMin((() => {
 			signboards = [];
 		}
 	};
-}));
-// src/DB/Effects/WeatherEffect.js
-var Weather;
-var init_WeatherEffect = __esmMin((() => {
-	Weather = {};
-	Weather.sky = {};
-	Weather.effects = {};
-	Weather.sky["airplane.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["airplane_01.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["gonryun.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["gon_dun02.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["himinn.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["ra_temsky.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["rwc01.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["sch_gld.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["valkyrie.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["yuno.rsw"] = {
-		skyColor: [
-			.4,
-			.6,
-			.8,
-			1
-		],
-		cloudColor: [
-			1,
-			1,
-			1
-		]
-	};
-	Weather.sky["5@tower.rsw"] = {
-		skyColor: [
-			.2,
-			0,
-			.2,
-			1
-		],
-		cloudColor: [
-			1,
-			.7,
-			.7
-		]
-	};
-	Weather.sky["thana_boss.rsw"] = {
-		skyColor: [
-			.88,
-			.83,
-			.76,
-			1
-		],
-		cloudColor: [
-			.37,
-			0,
-			0
-		]
-	};
-	Weather.effects["xmas.rsw"] = { weather: "snow" };
-	Weather.effects["comodo.rsw"] = { weather: "fireworks" };
-	Weather.effects["einbroch.rsw"] = { weather: "cloud3" };
 }));
 // src/Renderer/Effects/PoisonEffect.js
 function ensureFilterFrame(gl) {
@@ -257259,7 +261686,7 @@ var init_Blind$1 = __esmMin((() => {
 	Blind_default = "#version 300 es\r\nprecision mediump float;\r\n\r\nuniform sampler2D uTexture;\r\nuniform float uFocusRadius;\r\nuniform float uFocusFalloff;\r\nuniform vec2 uAspectRatio;\r\n\r\nin vec2 vUv;\r\nout vec4 fragColor;\r\n\r\nvoid main() {\r\n	vec2 uv = (vUv - 0.5) * uAspectRatio;  \r\n	float dist = length(uv); \r\n	vec3 original = texture(uTexture, vUv).rgb;\r\n	float effectMask = smoothstep(uFocusRadius, uFocusRadius + uFocusFalloff, dist);\r\n\r\n	if (effectMask <= 0.01) {\r\n		fragColor = texture(uTexture, vUv);\r\n		return;\r\n	}\r\n	vec3 finalColor = mix(original, vec3(0.0), effectMask);  \r\n	fragColor = vec4(finalColor, 1.0);\r\n}";
 }));
 // src/Renderer/Effects/Shaders/Blind.js
-var _program$23, _buffer$16, _active, Blind;
+var _program$24, _buffer$15, _active, Blind;
 var init_Blind = __esmMin((() => {
 	init_WebGL();
 	init_Camera();
@@ -257275,31 +261702,31 @@ var init_Blind = __esmMin((() => {
 		* @param {WebGLFramebuffer} outputFbo - Target buffer
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$16 || !_program$23 || !Blind.isActive()) return;
+			if (!_buffer$15 || !_program$24 || !Blind.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
-			gl.useProgram(_program$23);
+			gl.useProgram(_program$24);
 			const baseRadius = .2;
 			const baseFalloff = .5;
 			const zoom = Camera.zoomFinal;
 			const focusRadius = baseRadius + (63 - zoom) / 1e3;
 			const focusFalloff = baseFalloff + (63 - zoom) / 1e3;
-			gl.uniform1f(_program$23.uniform.uFocusRadius, focusRadius);
-			gl.uniform1f(_program$23.uniform.uFocusFalloff, focusFalloff);
-			gl.uniform2f(_program$23.uniform.uAspectRatio, gl.canvas.width / gl.canvas.height, 1);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$16);
-			const posLoc = _program$23.attribute.aPosition;
+			gl.uniform1f(_program$24.uniform.uFocusRadius, focusRadius);
+			gl.uniform1f(_program$24.uniform.uFocusFalloff, focusFalloff);
+			gl.uniform2f(_program$24.uniform.uAspectRatio, gl.canvas.width / gl.canvas.height, 1);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$15);
+			const posLoc = _program$24.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.bindTexture(gl.TEXTURE_2D, inputTexture);
-			gl.uniform1i(_program$23.uniform.uTexture, 0);
+			gl.uniform1i(_program$24.uniform.uTexture, 0);
 			gl.drawArrays(gl.TRIANGLES, 0, 6);
 			PostProcess.afterRenderPass(gl);
 		}
 		static init(gl) {
 			if (!gl) return;
 			try {
-				_program$23 = WebGL_default.createShaderProgram(gl, Common_default, Blind_default);
+				_program$24 = WebGL_default.createShaderProgram(gl, Common_default, Blind_default);
 			} catch (e) {
 				console.error("Error compiling Blind shader.", e);
 				return;
@@ -257318,8 +261745,8 @@ var init_Blind = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$16 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$16);
+			_buffer$15 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$15);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -257329,11 +261756,11 @@ var init_Blind = __esmMin((() => {
 			_active = bool;
 		}
 		static program() {
-			return _program$23;
+			return _program$24;
 		}
 		static clean(gl) {
-			if (_buffer$16) gl.deleteBuffer(_buffer$16);
-			_program$23 = _buffer$16 = null;
+			if (_buffer$15) gl.deleteBuffer(_buffer$15);
+			_program$24 = _buffer$15 = null;
 		}
 	};
 }));
@@ -257438,6 +261865,18 @@ var init_ScreenEffectManager = __esmMin((() => {
 			} else if (weather === "cloud8") {
 				Params.Inst.effectId = EffectConst_default.EF_CLOUD8;
 				CloudWeatherEffect.startOrRestart(Params);
+			} else if (weather === "stars" || weather === "cloud9") {
+				Params.Inst.effectId = EffectConst_default.EF_CLOUD9;
+				CloudWeatherEffect.startOrRestart(Params);
+			} else if (weather === "cloud10") {
+				Params.Inst.effectId = EffectConst_default.EF_CLOUD10;
+				CloudWeatherEffect.startOrRestart(Params);
+			} else if (weather === "cn_meteor") {
+				Params.Inst.effectId = 1115;
+				CloudWeatherEffect.startOrRestart(Params);
+			} else if (weather === "hammer_of_god") {
+				Params.Inst.effectId = 1145;
+				CloudWeatherEffect.startOrRestart(Params);
 			}
 		}
 		static renderStatusEffects(gl, modelView, projection, fog) {
@@ -257521,143 +261960,617 @@ var init_ScreenEffectManager = __esmMin((() => {
 		}
 	};
 }));
+// src/Renderer/Effects/Sky.vs?raw
+var Sky_default$2;
+var init_Sky$2 = __esmMin((() => {
+	Sky_default$2 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aOffset;\r\nin vec2 aTextureCoord;\r\nin vec4 aColor;\r\n\r\nout vec2 vTextureCoord;\r\nout vec4 vColor;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nvoid main(void) {\r\n    vec4 viewCenter = uModelViewMat * vec4(aPosition, 1.0);\r\n    viewCenter.xy  += aOffset;\r\n    gl_Position     = uProjectionMat * viewCenter;\r\n    vTextureCoord   = aTextureCoord;\r\n    vColor          = aColor;\r\n}\r\n";
+}));
+// src/Renderer/Effects/Sky.fs?raw
+var Sky_default$1;
+var init_Sky$1 = __esmMin((() => {
+	Sky_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec4 vColor;\r\n\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord);\r\n\r\n    if (textureSample.a == 0.0 || vColor.a <= 0.0) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = textureSample * vColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor.rgb   = mix(fragColor.rgb, uFogColor, fogFactor);\r\n    }\r\n}\r\n";
+}));
 // src/Renderer/Effects/Sky.js
 /**
-* Prepare cloud data
+* Convert GAT cell height to desktop client world Y (units, +Y down).
 *
-* @param {object} gl context
+* @param {number} clientX
+* @param {number} clientZ
+* @returns {number}
+*/
+function getTerrainClientY(clientX, clientZ) {
+	const cellX = clientX / 5 + (Altitude.width || 0) * .5 - .5;
+	const cellZ = clientZ / 5 + (Altitude.height || 0) * .5 - .5;
+	return -Altitude.getCellHeight(cellX, cellZ) * 5;
+}
+/**
+* Read player position in desktop client world units.
+*
+* @returns {[number, number, number]}
+*/
+function getPlayerClientPos() {
+	const pos = SessionStorage_default.Entity && SessionStorage_default.Entity.position;
+	const halfW = (Altitude.width || 0) * .5;
+	const halfH = (Altitude.height || 0) * .5;
+	if (!pos) return [
+		0,
+		0,
+		0
+	];
+	return [
+		(pos[0] + .5 - halfW) * 5,
+		-pos[2] * 5,
+		(pos[1] + .5 - halfH) * 5
+	];
+}
+/**
+* Ensure GPU shader program and dynamic quad buffers match the active gl context.
+*
+* @param {WebGLRenderingContext} gl
+*/
+function ensureGpuResources(gl) {
+	if (_gl !== gl) {
+		invalidateGpuState();
+		_gl = gl;
+	}
+	if (!_program$23) _program$23 = WebGL_default.createShaderProgram(gl, Sky_default$2, Sky_default$1);
+	if (!_vbo) _vbo = gl.createBuffer();
+	if (!_ibo || _quadCapacity === 0) ensureQuadCapacity(gl, INITIAL_QUAD_CAPACITY);
+}
+/**
+* Drop GPU handles and texture cache without deleting them (for context loss / GL switch).
+*/
+function invalidateGpuState() {
+	_gpuGen++;
+	_gl = null;
+	_program$23 = null;
+	_vbo = null;
+	_ibo = null;
+	_quadCapacity = 0;
+	_textures$5.fill(null);
+	_textureRequested.fill(0);
+	_appliedClearColor.fill(-1);
+}
+/**
+* Ensure vertex scratch buffer and index buffer can hold `neededQuads` quads.
+*
+* @param {WebGLRenderingContext} gl
+* @param {number} neededQuads
+*/
+function ensureQuadCapacity(gl, neededQuads) {
+	if (neededQuads <= _quadCapacity && _ibo) return;
+	let nextCapacity = Math.max(INITIAL_QUAD_CAPACITY, _quadCapacity || INITIAL_QUAD_CAPACITY);
+	while (nextCapacity < neededQuads) nextCapacity *= 2;
+	if (_vertexData.length < nextCapacity * 4 * STRIDE_FLOATS) _vertexData = new Float32Array(nextCapacity * 4 * STRIDE_FLOATS);
+	const indices = new Uint16Array(nextCapacity * 6);
+	for (let i = 0; i < nextCapacity; i++) {
+		const v = i * 4;
+		const k = i * 6;
+		indices[k + 0] = v + 0;
+		indices[k + 1] = v + 1;
+		indices[k + 2] = v + 2;
+		indices[k + 3] = v + 2;
+		indices[k + 4] = v + 1;
+		indices[k + 5] = v + 3;
+	}
+	if (!_ibo) _ibo = gl.createBuffer();
+	gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, _ibo);
+	gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+	_quadCapacity = nextCapacity;
+}
+/**
+* Request upload of a single sky/star texture by name.
+*
+* @param {WebGLRenderingContext} gl
+* @param {string} name
+*/
+function requestTexture(gl, name) {
+	const idx = TEXTURE_INDEX[name];
+	if (idx === void 0 || _textureRequested[idx]) return;
+	_textureRequested[idx] = 1;
+	const gen = _gpuGen;
+	Client.loadFile(TEXTURE_PATHS[name], function(buffer) {
+		WebGL_default.texture(gl, buffer, function(texture) {
+			if (_gl !== gl || gen !== _gpuGen) {
+				if (!gl.isContextLost()) gl.deleteTexture(texture);
+				return;
+			}
+			_textures$5[idx] = texture;
+		});
+	});
+}
+function entryNeedsRenderer(entry) {
+	if (!entry) return false;
+	return Boolean(entry.Star_Effect) || Array.isArray(entry.Cloud_Effect) && entry.Cloud_Effect.length > 0 || Array.isArray(entry.Old_Cloud_Effect) && entry.Old_Cloud_Effect.length > 0;
+}
+function requestSkyTextures(gl, entry) {
+	if (!entry) return;
+	if (Array.isArray(entry.Cloud_Effect) && entry.Cloud_Effect.length > 0) {
+		requestTexture(gl, "cloud1");
+		requestTexture(gl, "cloud2");
+		requestTexture(gl, "cloud3");
+		requestTexture(gl, "cloud4");
+	}
+	if (entry.Star_Effect) {
+		requestTexture(gl, "star01");
+		requestTexture(gl, "star02");
+		requestTexture(gl, "star03");
+		requestTexture(gl, "star04");
+		requestTexture(gl, "star05");
+		requestTexture(gl, "star06");
+	}
+	if (Array.isArray(entry.Old_Cloud_Effect)) for (let i = 0; i < entry.Old_Cloud_Effect.length; i++) {
+		const kind = entry.Old_Cloud_Effect[i];
+		if (kind === WEATHER_EFFECT.CLOUD4) {
+			requestTexture(gl, "fog1");
+			requestTexture(gl, "fog2");
+			requestTexture(gl, "fog3");
+		} else if (kind === WEATHER_EFFECT.STARS || kind === WEATHER_EFFECT.HAMMER_OF_GOD) {
+			requestTexture(gl, "star01");
+			requestTexture(gl, "star02");
+			requestTexture(gl, "star03");
+			requestTexture(gl, "star04");
+			requestTexture(gl, "star05");
+			requestTexture(gl, "star06");
+		} else {
+			requestTexture(gl, "cloud1");
+			requestTexture(gl, "cloud2");
+			requestTexture(gl, "cloud4");
+		}
+	}
+}
+/**
+* Set gl.clearColor if the effective background color changed.
+*
+* @param {WebGLRenderingContext} gl
+* @param {Float32Array} color
+*/
+function syncClearColor(gl, color) {
+	if (color[0] === _appliedClearColor[0] && color[1] === _appliedClearColor[1] && color[2] === _appliedClearColor[2] && color[3] === _appliedClearColor[3]) return;
+	_appliedClearColor.set(color);
+	gl.clearColor(color[0], color[1], color[2], color[3]);
+}
+/**
+* Prepare map sky data (CMapSkyMgr::Apply).
+*
+* @param {WebGLRenderingContext} gl context
 * @param {string} mapname
 */
 function init$7(gl, mapname) {
-	let i;
-	if (!Weather.sky[mapname]) {
-		gl.clearColor(0, 0, 0, 1);
-		_display = false;
+	const skyKey = scriptMapName(mapname);
+	const entry = Weather.sky[skyKey] || null;
+	_currentMapName = skyKey;
+	_isEclFild01 = skyKey === "ecl_fild01.rsw";
+	_currentSkyEntry = entry;
+	_mapClouds = [];
+	_skyClouds = [];
+	_lastTick = 0;
+	_accumulator = 0;
+	_appliedClearColor.fill(-1);
+	if (!entry) {
+		_baseBgColor[0] = 0;
+		_baseBgColor[1] = 0;
+		_baseBgColor[2] = 0;
+		_baseBgColor[3] = 1;
+		_backgroundFog = false;
+		syncClearColor(gl, _baseBgColor);
 		return;
 	}
-	_color$1 = Weather.sky[mapname].cloudColor;
-	const color = Weather.sky[mapname].skyColor;
-	if (_color$1) _display = true;
-	else _display = false;
-	gl.clearColor(color[0], color[1], color[2], color[3]);
-	if (!_textures$5.length && _display) {
-		_textures$5.length = 8;
-		for (i = 0; i < 7; i++) loadCloudTexture(gl, i);
+	const bg = entry.BG_Color;
+	if (bg) {
+		_baseBgColor[0] = bg[0] / 255;
+		_baseBgColor[1] = bg[1] / 255;
+		_baseBgColor[2] = bg[2] / 255;
+		_baseBgColor[3] = 1;
+	} else {
+		_baseBgColor[0] = 0;
+		_baseBgColor[1] = 0;
+		_baseBgColor[2] = 0;
+		_baseBgColor[3] = 1;
+	}
+	_backgroundFog = Boolean(entry.BG_Fog);
+	syncClearColor(gl, _baseBgColor);
+	if (!entryNeedsRenderer(entry)) return;
+	ensureGpuResources(gl);
+	requestSkyTextures(gl, entry);
+}
+/**
+* Invalidate dead GPU resources on WebGL context loss/restoration while keeping
+* active map sky state intact, and immediately rebuild for the restored context.
+*
+* @param {WebGLRenderingContext} [gl]
+*/
+function reset(gl) {
+	invalidateGpuState();
+	if (gl && !gl.isContextLost() && entryNeedsRenderer(_currentSkyEntry)) {
+		ensureGpuResources(gl);
+		requestSkyTextures(gl, _currentSkyEntry);
 	}
 }
 /**
-* Loading cloud texture index
+* Apply per-frame background color with optional BG_Fog blending (CRendererDX9::ClearWorld).
 *
-* @param {object} gl context
-* @param {number} cloud texture index
+* @param {WebGLRenderingContext} gl
+* @param {object} fog
 */
-function loadCloudTexture(gl, i) {
-	Client.loadFile("data/texture/effect/cloud" + (i + 1) + ".tga", function(buffer) {
-		WebGL_default.texture(gl, buffer, function(texture) {
-			_textures$5[i] = texture;
-		});
-	});
+function applyClearColor(gl, fog) {
+	if (_backgroundFog && fog && fog.use && fog.exist) {
+		blendBackgroundColor(_baseBgColor, fog.color, fog.alpha, _effectiveBgColor);
+		syncClearColor(gl, _effectiveBgColor);
+	} else syncClearColor(gl, _baseBgColor);
 }
 /**
-* Set up cloud data
+* Set up Cloud_Effect, Star_Effect, and Old_Cloud_Effect particle pools.
 */
 function setUpCloudData() {
-	let i = 0;
-	for (; i < MAX_CLOUDS; i++) {
-		if (!_clouds[i]) _clouds[i] = {
-			position: vec3$9.create(),
-			direction: vec3$9.create(),
-			born_tick: 0,
-			death_tick: 0
-		};
-		cloudInit(_clouds[i]);
-		_clouds[i].sprite = Math.random() * (_textures$5.length - 1) | 0;
-		_clouds[i].death_tick = _clouds[i].born_tick + Math.random() * 8e3;
-		_clouds[i].born_tick -= 2e3;
+	if (!_currentSkyEntry) {
+		_mapClouds = [];
+		_skyClouds = [];
+		return;
 	}
-	_clouds.sort(function(a, b) {
-		return a.sprite - b.sprite;
-	});
+	_lastTick = 0;
+	_accumulator = 0;
+	if (Array.isArray(_currentSkyEntry.Cloud_Effect) && _currentSkyEntry.Cloud_Effect.length > 0) _mapClouds = createMapClouds(_currentSkyEntry.Cloud_Effect, Altitude.width || 100, Altitude.height || 100);
+	else _mapClouds = [];
+	const skyKinds = [];
+	if (_currentSkyEntry.Star_Effect) skyKinds.push(WEATHER_EFFECT.STARS);
+	if (Array.isArray(_currentSkyEntry.Old_Cloud_Effect)) for (let i = 0; i < _currentSkyEntry.Old_Cloud_Effect.length; i++) skyKinds.push(_currentSkyEntry.Old_Cloud_Effect[i]);
+	if (skyKinds.length > 0) {
+		const [px, py, pz] = getPlayerClientPos();
+		_skyClouds = createSkyCloudParticles(skyKinds, {
+			playerClientX: px,
+			playerClientY: py,
+			playerClientZ: pz,
+			mapName: _currentMapName,
+			getTerrainClientY
+		});
+	} else _skyClouds = [];
 }
 /**
-* Initialize cloud element
-*/
-function cloudInit(cloud) {
-	const pos = SessionStorage_default.Entity.position;
-	cloud.position[0] = pos[0] + (Math.random() * 35 | 0) * (Math.random() > .5 ? 1 : -1);
-	cloud.position[1] = pos[1] + (Math.random() * 35 | 0) * (Math.random() > .5 ? 1 : -1);
-	cloud.position[2] = -10;
-	cloud.direction[0] = Math.random() * .02 - .01;
-	cloud.direction[1] = Math.random() * .02 - .01;
-	cloud.direction[2] = Math.random() * .002 - .001;
-	cloud.born_tick = cloud.death_tick ? cloud.death_tick + 2e3 : Date.now();
-	cloud.death_tick = cloud.born_tick + 6e3;
-	cloud._lastTick = cloud.born_tick;
-}
-/**
-* Rendering clouds on maps
+* Write one billboard quad into the vertex buffer.
 *
-* @param {object} gl context
+* @param {number} quadIndex
+* @param {number} x
+* @param {number} y
+* @param {number} z
+* @param {number} halfSize
+* @param {number} r
+* @param {number} g
+* @param {number} b
+* @param {number} a
+*/
+function writeQuad$1(quadIndex, x, y, z, halfSize, r, g, b, a) {
+	let o = quadIndex * 4 * STRIDE_FLOATS;
+	const data = _vertexData;
+	data[o + 0] = x;
+	data[o + 1] = y;
+	data[o + 2] = z;
+	data[o + 3] = -halfSize;
+	data[o + 4] = halfSize;
+	data[o + 5] = 0;
+	data[o + 6] = 0;
+	data[o + 7] = r;
+	data[o + 8] = g;
+	data[o + 9] = b;
+	data[o + 10] = a;
+	o += STRIDE_FLOATS;
+	data[o + 0] = x;
+	data[o + 1] = y;
+	data[o + 2] = z;
+	data[o + 3] = halfSize;
+	data[o + 4] = halfSize;
+	data[o + 5] = 1;
+	data[o + 6] = 0;
+	data[o + 7] = r;
+	data[o + 8] = g;
+	data[o + 9] = b;
+	data[o + 10] = a;
+	o += STRIDE_FLOATS;
+	data[o + 0] = x;
+	data[o + 1] = y;
+	data[o + 2] = z;
+	data[o + 3] = -halfSize;
+	data[o + 4] = -halfSize;
+	data[o + 5] = 0;
+	data[o + 6] = 1;
+	data[o + 7] = r;
+	data[o + 8] = g;
+	data[o + 9] = b;
+	data[o + 10] = a;
+	o += STRIDE_FLOATS;
+	data[o + 0] = x;
+	data[o + 1] = y;
+	data[o + 2] = z;
+	data[o + 3] = halfSize;
+	data[o + 4] = -halfSize;
+	data[o + 5] = 1;
+	data[o + 6] = 1;
+	data[o + 7] = r;
+	data[o + 8] = g;
+	data[o + 9] = b;
+	data[o + 10] = a;
+}
+/**
+* Step simulation and render all active map sky layers.
+*
+* @param {WebGLRenderingContext} gl context
 * @param {mat4} modelView
 * @param {mat4} projection
 * @param {object} fog structure
-* @param {number} tick - game tick
+* @param {number} tick - game tick (ms)
 */
 function render$7(gl, modelView, projection, fog, tick) {
-	if (!_display) return;
-	let i, cloud, opacity;
-	SpriteRenderer.bind3DContext(gl, modelView, projection, fog);
-	SpriteRenderer.color.set(_color$1);
-	SpriteRenderer.shadow = 1;
-	SpriteRenderer.angle = 0;
-	SpriteRenderer.size[0] = 500;
-	SpriteRenderer.size[1] = 500;
-	SpriteRenderer.offset[0] = 0;
-	SpriteRenderer.offset[1] = 0;
-	SpriteRenderer.image.palette = null;
-	SpriteRenderer.depth = 0;
-	for (i = 0; i < MAX_CLOUDS; i++) {
-		cloud = _clouds[i];
-		if (cloud.born_tick + 1e3 > tick) opacity = (tick - cloud.born_tick) / 1e3;
-		else if (cloud.death_tick + 2e3 < tick) {
-			cloudInit(cloud);
-			opacity = 0;
-		} else if (cloud.death_tick < tick) opacity = 1 - (tick - cloud.death_tick) / 2e3;
-		else opacity = 1;
-		SpriteRenderer.zIndex = 0;
-		SpriteRenderer.color[3] = opacity;
-		SpriteRenderer.image.texture = _textures$5[cloud.sprite];
-		const dt = Math.min(tick - (cloud._lastTick || cloud.born_tick), 250);
-		cloud._lastTick = tick;
-		vec3$9.scaleAndAdd(cloud.position, cloud.position, cloud.direction, dt / 25);
-		SpriteRenderer.position.set(cloud.position);
-		SpriteRenderer.runWithDepth(true, false, true, function() {
-			SpriteRenderer.render();
-		});
+	if (!_mapClouds.length && !_skyClouds.length) return;
+	ensureGpuResources(gl);
+	const [px, py, pz] = getPlayerClientPos();
+	if (_lastTick === 0) _lastTick = tick;
+	const dt = Math.min(Math.max(tick - _lastTick, 0), 250);
+	_lastTick = tick;
+	_accumulator += dt;
+	let steps = 0;
+	while (_accumulator >= 16.666666666666668 && steps < MAX_STEPS_PER_FRAME) {
+		_accumulator -= SKY_TICK_MS;
+		steps++;
+		for (let i = 0; i < _mapClouds.length; i++) stepMapCloud(_mapClouds[i]);
+		if (_skyClouds.length > 0) {
+			_skyStepOpts.playerClientX = px;
+			_skyStepOpts.playerClientY = py;
+			_skyStepOpts.playerClientZ = pz;
+			_skyStepOpts.isEclFild01 = _isEclFild01;
+			for (let i = 0; i < _skyClouds.length; i++) stepSkyCloudParticle(_skyClouds[i], _skyStepOpts);
+		}
 	}
-	SpriteRenderer.unbind(gl);
+	if (steps === MAX_STEPS_PER_FRAME) _accumulator = 0;
+	for (let i = 0; i < BUCKET_COUNT; i++) _buckets[i].length = 0;
+	let visibleQuads = 0;
+	for (let i = 0; i < _mapClouds.length; i++) {
+		const c = _mapClouds[i];
+		if (c.alpha <= 0 || !isMapCloudInRange(c, px, py, pz)) continue;
+		const texIdx = TEXTURE_INDEX[c.texture];
+		if (!_textures$5[texIdx]) continue;
+		_buckets[BUCKET_MAP_BASE + texIdx].push(c);
+		visibleQuads++;
+	}
+	for (let i = 0; i < _skyClouds.length; i++) {
+		const p = _skyClouds[i];
+		if (p.alpha <= 0) continue;
+		const texIdx = TEXTURE_INDEX[p.texture];
+		if (!_textures$5[texIdx]) continue;
+		const base = p.additive ? BUCKET_SKY_ADD_BASE : BUCKET_SKY_ALPHA_BASE;
+		_buckets[base + texIdx].push(p);
+		visibleQuads++;
+	}
+	if (visibleQuads === 0) return;
+	ensureQuadCapacity(gl, visibleQuads);
+	const halfW = (Altitude.width || 0) * .5;
+	const halfH = (Altitude.height || 0) * .5;
+	let quadCursor = 0;
+	for (let b = 0; b < BUCKET_COUNT; b++) {
+		const list = _buckets[b];
+		if (!list.length) continue;
+		if (b < BUCKET_SKY_ALPHA_BASE) for (let i = 0; i < list.length; i++) {
+			const c = list[i];
+			const wx = (c.baseX + c.offsetX) / 5 + halfW;
+			const wy = (c.baseY + c.offsetY) / 5;
+			const wz = (c.baseZ + c.offsetZ) / 5 + halfH;
+			const halfSize = c.scale / 5;
+			const alpha = Math.min(1, c.alpha / 255);
+			writeQuad$1(quadCursor++, wx, wy, wz, halfSize, c.r, c.g, c.b, alpha);
+		}
+		else for (let i = 0; i < list.length; i++) {
+			const p = list[i];
+			const wx = p.x / 5 + halfW;
+			const wy = (p.y + p.yOffset) / 5;
+			const wz = p.z / 5 + halfH;
+			const halfSize = p.scale * Math.SQRT1_2 / 5;
+			const alpha = Math.min(1, p.alpha / 255);
+			writeQuad$1(quadCursor++, wx, wy, wz, halfSize, p.r, p.g, p.b, alpha);
+		}
+	}
+	const uniform = _program$23.uniform;
+	const attribute = _program$23.attribute;
+	gl.useProgram(_program$23);
+	gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
+	gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+	const fogActive = Boolean(fog && fog.use && fog.exist);
+	if (fogActive) {
+		gl.uniform1f(uniform.uFogNear, fog.near);
+		gl.uniform1f(uniform.uFogFar, fog.far);
+		gl.uniform3fv(uniform.uFogColor, fog.color);
+	}
+	gl.activeTexture(gl.TEXTURE0);
+	gl.uniform1i(uniform.uDiffuse, 0);
+	gl.bindBuffer(gl.ARRAY_BUFFER, _vbo);
+	gl.bufferData(gl.ARRAY_BUFFER, _vertexData.subarray(0, quadCursor * 4 * STRIDE_FLOATS), gl.DYNAMIC_DRAW);
+	gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, _ibo);
+	gl.enableVertexAttribArray(attribute.aPosition);
+	gl.enableVertexAttribArray(attribute.aOffset);
+	gl.enableVertexAttribArray(attribute.aTextureCoord);
+	gl.enableVertexAttribArray(attribute.aColor);
+	gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, STRIDE_BYTES, 0);
+	gl.vertexAttribPointer(attribute.aOffset, 2, gl.FLOAT, false, STRIDE_BYTES, 12);
+	gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, STRIDE_BYTES, 20);
+	gl.vertexAttribPointer(attribute.aColor, 4, gl.FLOAT, false, STRIDE_BYTES, 28);
+	gl.enable(gl.DEPTH_TEST);
+	gl.depthMask(false);
+	let drawnQuads = 0;
+	let currentFogState = null;
+	let currentBlendAdd = null;
+	for (let b = 0; b < BUCKET_COUNT; b++) {
+		const list = _buckets[b];
+		if (!list.length) continue;
+		const isMapCloud = b < BUCKET_SKY_ALPHA_BASE;
+		const isAdditive = b >= BUCKET_SKY_ADD_BASE;
+		const texIdx = b % TEXTURE_NAMES.length;
+		const useFog = isMapCloud && fogActive;
+		if (currentFogState !== useFog) {
+			currentFogState = useFog;
+			gl.uniform1i(uniform.uFogUse, useFog);
+		}
+		if (currentBlendAdd !== isAdditive) {
+			currentBlendAdd = isAdditive;
+			if (isAdditive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+			else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+		}
+		gl.bindTexture(gl.TEXTURE_2D, _textures$5[texIdx]);
+		gl.drawElements(gl.TRIANGLES, list.length * 6, gl.UNSIGNED_SHORT, drawnQuads * 6 * 2);
+		drawnQuads += list.length;
+	}
+	gl.depthMask(true);
+	if (currentBlendAdd) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+	gl.disableVertexAttribArray(attribute.aPosition);
+	gl.disableVertexAttribArray(attribute.aOffset);
+	gl.disableVertexAttribArray(attribute.aTextureCoord);
+	gl.disableVertexAttribArray(attribute.aColor);
 }
-var MAX_CLOUDS, _clouds, _textures$5, _color$1, _display, Sky_default;
+/**
+* Clean up map sky state and GPU resources.
+*
+* @param {WebGLRenderingContext} [gl]
+*/
+function free$1(gl) {
+	_currentSkyEntry = null;
+	_currentMapName = "";
+	_isEclFild01 = false;
+	_mapClouds = [];
+	_skyClouds = [];
+	_backgroundFog = false;
+	_baseBgColor[0] = 0;
+	_baseBgColor[1] = 0;
+	_baseBgColor[2] = 0;
+	_baseBgColor[3] = 1;
+	_appliedClearColor.fill(-1);
+	_lastTick = 0;
+	_accumulator = 0;
+	for (let i = 0; i < BUCKET_COUNT; i++) _buckets[i].length = 0;
+	if (gl && _gl === gl && !gl.isContextLost()) {
+		if (_vbo) gl.deleteBuffer(_vbo);
+		if (_ibo) gl.deleteBuffer(_ibo);
+		if (_program$23) gl.deleteProgram(_program$23);
+		for (let i = 0; i < _textures$5.length; i++) if (_textures$5[i]) gl.deleteTexture(_textures$5[i]);
+	}
+	invalidateGpuState();
+}
+var STRIDE_FLOATS, STRIDE_BYTES, INITIAL_QUAD_CAPACITY, MAX_STEPS_PER_FRAME, TEXTURE_NAMES, TEXTURE_PATHS, TEXTURE_INDEX, BUCKET_MAP_BASE, BUCKET_SKY_ALPHA_BASE, BUCKET_SKY_ADD_BASE, BUCKET_COUNT, _buckets, _gl, _gpuGen, _program$23, _vbo, _ibo, _quadCapacity, _vertexData, _textures$5, _textureRequested, _currentSkyEntry, _currentMapName, _isEclFild01, _mapClouds, _skyClouds, _backgroundFog, _baseBgColor, _effectiveBgColor, _appliedClearColor, _lastTick, _accumulator, _skyStepOpts, Sky_default;
 var init_Sky = __esmMin((() => {
 	init_WebGL();
 	init_WeatherEffect();
 	init_Client();
 	init_SessionStorage();
-	init_SpriteRenderer();
-	init_gl_matrix();
-	MAX_CLOUDS = 150;
-	_clouds = new Array(MAX_CLOUDS);
-	_textures$5 = [];
-	_color$1 = null;
-	_display = true;
+	init_Altitude$1();
+	init_SkySim();
+	init_Sky$2();
+	init_Sky$1();
+	STRIDE_FLOATS = 11;
+	STRIDE_BYTES = 44;
+	INITIAL_QUAD_CAPACITY = 2048;
+	MAX_STEPS_PER_FRAME = 15;
+	TEXTURE_NAMES = [
+		"cloud1",
+		"cloud2",
+		"cloud3",
+		"cloud4",
+		"fog1",
+		"fog2",
+		"fog3",
+		"star01",
+		"star02",
+		"star03",
+		"star04",
+		"star05",
+		"star06"
+	];
+	TEXTURE_PATHS = {
+		cloud1: "data/texture/effect/cloud1.tga",
+		cloud2: "data/texture/effect/cloud2.tga",
+		cloud3: "data/texture/effect/cloud3.tga",
+		cloud4: "data/texture/effect/cloud4.tga",
+		fog1: "data/texture/effect/fog1.tga",
+		fog2: "data/texture/effect/fog2.tga",
+		fog3: "data/texture/effect/fog3.tga",
+		star01: "data/texture/effect/star01.bmp",
+		star02: "data/texture/effect/star02.bmp",
+		star03: "data/texture/effect/star03.bmp",
+		star04: "data/texture/effect/star04.bmp",
+		star05: "data/texture/effect/star05.bmp",
+		star06: "data/texture/effect/star06.bmp"
+	};
+	TEXTURE_INDEX = Object.create(null);
+	TEXTURE_NAMES.forEach((name, index) => {
+		TEXTURE_INDEX[name] = index;
+	});
+	BUCKET_MAP_BASE = 0;
+	BUCKET_SKY_ALPHA_BASE = TEXTURE_NAMES.length;
+	BUCKET_SKY_ADD_BASE = TEXTURE_NAMES.length * 2;
+	BUCKET_COUNT = TEXTURE_NAMES.length * 3;
+	_buckets = Array.from({ length: BUCKET_COUNT }, () => []);
+	_gl = null;
+	_gpuGen = 0;
+	_program$23 = null;
+	_vbo = null;
+	_ibo = null;
+	_quadCapacity = 0;
+	_vertexData = new Float32Array(INITIAL_QUAD_CAPACITY * 4 * STRIDE_FLOATS);
+	_textures$5 = new Array(TEXTURE_NAMES.length).fill(null);
+	_textureRequested = new Uint8Array(TEXTURE_NAMES.length);
+	_currentSkyEntry = null;
+	_currentMapName = "";
+	_isEclFild01 = false;
+	_mapClouds = [];
+	_skyClouds = [];
+	_backgroundFog = false;
+	_baseBgColor = new Float32Array([
+		0,
+		0,
+		0,
+		1
+	]);
+	_effectiveBgColor = new Float32Array([
+		0,
+		0,
+		0,
+		1
+	]);
+	_appliedClearColor = new Float32Array([
+		-1,
+		-1,
+		-1,
+		-1
+	]);
+	_lastTick = 0;
+	_accumulator = 0;
+	_skyStepOpts = {
+		playerClientX: 0,
+		playerClientY: 0,
+		playerClientZ: 0,
+		isEclFild01: false,
+		getTerrainClientY
+	};
 	Sky_default = {
 		init: init$7,
+		applyClearColor,
 		setUpCloudData,
-		render: render$7
+		render: render$7,
+		reset,
+		free: free$1
 	};
 }));
 // src/Renderer/Effects/Damage.js
-var EndureSound, dpr$1, procCanvas$1, procCtx$1, _skin, _damageSkins, _loadedSkinsData, _enableSuffix, _msgNames, _list$1, _rgbaFrame, prevCombo, Damage;
+function acquireDamage() {
+	return _pool.length > 0 ? _pool.pop() : new Damage();
+}
+function releaseDamage(obj) {
+	obj.entity = null;
+	obj.texture = null;
+	obj.soundFile = null;
+	obj.hasOffset = false;
+	obj.isDisposable = false;
+	if (_pool.length < MAX_POOL) _pool.push(obj);
+}
+function renderDamageSprite() {
+	SpriteRenderer.render();
+}
+var EndureSound, dpr$1, procCanvas$1, procCtx$1, _skin, _damageSkins, _loadedSkinsData, _enableSuffix, _msgNames, _list$1, _pool, MAX_POOL, _rgbaFrame, prevCombo, Damage;
 var init_Damage = __esmMin((() => {
 	init_WebGL();
 	init_Client();
@@ -257712,6 +262625,8 @@ var init_Damage = __esmMin((() => {
 		5: "lucky"
 	};
 	_list$1 = [];
+	_pool = [];
+	MAX_POOL = 256;
 	_rgbaFrame = { type: 1 };
 	prevCombo = [];
 	Damage = class Damage {
@@ -257724,6 +262639,10 @@ var init_Damage = __esmMin((() => {
 			this.texture = null;
 			this.width = 0;
 			this.height = 0;
+			this.offset = /* @__PURE__ */ new Float32Array(2);
+			this.hasOffset = false;
+			this.soundFile = null;
+			this.isDisposable = false;
 		}
 		/**
 		* Convert sprite to image Data
@@ -257856,15 +262775,15 @@ var init_Damage = __esmMin((() => {
 			let width = 0;
 			let height = 0;
 			const gl = Renderer.gl;
-			const obj = new Damage();
+			const obj = acquireDamage();
 			obj.type = type || (damage ? Damage.TYPE.DAMAGE : Damage.TYPE.MISS);
 			if (entity.objecttype === entity.constructor.TYPE_PC) obj.type |= Damage.TYPE.ENEMY;
-			obj.color = [
-				1,
-				1,
-				1,
-				1
-			];
+			obj.color[0] = 1;
+			obj.color[1] = 1;
+			obj.color[2] = 1;
+			obj.color[3] = 1;
+			obj.hasOffset = false;
+			obj.soundFile = null;
 			obj.delay = 1500;
 			obj.startTick = tick;
 			obj.entity = entity;
@@ -257889,21 +262808,22 @@ var init_Damage = __esmMin((() => {
 				obj.color[0] = .9;
 				obj.color[1] = .9;
 				obj.color[2] = .15;
-				const bgObj = new Damage();
+				const bgObj = acquireDamage();
 				bgObj.type = Damage.TYPE.CRIT;
-				bgObj.color = [
-					.66,
-					.66,
-					.66,
-					1
-				];
+				bgObj.color[0] = .66;
+				bgObj.color[1] = .66;
+				bgObj.color[2] = .66;
+				bgObj.color[3] = 1;
 				bgObj.delay = 1500;
 				bgObj.startTick = tick;
 				bgObj.entity = entity;
 				bgObj.texture = msgData.critbg.texture;
 				bgObj.width = msgData.critbg.canvas.width * .6;
 				bgObj.height = msgData.critbg.canvas.height * .6;
-				bgObj.offset = [0, -6];
+				bgObj.offset[0] = 0;
+				bgObj.offset[1] = -6;
+				bgObj.hasOffset = true;
+				bgObj.soundFile = null;
 				bgObj.isDisposable = false;
 				_list$1.push(bgObj);
 				const EF_Init_Par = {
@@ -257917,21 +262837,22 @@ var init_Damage = __esmMin((() => {
 				obj.color[0] = 1;
 				obj.color[1] = 1;
 				obj.color[2] = 1;
-				const bgObj = new Damage();
+				const bgObj = acquireDamage();
 				bgObj.type = obj.type;
-				bgObj.color = [
-					.66,
-					.66,
-					.66,
-					1
-				];
+				bgObj.color[0] = .66;
+				bgObj.color[1] = .66;
+				bgObj.color[2] = .66;
+				bgObj.color[3] = 1;
 				bgObj.delay = 1500;
 				bgObj.startTick = tick;
 				bgObj.entity = entity;
 				bgObj.texture = msgBlueData.critbg.texture;
 				bgObj.width = msgBlueData.critbg.canvas.width * .6;
 				bgObj.height = msgBlueData.critbg.canvas.height * .6;
-				bgObj.offset = [0, -6];
+				bgObj.offset[0] = 0;
+				bgObj.offset[1] = -6;
+				bgObj.hasOffset = true;
+				bgObj.soundFile = null;
 				bgObj.isDisposable = false;
 				_list$1.push(bgObj);
 			} else {
@@ -257946,7 +262867,7 @@ var init_Damage = __esmMin((() => {
 					obj.height = msgData.miss.canvas.height;
 					obj.isDisposable = false;
 					_list$1.push(obj);
-				}
+				} else releaseDamage(obj);
 				return;
 			}
 			for (i = 0, count = numbers.length; i < count; ++i) {
@@ -258021,6 +262942,7 @@ var init_Damage = __esmMin((() => {
 				if (damage.startTick > tick) continue;
 				if (damage.startTick + damage.delay < tick) {
 					if (damage.isDisposable) gl.deleteTexture(damage.texture);
+					releaseDamage(damage);
 					_list$1.splice(i, 1);
 					count--;
 					i--;
@@ -258087,7 +263009,7 @@ var init_Damage = __esmMin((() => {
 					SpriteRenderer.size[1] *= skinData.Scale[1];
 				}
 				damage.color[3] = 1 - perc;
-				if (damage.offset) {
+				if (damage.hasOffset) {
 					SpriteRenderer.offset[0] = damage.offset[0];
 					SpriteRenderer.offset[1] = damage.offset[1];
 				} else {
@@ -258097,9 +263019,7 @@ var init_Damage = __esmMin((() => {
 				SpriteRenderer.depth = i;
 				SpriteRenderer.color.set(damage.color);
 				SpriteRenderer.image.texture = damage.texture;
-				SpriteRenderer.runWithDepth(false, false, true, () => {
-					SpriteRenderer.render();
-				});
+				SpriteRenderer.runWithDepth(false, false, true, renderDamageSprite);
 			}
 			SpriteRenderer.unbind(gl);
 		}
@@ -259468,7 +264388,7 @@ var init_BloomUpsampling = __esmMin((() => {
 	BloomUpsampling_default = "#version 300 es\r\nprecision mediump float;\r\nuniform sampler2D uSceneTexture;\r\nuniform sampler2D uBloomTexture;\r\nuniform float uBloomIntensity;\r\n\r\nin vec2 vUv;\r\nout vec4 fragColor;\r\n\r\nvoid main() {\r\n	vec3 original = texture(uSceneTexture, vUv).rgb; \r\n	// Hardware handles bilinear upsampling here\r\n	vec3 bloom = texture(uBloomTexture, vUv).rgb;\r\n	fragColor = vec4(original + (bloom * uBloomIntensity), 1.0);\r\n}";
 }));
 // src/Renderer/Effects/Shaders/Bloom.js
-var _programs, _buffer$15, _internalFbo, _downsampleFactor, _downsampleFactorPerformance, Bloom;
+var _programs, _buffer$14, _internalFbo, _downsampleFactor, _downsampleFactorPerformance, Bloom;
 var init_Bloom = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -259487,7 +264407,7 @@ var init_Bloom = __esmMin((() => {
 		* @param {WebGLFramebuffer} outputFbo - Destination (Screen or next effect)
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$15 || !_programs.prefilter || !Bloom.isActive()) return;
+			if (!_buffer$14 || !_programs.prefilter || !Bloom.isActive()) return;
 			const scale = GraphicsSettings.performanceMode ? .75 : 1;
 			const scaledWidth = Math.floor(gl.canvas.width * scale);
 			const scaledHeight = Math.floor(gl.canvas.height * scale);
@@ -259502,7 +264422,7 @@ var init_Bloom = __esmMin((() => {
 			gl.uniform1f(_programs.prefilter.uniform.uBloomSoftKnee, .45);
 			const boxsampleFactor = 4;
 			gl.uniform2f(_programs.prefilter.uniform.uTexelSize, 1 / _internalFbo.width * boxsampleFactor, 1 / _internalFbo.height * boxsampleFactor);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$15);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$14);
 			let posLoc = _programs.prefilter.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -259555,8 +264475,8 @@ var init_Bloom = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$15 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$15);
+			_buffer$14 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$14);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 			this.recreateFbo(gl, gl.canvas.width, gl.canvas.height);
 		}
@@ -259577,8 +264497,8 @@ var init_Bloom = __esmMin((() => {
 		/** Clears memory references */
 		static clean(gl) {
 			_programs = {};
-			if (_buffer$15) gl.deleteBuffer(_buffer$15);
-			_buffer$15 = null;
+			if (_buffer$14) gl.deleteBuffer(_buffer$14);
+			_buffer$14 = null;
 			if (_internalFbo) {
 				if (gl.isTexture(_internalFbo.texture)) gl.deleteTexture(_internalFbo.texture);
 				if (gl.isRenderbuffer(_internalFbo.rbo)) gl.deleteRenderbuffer(_internalFbo.rbo);
@@ -259594,7 +264514,7 @@ var init_GaussianBlur$1 = __esmMin((() => {
 	GaussianBlur_default = "#version 300 es\r\nprecision mediump float;\r\n\r\nuniform sampler2D uTexture;\r\nuniform float uFocusRadius;\r\nuniform float uFocusFalloff;\r\nuniform vec2 uTexelSize;\r\n\r\nin vec2 vUv;\r\nout vec4 fragColor;\r\n\r\nvec3 spdReduce4(vec3 c0, vec3 c1, vec3 c2, vec3 c3) {\r\n	return (c0 + c1 + c2 + c3) * 0.25;\r\n}\r\n\r\nvec3 load_and_reduce(sampler2D tex, vec2 uv, vec2 texelSize, float intensity) {  \r\n	vec2 offset = texelSize * (intensity * 0.5); \r\n	  \r\n	vec3 c0 = texture(tex, uv + vec2(-offset.x, -offset.y)).rgb;  \r\n	vec3 c1 = texture(tex, uv + vec2(offset.x, -offset.y)).rgb;  \r\n	vec3 c2 = texture(tex, uv + vec2(-offset.x, offset.y)).rgb;  \r\n	vec3 c3 = texture(tex, uv + vec2(offset.x, offset.y)).rgb;  \r\n	  \r\n	return spdReduce4(c0, c1, c2, c3);\r\n}  \r\n\r\nvoid main() {\r\n	float dist = distance(vUv, vec2(0.5));\r\n	vec3 original = texture(uTexture, vUv).rgb;\r\n	float effectMask = smoothstep(uFocusRadius, uFocusRadius + uFocusFalloff, dist);\r\n\r\n	if (effectMask <= 0.01) {\r\n		fragColor = texture(uTexture, vUv);\r\n		return;\r\n	}\r\n\r\n	vec3 blurred = load_and_reduce(uTexture, vUv, uTexelSize, effectMask);\r\n	fragColor = vec4(mix(original, blurred, effectMask), 1.0);\r\n}";
 }));
 // src/Renderer/Effects/Shaders/GaussianBlur.js
-var _program$22, _buffer$14, GaussianBlur;
+var _program$22, _buffer$13, GaussianBlur;
 var init_GaussianBlur = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -259609,7 +264529,7 @@ var init_GaussianBlur = __esmMin((() => {
 		* @param {WebGLFramebuffer} outputFbo - Target buffer
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$14 || !_program$22 || !GaussianBlur.isActive()) return;
+			if (!_buffer$13 || !_program$22 || !GaussianBlur.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$22);
 			const focusRadius = GraphicsSettings.blurArea / 100;
@@ -259618,7 +264538,7 @@ var init_GaussianBlur = __esmMin((() => {
 			gl.uniform1f(_program$22.uniform.uFocusFalloff, focusFalloff);
 			const boxsampleFactor = GraphicsSettings.blurIntensity;
 			gl.uniform2f(_program$22.uniform.uTexelSize, 1 / gl.canvas.width * boxsampleFactor, 1 / gl.canvas.height * boxsampleFactor);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$14);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$13);
 			const posLoc = _program$22.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -259650,8 +264570,8 @@ var init_GaussianBlur = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$14 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$14);
+			_buffer$13 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$13);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -259661,8 +264581,8 @@ var init_GaussianBlur = __esmMin((() => {
 			return _program$22;
 		}
 		static clean(gl) {
-			if (_buffer$14) gl.deleteBuffer(_buffer$14);
-			_program$22 = _buffer$14 = null;
+			if (_buffer$13) gl.deleteBuffer(_buffer$13);
+			_program$22 = _buffer$13 = null;
 		}
 	};
 }));
@@ -259672,7 +264592,7 @@ var init_CAS$1 = __esmMin((() => {
 	CAS_default = "#version 300 es \r\nprecision mediump float;  \r\n\r\nuniform sampler2D uTexture;  \r\nuniform float uContrast;  \r\nuniform float uSharpening;  \r\nuniform vec2 uTexelSize;  \r\n\r\nin vec2 vUv;  \r\nout vec4 fragColor;  \r\n\r\nvoid main() {  \r\n    // Sampling 3x3  \r\n    //  a b c  \r\n    //  d(e)f  \r\n    //  g h i  \r\n      \r\n    vec3 a = texture(uTexture, vUv + vec2(-uTexelSize.x, -uTexelSize.y)).rgb;  \r\n    vec3 b = texture(uTexture, vUv + vec2(0.0, -uTexelSize.y)).rgb;  \r\n    vec3 c = texture(uTexture, vUv + vec2(uTexelSize.x, -uTexelSize.y)).rgb;  \r\n    vec3 d = texture(uTexture, vUv + vec2(-uTexelSize.x, 0.0)).rgb;  \r\n    vec3 e = texture(uTexture, vUv).rgb;  \r\n    vec3 f = texture(uTexture, vUv + vec2(uTexelSize.x, 0.0)).rgb;  \r\n    vec3 g = texture(uTexture, vUv + vec2(-uTexelSize.x, uTexelSize.y)).rgb;  \r\n    vec3 h = texture(uTexture, vUv + vec2(0.0, uTexelSize.y)).rgb;  \r\n    vec3 i = texture(uTexture, vUv + vec2(uTexelSize.x, uTexelSize.y)).rgb;  \r\n\r\n    // Soft min e max \r\n    vec3 mnRGB = min(min(min(d, e), min(f, b)), h);  \r\n    vec3 mnRGB2 = min(mnRGB, min(min(a, c), min(g, i)));  \r\n    mnRGB += mnRGB2;  \r\n\r\n    vec3 mxRGB = max(max(max(d, e), max(f, b)), h);  \r\n    vec3 mxRGB2 = max(mxRGB, max(max(a, c), max(g, i)));  \r\n    mxRGB += mxRGB2;  \r\n\r\n    vec3 rcpMRGB = 1.0 / mxRGB;  \r\n    vec3 ampRGB = clamp(min(mnRGB, 2.0 - mxRGB) * rcpMRGB, 0.0, 1.0);  \r\n\r\n    ampRGB = inversesqrt(ampRGB);  \r\n\r\n    float peak = -3.0 * uContrast + 8.0;  \r\n    vec3 wRGB = -1.0 / (ampRGB * peak);  \r\n    vec3 rcpWeightRGB = 1.0 / (4.0 * wRGB + 1.0);  \r\n\r\n    // Cross Filter \r\n    //  0 w 0  \r\n    //  w 1 w  \r\n    //  0 w 0  \r\n    vec3 window = (b + d) + (f + h);  \r\n    vec3 outColor = clamp((window * wRGB + e) * rcpWeightRGB, 0.0, 1.0);  \r\n\r\n    // Blend \r\n    fragColor = vec4(mix(e, outColor, uSharpening), 1.0);  \r\n}";
 }));
 // src/Renderer/Effects/Shaders/CAS.js
-var _program$21, _buffer$13, CAS;
+var _program$21, _buffer$12, CAS;
 var init_CAS = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -259681,13 +264601,13 @@ var init_CAS = __esmMin((() => {
 	init_CAS$1();
 	CAS = class CAS {
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$13 || !_program$21 || !CAS.isActive()) return;
+			if (!_buffer$12 || !_program$21 || !CAS.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$21);
 			gl.uniform1f(_program$21.uniform.uContrast, GraphicsSettings.casContrast || 0);
 			gl.uniform1f(_program$21.uniform.uSharpening, GraphicsSettings.casSharpening || 1);
 			gl.uniform2f(_program$21.uniform.uTexelSize, 1 / gl.canvas.width, 1 / gl.canvas.height);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$13);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$12);
 			const posLoc = _program$21.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -259719,8 +264639,8 @@ var init_CAS = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$13 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$13);
+			_buffer$12 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$12);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -259730,8 +264650,8 @@ var init_CAS = __esmMin((() => {
 			return _program$21;
 		}
 		static clean(gl) {
-			if (_buffer$13) gl.deleteBuffer(_buffer$13);
-			_program$21 = _buffer$13 = null;
+			if (_buffer$12) gl.deleteBuffer(_buffer$12);
+			_program$21 = _buffer$12 = null;
 		}
 	};
 }));
@@ -259741,7 +264661,7 @@ var init_FXAA$1 = __esmMin((() => {
 	FXAA_default = "#version 300 es\r\nprecision mediump float;  \r\n\r\nuniform sampler2D uTexture;  \r\nuniform float uSubpix;  \r\nuniform float uEdgeThreshold;  \r\nuniform float uEdgeThresholdMin;  \r\nuniform vec2 uTexelSize;  \r\n\r\nin vec2 vUv;  \r\nout vec4 fragColor;  \r\n\r\nfloat luminance(vec3 rgb) {  \r\n    return dot(rgb, vec3(0.299, 0.587, 0.114));  \r\n}  \r\n\r\nvoid main() {  \r\n    vec3 rgbM = texture(uTexture, vUv).rgb;  \r\n      \r\n    vec3 rgbNW = texture(uTexture, vUv + vec2(-uTexelSize.x, -uTexelSize.y)).rgb;  \r\n    vec3 rgbNE = texture(uTexture, vUv + vec2(uTexelSize.x, -uTexelSize.y)).rgb;  \r\n    vec3 rgbSW = texture(uTexture, vUv + vec2(-uTexelSize.x, uTexelSize.y)).rgb;  \r\n    vec3 rgbSE = texture(uTexture, vUv + vec2(uTexelSize.x, uTexelSize.y)).rgb;  \r\n\r\n    float lumaM = luminance(rgbM);  \r\n    float lumaNW = luminance(rgbNW);  \r\n    float lumaNE = luminance(rgbNE);  \r\n    float lumaSW = luminance(rgbSW);  \r\n    float lumaSE = luminance(rgbSE);  \r\n\r\n    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));  \r\n    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));  \r\n\r\n    float lumaRange = lumaMax - lumaMin;  \r\n    if(lumaRange < max(uEdgeThresholdMin, lumaMax * uEdgeThreshold)) {  \r\n        fragColor = vec4(rgbM, 1.0);  \r\n        return;  \r\n    }  \r\n\r\n    vec2 dir;  \r\n    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));  \r\n    dir.y = ((lumaNW + lumaSW) - (lumaNE + lumaSE));  \r\n\r\n    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 0.0078125);  \r\n    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);  \r\n    dir = min(vec2(8.0), max(vec2(-8.0), dir * rcpDirMin)) * uTexelSize;  \r\n\r\n    vec3 rgbA = 0.5 * (  \r\n        texture(uTexture, vUv + dir * (1.0/3.0 - 0.5)).rgb +  \r\n        texture(uTexture, vUv + dir * (2.0/3.0 - 0.5)).rgb);  \r\n    vec3 rgbB = rgbA * 0.5 + 0.25 * (  \r\n        texture(uTexture, vUv + dir * -0.5).rgb +  \r\n        texture(uTexture, vUv + dir * 0.5).rgb);  \r\n\r\n    float lumaB = luminance(rgbB);  \r\n    if((lumaB < lumaMin) || (lumaB > lumaMax)) {  \r\n        fragColor = vec4(rgbA, 1.0);  \r\n    } else {  \r\n        fragColor = vec4(rgbB, 1.0);  \r\n    }  \r\n}";
 }));
 // src/Renderer/Effects/Shaders/FXAA.js
-var _program$20, _buffer$12, FXAA;
+var _program$20, _buffer$11, FXAA;
 var init_FXAA = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -259750,14 +264670,14 @@ var init_FXAA = __esmMin((() => {
 	init_FXAA$1();
 	FXAA = class FXAA {
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$12 || !_program$20 || !FXAA.isActive()) return;
+			if (!_buffer$11 || !_program$20 || !FXAA.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$20);
 			gl.uniform1f(_program$20.uniform.uSubpix, GraphicsSettings.fxaaSubpix || .25);
 			gl.uniform1f(_program$20.uniform.uEdgeThreshold, GraphicsSettings.fxaaEdgeThreshold || .125);
 			gl.uniform1f(_program$20.uniform.uEdgeThresholdMin, 0);
 			gl.uniform2f(_program$20.uniform.uTexelSize, 1 / gl.canvas.width, 1 / gl.canvas.height);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$12);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$11);
 			const posLoc = _program$20.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -259789,8 +264709,8 @@ var init_FXAA = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$12 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$12);
+			_buffer$11 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$11);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -259800,8 +264720,8 @@ var init_FXAA = __esmMin((() => {
 			return _program$20;
 		}
 		static clean(gl) {
-			if (_buffer$12) gl.deleteBuffer(_buffer$12);
-			_program$20 = _buffer$12 = null;
+			if (_buffer$11) gl.deleteBuffer(_buffer$11);
+			_program$20 = _buffer$11 = null;
 		}
 	};
 }));
@@ -259811,7 +264731,7 @@ var init_Vibrance$1 = __esmMin((() => {
 	Vibrance_default = "#version 300 es\r\nprecision mediump float;  \r\n\r\nuniform sampler2D uTexture;  \r\nuniform float uVibrance;  \r\nuniform vec3 uVibranceRGBBalance;  \r\n\r\nin vec2 vUv;  \r\nout vec4 fragColor;  \r\n\r\nvoid main() {  \r\n    vec3 color = texture(uTexture, vUv).rgb;  \r\n      \r\n    // (Rec. 709)  \r\n    vec3 coefLuma = vec3(0.212656, 0.715158, 0.072186);  \r\n    float luma = dot(coefLuma, color);  \r\n\r\n    float max_color = max(color.r, max(color.g, color.b));  \r\n    float min_color = min(color.r, min(color.g, color.b));  \r\n    float color_saturation = max_color - min_color;  \r\n\r\n    vec3 coeffVibrance = uVibranceRGBBalance * uVibrance;  \r\n\r\n    float strength = 1.0 + (coeffVibrance.r * (1.0 - (sign(coeffVibrance.r) * color_saturation)));  \r\n    color.r = mix(luma, color.r, strength);  \r\n      \r\n    strength = 1.0 + (coeffVibrance.g * (1.0 - (sign(coeffVibrance.g) * color_saturation)));  \r\n    color.g = mix(luma, color.g, strength);  \r\n      \r\n    strength = 1.0 + (coeffVibrance.b * (1.0 - (sign(coeffVibrance.b) * color_saturation)));  \r\n    color.b = mix(luma, color.b, strength);  \r\n\r\n    fragColor = vec4(color, 1.0);  \r\n} ";
 }));
 // src/Renderer/Effects/Shaders/Vibrance.js
-var _program$19, _buffer$11, Vibrance;
+var _program$19, _buffer$10, Vibrance;
 var init_Vibrance = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -259820,12 +264740,12 @@ var init_Vibrance = __esmMin((() => {
 	init_Vibrance$1();
 	Vibrance = class Vibrance {
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$11 || !_program$19 || !Vibrance.isActive()) return;
+			if (!_buffer$10 || !_program$19 || !Vibrance.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$19);
 			gl.uniform1f(_program$19.uniform.uVibrance, GraphicsSettings.vibrance || .15);
 			gl.uniform3f(_program$19.uniform.uVibranceRGBBalance, 1, 1, 1);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$11);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$10);
 			const posLoc = _program$19.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -259857,8 +264777,8 @@ var init_Vibrance = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$11 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$11);
+			_buffer$10 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$10);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -259868,8 +264788,8 @@ var init_Vibrance = __esmMin((() => {
 			return _program$19;
 		}
 		static clean(gl) {
-			if (_buffer$11) gl.deleteBuffer(_buffer$11);
-			_program$19 = _buffer$11 = null;
+			if (_buffer$10) gl.deleteBuffer(_buffer$10);
+			_program$19 = _buffer$10 = null;
 		}
 	};
 }));
@@ -259879,7 +264799,7 @@ var init_Cartoon$1 = __esmMin((() => {
 	Cartoon_default = "#version 300 es\r\nprecision mediump float;  \r\n\r\nuniform sampler2D uTexture;  \r\nuniform float uPower;  \r\nuniform float uEdgeSlope;  \r\nuniform vec2 uTexelSize;  \r\n\r\nin vec2 vUv;  \r\nout vec4 fragColor;  \r\n\r\nvoid main() {  \r\n    vec3 color = texture(uTexture, vUv).rgb;  \r\n\r\n    const vec3 coefLuma = vec3(0.2126, 0.7152, 0.0722);  \r\n\r\n    float diff1 = dot(coefLuma, texture(uTexture, vUv + uTexelSize).rgb);  \r\n    diff1 = dot(vec4(coefLuma, -1.0), vec4(texture(uTexture, vUv - uTexelSize).rgb, diff1));  \r\n      \r\n    float diff2 = dot(coefLuma, texture(uTexture, vUv + uTexelSize * vec2(1, -1)).rgb);  \r\n    diff2 = dot(vec4(coefLuma, -1.0), vec4(texture(uTexture, vUv + uTexelSize * vec2(-1, 1)).rgb, diff2));  \r\n\r\n    float edge = dot(vec2(diff1, diff2), vec2(diff1, diff2));  \r\n\r\n    vec3 result = clamp(pow(abs(edge), uEdgeSlope) * -uPower + color, 0.0, 1.0);  \r\n    fragColor = vec4(result, 1.0);  \r\n}";
 }));
 // src/Renderer/Effects/Shaders/Cartoon.js
-var _program$18, _buffer$10, Cartoon;
+var _program$18, _buffer$9, Cartoon;
 var init_Cartoon = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -259888,13 +264808,13 @@ var init_Cartoon = __esmMin((() => {
 	init_Cartoon$1();
 	Cartoon = class Cartoon {
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$10 || !_program$18 || !Cartoon.isActive()) return;
+			if (!_buffer$9 || !_program$18 || !Cartoon.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$18);
 			gl.uniform1f(_program$18.uniform.uPower, GraphicsSettings.cartoonPower || 1.5);
 			gl.uniform1f(_program$18.uniform.uEdgeSlope, GraphicsSettings.cartoonEdgeSlope || 1.5);
 			gl.uniform2f(_program$18.uniform.uTexelSize, 1 / gl.canvas.width, 1 / gl.canvas.height);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$10);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$9);
 			const posLoc = _program$18.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -259926,8 +264846,8 @@ var init_Cartoon = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$10 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$10);
+			_buffer$9 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$9);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -259937,8 +264857,8 @@ var init_Cartoon = __esmMin((() => {
 			return _program$18;
 		}
 		static clean(gl) {
-			if (_buffer$10) gl.deleteBuffer(_buffer$10);
-			_program$18 = _buffer$10 = null;
+			if (_buffer$9) gl.deleteBuffer(_buffer$9);
+			_program$18 = _buffer$9 = null;
 		}
 	};
 }));
@@ -259948,7 +264868,7 @@ var init_RainOverlay$1 = __esmMin((() => {
 	RainOverlay_default = "#version 300 es\r\nprecision mediump float;\r\n\r\nuniform sampler2D uTexture;\r\nuniform vec3 uOverlayColor;\r\nuniform float uOverlayAlpha;\r\n\r\nin vec2 vUv;\r\nout vec4 fragColor;\r\n\r\nvoid main() {\r\n	vec3 scene = texture(uTexture, vUv).rgb;\r\n	fragColor = vec4(mix(scene, uOverlayColor, uOverlayAlpha), 1.0);\r\n}\r\n";
 }));
 // src/Renderer/Effects/Shaders/RainOverlay.js
-var _program$17, _buffer$9, _overlayR, _overlayG, _overlayB, _overlayA, RainOverlay;
+var _program$17, _buffer$8, _overlayR, _overlayG, _overlayB, _overlayA, RainOverlay;
 var init_RainOverlay = __esmMin((() => {
 	init_WebGL();
 	init_Common();
@@ -259967,11 +264887,11 @@ var init_RainOverlay = __esmMin((() => {
 		* @param {WebGLFramebuffer|null} outputFbo - Target buffer (null = screen)
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$9 || !_program$17) return;
+			if (!_buffer$8 || !_program$17) return;
 			const alpha = this.isActive() ? _overlayA : 0;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$17);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$9);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$8);
 			const posLoc = _program$17.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -260005,8 +264925,8 @@ var init_RainOverlay = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$9 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$9);
+			_buffer$8 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$8);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		static isActive() {
@@ -260031,10 +264951,10 @@ var init_RainOverlay = __esmMin((() => {
 		}
 		static clean(gl) {
 			if (gl) {
-				if (_buffer$9 && gl.isBuffer(_buffer$9)) gl.deleteBuffer(_buffer$9);
+				if (_buffer$8 && gl.isBuffer(_buffer$8)) gl.deleteBuffer(_buffer$8);
 				if (_program$17 && gl.isProgram(_program$17)) gl.deleteProgram(_program$17);
 			}
-			_program$17 = _buffer$9 = null;
+			_program$17 = _buffer$8 = null;
 		}
 	};
 }));
@@ -260044,7 +264964,7 @@ var init_RainLightning$1 = __esmMin((() => {
 	RainLightning_default = "#version 300 es\r\nprecision mediump float;\r\n\r\nuniform sampler2D uTexture;\r\nuniform sampler2D uLightningTex;\r\nuniform float uLightningAlpha;\r\n\r\nin vec2 vUv;\r\nout vec4 fragColor;\r\n\r\nvoid main() {\r\n	vec3 scene = texture(uTexture, vUv).rgb;\r\n	vec4 bolt = texture(uLightningTex, vUv);\r\n	fragColor = vec4(scene + bolt.rgb * (bolt.a * uLightningAlpha), 1.0);\r\n}\r\n\r\n";
 }));
 // src/Renderer/Effects/Shaders/RainLightning.js
-var _program$16, _buffer$8, _dummyTexture, _lightningTexture, _lightningAlpha, RainLightning;
+var _program$16, _buffer$7, _dummyTexture, _lightningTexture, _lightningAlpha, RainLightning;
 var init_RainLightning = __esmMin((() => {
 	init_WebGL();
 	init_Common();
@@ -260062,11 +264982,11 @@ var init_RainLightning = __esmMin((() => {
 		* @param {WebGLFramebuffer|null} outputFbo - Target buffer (null = screen)
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$8 || !_program$16) return;
+			if (!_buffer$7 || !_program$16) return;
 			const active = this.isActive() && _lightningTexture;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$16);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$8);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$7);
 			const posLoc = _program$16.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -260103,8 +265023,8 @@ var init_RainLightning = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$8 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$8);
+			_buffer$7 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$7);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 			if (!_dummyTexture) {
 				_dummyTexture = gl.createTexture();
@@ -260136,11 +265056,11 @@ var init_RainLightning = __esmMin((() => {
 			return _program$16;
 		}
 		static clean(gl) {
-			if (_buffer$8 && gl && gl.isBuffer(_buffer$8)) gl.deleteBuffer(_buffer$8);
+			if (_buffer$7 && gl && gl.isBuffer(_buffer$7)) gl.deleteBuffer(_buffer$7);
 			if (_dummyTexture && gl && gl.isTexture(_dummyTexture)) gl.deleteTexture(_dummyTexture);
 			if (_program$16 && gl && gl.isProgram(_program$16)) gl.deleteProgram(_program$16);
 			_program$16 = null;
-			_buffer$8 = null;
+			_buffer$7 = null;
 			_dummyTexture = null;
 			_lightningTexture = null;
 			_lightningAlpha = 0;
@@ -260153,7 +265073,7 @@ var init_CommonUpsampling = __esmMin((() => {
 	CommonUpsampling_default = "#version 300 es\r\nprecision mediump float;\r\nuniform sampler2D uSceneTexture;\r\n\r\nin vec2 vUv;\r\nout vec4 fragColor;\r\n\r\nvoid main() {\r\n	vec3 original = texture(uSceneTexture, vUv).rgb; \r\n	fragColor = vec4(original, 1.0);\r\n}";
 }));
 // src/Renderer/Effects/Shaders/Upsampling.js
-var _program$15, _buffer$7, Upsampling;
+var _program$15, _buffer$6, Upsampling;
 var init_Upsampling = __esmMin((() => {
 	init_Graphics();
 	init_WebGL();
@@ -260168,10 +265088,10 @@ var init_Upsampling = __esmMin((() => {
 		* @param {WebGLFramebuffer} outputFramebuffer - Destination (Screen or next effect)
 		*/
 		static render(gl, inputTexture, outputFbo) {
-			if (!_buffer$7 || !_program$15 || !Upsampling.isActive()) return;
+			if (!_buffer$6 || !_program$15 || !Upsampling.isActive()) return;
 			PostProcess.beforeRenderPass(gl, outputFbo);
 			gl.useProgram(_program$15);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$7);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$6);
 			const posLoc = _program$15.attribute.aPosition;
 			gl.enableVertexAttribArray(posLoc);
 			gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
@@ -260208,8 +265128,8 @@ var init_Upsampling = __esmMin((() => {
 				1,
 				1
 			]);
-			_buffer$7 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$7);
+			_buffer$6 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$6);
 			gl.bufferData(gl.ARRAY_BUFFER, quadVertices, gl.STATIC_DRAW);
 		}
 		/** @returns {boolean} always false here */
@@ -260223,8 +265143,8 @@ var init_Upsampling = __esmMin((() => {
 		/** Clears memory references */
 		static clean(gl) {
 			_program$15 = null;
-			if (_buffer$7) gl.deleteBuffer(_buffer$7);
-			_buffer$7 = null;
+			if (_buffer$6) gl.deleteBuffer(_buffer$6);
+			_buffer$6 = null;
 		}
 	};
 }));
@@ -260271,6 +265191,7 @@ function onProgressUpdate(percent) {
 */
 function onWorldComplete(data) {
 	this.light = data.light;
+	this.renderFlag = data.renderFlag || 0;
 	this.water = data.water;
 	this.sounds = data.sound;
 	this.effects = data.effect;
@@ -260302,6 +265223,7 @@ function onGroundComplete(data) {
 	const gl = Renderer.getContext();
 	this.water.mesh = data.waterMesh;
 	this.water.vertCount = data.waterVertCount;
+	this.water.ranges = data.waterRanges;
 	Ground_default.init(gl, data);
 	Water_default.init(gl, this.water);
 	this.sounds.forEach((sound) => {
@@ -260367,6 +265289,7 @@ function registerPostProcessModules(gl) {
 * Once the map finished to load
 */
 function onMapComplete(success, error) {
+	_gridCursor.shown = false;
 	const loadId = MapRenderer._loadId;
 	const worldResource = this.currentMap.replace(/\.gat$/i, ".rsw");
 	const mapInfo = DB.getMap(worldResource);
@@ -260377,10 +265300,11 @@ function onMapComplete(success, error) {
 	BGM.play(mapInfo && mapInfo.mp3 || "01.mp3");
 	this.fog.exist = !!(mapInfo && mapInfo.fog);
 	if (this.fog.exist) {
-		this.fog.near = mapInfo.fog.near * 240;
-		this.fog.far = mapInfo.fog.far * 240;
+		this.fog.near = (mapInfo.fog.near * 1490 + 10) / 5;
+		this.fog.far = (mapInfo.fog.far * 1490 + 10) / 5;
 		this.fog.factor = mapInfo.fog.factor;
 		this.fog.color.set(mapInfo.fog.color);
+		this.fog.alpha = mapInfo.fog.alpha || 0;
 	}
 	Renderer.init();
 	const gl = Renderer.getContext();
@@ -260410,7 +265334,7 @@ function onMapComplete(success, error) {
 		}
 	});
 }
-var mat4$11, _pos$6, _revealing, _nextMap, MapRenderer;
+var mat4$11, _gridCursor, _alphaQueue, _pos$6, _revealing, _nextMap, MapRenderer;
 var init_MapRenderer = __esmMin((() => {
 	init_Thread();
 	init_SoundManager();
@@ -260432,6 +265356,7 @@ var init_MapRenderer = __esmMin((() => {
 	init_Models();
 	init_AnimatedModels();
 	init_OccluderFade();
+	init_ModelAlpha();
 	init_GR2ModelRenderer();
 	init_Sounds();
 	init_Effects();
@@ -260461,6 +265386,12 @@ var init_MapRenderer = __esmMin((() => {
 	init_WebGL();
 	init_PerfProbe();
 	mat4$11 = gl_matrix_default.mat4;
+	_gridCursor = {
+		x: 0,
+		y: 0,
+		shown: false
+	};
+	_alphaQueue = [];
 	_pos$6 = /* @__PURE__ */ new Uint16Array(2);
 	_revealing = false;
 	_nextMap = null;
@@ -260518,7 +265449,8 @@ var init_MapRenderer = __esmMin((() => {
 				1,
 				1,
 				1
-			])
+			]),
+			alpha: 0
 		};
 		/**
 		* Load a map
@@ -260570,6 +265502,7 @@ var init_MapRenderer = __esmMin((() => {
 			EntityManager.free();
 			Damage.free(gl);
 			EffectManager.free(gl);
+			SignboardManager.free();
 			JoystickUI_default.onRestore();
 			Mouse.intersect = false;
 			Background.remove(() => {
@@ -260610,6 +265543,7 @@ var init_MapRenderer = __esmMin((() => {
 			Damage.free(gl);
 			EffectManager.free(gl);
 			SignboardManager.free();
+			Sky_default.free(gl);
 			SoundManager.stop();
 			BGM.stop();
 			PostProcess.clean(gl);
@@ -260627,9 +265561,10 @@ var init_MapRenderer = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		static onRender(tick, gl) {
-			PostProcess.prepare(gl);
 			const fog = MapRenderer.fog;
 			fog.use = Map_default.fog;
+			Sky_default.applyClearColor(gl, fog);
+			PostProcess.prepare(gl);
 			const light = MapRenderer.light;
 			let x, y;
 			Mouse.world.x = -1;
@@ -260655,14 +265590,16 @@ var init_MapRenderer = __esmMin((() => {
 							GridSelector_default.render(gl, modelView, projection, fog, cell.x, cell.y);
 						});
 					}
-					GridSelector_default.render(gl, modelView, projection, fog, x, y);
 				}
+				_gridCursor.x = x;
+				_gridCursor.y = y;
+				_gridCursor.shown = !!isWalkable;
 				if (PacketVerManager_default.value >= 20200101) {
 					if (Cursor.getActualType() === Cursor.ACTION.NOWALK && isWalkable) Cursor.setType(Cursor.ACTION.DEFAULT, false);
 					if (Cursor.getActualType() === Cursor.ACTION.DEFAULT && !isWalkable) Cursor.setType(Cursor.ACTION.NOWALK, false);
 				}
 			}
-			Sky_default.render(gl, modelView, projection, fog, tick);
+			if (_gridCursor.shown) GridSelector_default.render(gl, modelView, projection, fog, _gridCursor.x, _gridCursor.y);
 			OccluderFade.beginFrame(gl, modelView, tick);
 			Models_default.render(gl, modelView, projection, normalMat, fog, light);
 			AnimatedModels_default.render(gl, modelView, projection, normalMat, fog, light, tick);
@@ -260671,6 +265608,11 @@ var init_MapRenderer = __esmMin((() => {
 			ScreenEffectManager.render(gl, modelView, projection, fog, tick, true);
 			EffectManager.render(gl, modelView, projection, fog, tick, true);
 			EntityManager.render(gl, modelView, projection, fog, false);
+			const twoPass = MapRenderer.renderFlag === 1;
+			_alphaQueue.length = 0;
+			Models_default.collectAlpha(gl, modelView, projection, normalMat, fog, light, _alphaQueue);
+			AnimatedModels_default.collectAlpha(gl, modelView, projection, normalMat, fog, light, _alphaQueue);
+			drawSortedAlphaQueue(gl, twoPass, _alphaQueue);
 			Water_default.render(gl, modelView, projection, fog, light, tick);
 			Models_default.renderFaded(gl, modelView, projection, normalMat, fog, light);
 			AnimatedModels_default.renderFaded(gl, modelView, projection, normalMat, fog, light);
@@ -260678,6 +265620,7 @@ var init_MapRenderer = __esmMin((() => {
 			EntityManager.render(gl, modelView, projection, fog, true);
 			Damage.render(gl, modelView, projection, fog, tick);
 			SignboardManager.render(gl, modelView, projection);
+			Sky_default.render(gl, modelView, projection, fog, tick);
 			ScreenEffectManager.render(gl, modelView, projection, fog, tick);
 			Sounds_default.render(SessionStorage_default.Entity.position, tick);
 			if (Mouse.intersect) {
@@ -260694,13 +265637,17 @@ var init_MapRenderer = __esmMin((() => {
 	};
 }));
 // src/Renderer/Camera.js
+/** CameraShake.cpp's Jitter: (rand() % 5 - 2) / divisor */
+function quakeJitter(divisor) {
+	return (Math.floor(Math.random() * 5) - 2) / divisor;
+}
 function save$1() {
 	_pending = false;
 	if (!DB.isIndoor(Camera.currentMap)) Camera_default.zoom = Camera.zoomFinal;
 	else Camera_default.indoorZoom = Camera.zoomFinal;
 	Camera_default.save();
 }
-var mat4$10, mat3, vec2$2, vec3$1, _position$1, C_MIN_ZOOM, C_MAX_ZOOM, C_MIN_V_ANGLE_ISOMETRIC, C_MAX_V_ANGLE_ISOMETRIC, C_THIRDPERSON_TRESHOLD_ZOOM, C_MIN_V_ANGLE_3RDPERSON, C_MAX_V_ANGLE_3RDPERSON, C_MIN_V_ANGLE_1STPERSON, C_MAX_V_ANGLE_1STPERSON, C_QUAKE_MULT, _pending, Camera;
+var mat4$10, mat3, vec2$2, vec3$1, _position$1, C_MIN_ZOOM, C_MAX_ZOOM, C_MIN_V_ANGLE_ISOMETRIC, C_MAX_V_ANGLE_ISOMETRIC, C_THIRDPERSON_TRESHOLD_ZOOM, C_MIN_V_ANGLE_3RDPERSON, C_MAX_V_ANGLE_3RDPERSON, C_MIN_V_ANGLE_1STPERSON, C_MAX_V_ANGLE_1STPERSON, C_CLIENT_DISTANCE, _shake, _amplitudes, C_CLIENT_MIN_DISTANCE, C_CLIENT_BASE_DISTANCE, C_CLIENT_WHEEL_STEP, C_CLIENT_INDOOR_PITCH_RANGE, C_CLIENT_OUTDOOR_PITCH_RANGE, _pending, Camera;
 var init_Camera = __esmMin((() => {
 	init_KeyEventHandler();
 	init_MouseEventHandler();
@@ -260710,6 +265657,7 @@ var init_Camera = __esmMin((() => {
 	init_gl_matrix();
 	init_Configs();
 	init_DBManager();
+	init_ViewPointTable();
 	init_preload_helper();
 	({mat4: mat4$10, mat3, vec2: vec2$2, vec3: vec3$1} = gl_matrix_default);
 	_position$1 = vec3$1.create();
@@ -260722,7 +265670,14 @@ var init_Camera = __esmMin((() => {
 	C_MAX_V_ANGLE_3RDPERSON = 270;
 	C_MIN_V_ANGLE_1STPERSON = 90;
 	C_MAX_V_ANGLE_1STPERSON = 270;
-	C_QUAKE_MULT = .1;
+	C_CLIENT_DISTANCE = .4;
+	_shake = null;
+	_amplitudes = null;
+	C_CLIENT_MIN_DISTANCE = 230;
+	C_CLIENT_BASE_DISTANCE = 300;
+	C_CLIENT_WHEEL_STEP = 24.3;
+	C_CLIENT_INDOOR_PITCH_RANGE = 10;
+	C_CLIENT_OUTDOOR_PITCH_RANGE = 20;
 	_pending = false;
 	Camera = class Camera {
 		/**
@@ -260788,7 +265743,7 @@ var init_Camera = __esmMin((() => {
 		static altitudeRange = 15;
 		static rotationFrom = -360;
 		static rotationTo = 360;
-		static range = 230;
+		static range = 225;
 		static zoomStep = 15;
 		static zoomStepMult = 1;
 		/**
@@ -260797,7 +265752,7 @@ var init_Camera = __esmMin((() => {
 		static currentMap = "";
 		static indoorRotationFrom = -60;
 		static indoorRotationTo = -25;
-		static indoorRange = 240;
+		static indoorRange = 225;
 		/**
 		* @type {number} camera zoom indoor
 		*/
@@ -260854,47 +265809,62 @@ var init_Camera = __esmMin((() => {
 			return this.angle[0] - 180;
 		}
 		/**
-		* Set screen quake
+		* Set screen quake: CView::Start (CameraShake.cpp). The client keeps one shake; a later one
+		* replaces it when its start comes.
 		*
-		* @param {number} Start tick
-		* @param {number} Duration
-		* @param {number} X axis amount
-		* @param {number} Y axis amount
-		* @param {number} Z axis amount
+		* @param {number} start tick the shake starts at
+		* @param {number} duration ms (650 by default, CAMERA_SHAKE_DEFAULT)
+		* @param {number} xAmt sideways amplitude (client units, 1.0)
+		* @param {number} yAmt pitch amplitude (degrees, 0.2)
+		* @param {number} zAmt distance amplitude (client units, 0.24)
 		*/
 		static setQuake(start, duration, xAmt, yAmt, zAmt) {
-			const quake = {};
-			quake.startTick = start;
-			quake.duration = duration || 650;
-			quake.sideQuake = xAmt || 1;
-			quake.latitudeQuake = yAmt || .2;
-			quake.zoomQuake = zAmt || .24;
-			quake.active = true;
-			this.quakes.push(quake);
+			if (Camera_default.quake === false) return;
+			this.quakes.push({
+				start,
+				duration: duration || 650,
+				horizontal: xAmt ?? 1,
+				distance: zAmt ?? .24,
+				pitch: yAmt ?? .2
+			});
 		}
 		/**
-		* Set screen quake
+		* CView::Apply (CameraShake.cpp), after the smoothing as CView::Update runs it: each drawn frame
+		* the target moves sideways, the distance and the pitch change, by the amplitude (its sign
+		* flipping every frame) plus a jitter of rand() % 5 - 2 tenths (fifteenths for the pitch). At the
+		* end the camera is back on its target, distance and pitch.
 		*
-		* @param {number} Start tick
-		* @param {number} Duration
-		* @param {number} X axis amount
-		* @param {number} Y axis amount
-		* @param {number} Z axis amount
+		* @param {number} tick
 		*/
 		static processQuake(tick) {
-			for (let i = 0; i < this.quakes.length; i++) if (this.quakes[i].active) {
-				if (this.quakes[i].startTick <= tick) {
-					if (this.quakes[i].startTick + this.quakes[i].duration > tick) {
-						this.position[0] += ((Math.random() * 5 - 2.5) / 10 + this.quakes[i].sideQuake) * Math.cos(this.angle[1] * (Math.PI / 180)) * C_QUAKE_MULT;
-						this.position[1] += ((Math.random() * 5 - 2.5) / 10 + this.quakes[i].sideQuake) * -Math.sin(this.angle[1] * (Math.PI / 180)) * C_QUAKE_MULT;
-						this.quakes[i].sideQuake *= -1;
-						this.zoom += ((Math.random() * 5 - 2.5) / 10 + this.quakes[i].zoomQuake) * C_QUAKE_MULT;
-						this.quakes[i].zoomQuake *= -1;
-						this.angle[0] += ((Math.random() * 5 - 2.5) / 15 + this.quakes[i].latitudeQuake) * C_QUAKE_MULT;
-						this.quakes[i].latitudeQuake *= -1;
-					} else this.quakes[i].active = false;
-				}
-			} else this.quakes.splice(i, 1);
+			for (let i = 0; i < this.quakes.length;) if (this.quakes[i].start <= tick) {
+				_shake = this.quakes[i];
+				this.quakes.splice(i, 1);
+			} else i++;
+			if (!_shake) return;
+			if (tick >= _shake.start + _shake.duration) {
+				_shake = null;
+				this.position[0] = -this.target.position[0];
+				this.position[1] = -this.target.position[1];
+				this.position[2] = this.target.position[2];
+				this.zoom = this.zoomFinal;
+				this.angle[0] = this.angleFinal[0];
+				return;
+			}
+			if (_amplitudes === null) _amplitudes = {
+				horizontal: _shake.horizontal,
+				distance: _shake.distance,
+				pitch: _shake.pitch
+			};
+			const yaw = (Math.trunc(-this.angle[1]) % 360 + 360) % 360 * (Math.PI / 180);
+			const side = (quakeJitter(10) + _amplitudes.horizontal) / 5;
+			this.position[0] -= side * Math.cos(yaw);
+			this.position[1] += side * Math.sin(yaw);
+			_amplitudes.horizontal = -_amplitudes.horizontal;
+			this.zoom += (quakeJitter(10) + _amplitudes.distance) * C_CLIENT_DISTANCE;
+			_amplitudes.distance = -_amplitudes.distance;
+			this.angle[0] -= quakeJitter(15) + _amplitudes.pitch;
+			_amplitudes.pitch = -_amplitudes.pitch;
 		}
 		/**
 		* Initialize Camera
@@ -260917,12 +265887,103 @@ var init_Camera = __esmMin((() => {
 			else this.MIN_ZOOM = C_MIN_ZOOM;
 			__vitePreload(() => Promise.resolve().then(() => (init_MapRenderer(), MapRenderer_exports)).then((MapRenderer) => {
 				this.currentMap = MapRenderer.default.currentMap;
-				if (DB.isIndoor(this.currentMap)) {
+				if (this.clientRules()) this.enterClientMap();
+				else if (DB.isIndoor(this.currentMap)) {
 					this.zoomFinal = Camera_default.indoorZoom || 125;
-					this.angleFinal[0] = 230;
+					this.angleFinal[0] = this.indoorRange;
 					this.angleFinal[1] = -40;
 				} else this.zoomFinal = Camera_default.zoom || 125;
 			}), void 0, import.meta.url);
+		}
+		/**
+		* @returns {boolean} whether the client's camera ranges and steps apply (`ClientCamera`, on by default; not
+		* with roBrowser's own first or third person views)
+		*/
+		static clientRules() {
+			return Configs.get("ClientCamera", true) && !this.enable1STPerson && !this.enable3RDPerson;
+		}
+		/**
+		* @returns {number} the client's farthest outdoor distance: 480 with expand sight, else 400
+		* (g_serviceOptionJitterScale)
+		*/
+		static clientFarDistance() {
+			return Configs.get("ExpandSight", false) ? 480 : 400;
+		}
+		/**
+		* Hold the zoom to the client's distance range: the map's (ViewPointTable), indoors 230-300, outdoors 230 to
+		* 400 or 480
+		*/
+		static clampClientZoom() {
+			const view = ViewPointTable_default.get(this.currentMap);
+			let min = C_CLIENT_MIN_DISTANCE;
+			let max;
+			if (view) {
+				min = view.minDistance;
+				max = view.maxDistance;
+			} else max = DB.isIndoor(this.currentMap) ? C_CLIENT_BASE_DISTANCE : this.clientFarDistance();
+			const distance = this.zoomFinal / C_CLIENT_DISTANCE;
+			this.zoomFinal = Math.min(Math.max(distance, min), max) * C_CLIENT_DISTANCE;
+		}
+		/**
+		* Hold the pitch to the client's range: the map's, else -45 - r up to r - 70, or r - 45 while Ctrl is held
+		* within the far distance (r: 20 outdoors, 10 indoors, where the clamps leave -60 without Ctrl)
+		*/
+		static clampClientPitch() {
+			const view = ViewPointTable_default.get(this.currentMap);
+			let pitch = 180 - this.angleFinal[0];
+			if (view) {
+				pitch = Math.max(pitch, view.minPitch);
+				pitch = Math.min(pitch, view.maxPitch);
+			} else {
+				const range = DB.isIndoor(this.currentMap) ? C_CLIENT_INDOOR_PITCH_RANGE : C_CLIENT_OUTDOOR_PITCH_RANGE;
+				pitch = Math.max(pitch, -45 - range);
+				const near = this.zoomFinal / C_CLIENT_DISTANCE <= this.clientFarDistance();
+				pitch = Math.min(pitch, KEYS.CTRL && near ? range - 45 : range - 70);
+			}
+			this.angleFinal[0] = 180 - pitch;
+		}
+		/**
+		* Hold the yaw to the client's range: the map's, indoors 45 ± 20, else free
+		*/
+		static clampClientYaw() {
+			const view = ViewPointTable_default.get(this.currentMap);
+			let low;
+			let high;
+			if (view) {
+				low = view.minYaw;
+				high = view.maxYaw;
+			} else if (DB.isIndoor(this.currentMap)) {
+				low = 25;
+				high = 65;
+			} else return;
+			const yaw = -this.angleFinal[1];
+			this.angleFinal[1] = -Math.min(Math.max(yaw, low), high);
+		}
+		/**
+		* The client's camera on entering a map: the map's own distance, yaw and pitch when it has them, else the last
+		* ones held to the indoor or outdoor ranges, indoors facing 45
+		*/
+		static enterClientMap() {
+			const view = ViewPointTable_default.get(this.currentMap);
+			if (view) {
+				this.zoomFinal = view.distance * C_CLIENT_DISTANCE;
+				this.angleFinal[1] = -view.yaw;
+				this.angleFinal[0] = 180 - view.pitch;
+			} else {
+				const indoor = DB.isIndoor(this.currentMap);
+				const saved = indoor ? Camera_default.indoorZoom : Camera_default.zoom;
+				this.zoomFinal = saved || C_CLIENT_BASE_DISTANCE * C_CLIENT_DISTANCE;
+				const range = indoor ? C_CLIENT_INDOOR_PITCH_RANGE : C_CLIENT_OUTDOOR_PITCH_RANGE;
+				const pitch = Math.min(Math.max(180 - this.angleFinal[0], -45 - range), range - 45);
+				this.angleFinal[0] = 180 - pitch;
+				if (indoor) this.angleFinal[1] = -45;
+				const distance = Math.max(this.zoomFinal / C_CLIENT_DISTANCE, C_CLIENT_MIN_DISTANCE);
+				const max = indoor ? C_CLIENT_BASE_DISTANCE : this.clientFarDistance();
+				this.zoomFinal = Math.min(distance, max) * C_CLIENT_DISTANCE;
+			}
+			this.zoom = this.zoomFinal;
+			this.angle[0] = this.angleFinal[0];
+			this.angle[1] = this.angleFinal[1];
 		}
 		/**
 		* Rotate the camera
@@ -260937,13 +265998,21 @@ var init_Camera = __esmMin((() => {
 				return;
 			}
 			if (action.tick + 500 > tick && Math.abs(action.x - Mouse.screen.x) < 10 && Math.abs(action.y - Mouse.screen.y) < 10) {
-				if (KEYS.SHIFT) {
-					if (DB.isIndoor(this.currentMap)) this.angleFinal[0] = +this.indoorRange;
-					else this.angleFinal[0] = +this.range;
+				if (this.clientRules()) {
+					if (!ViewPointTable_default.get(this.currentMap)) {
+						if (KEYS.CTRL) this.zoomFinal = C_CLIENT_BASE_DISTANCE * C_CLIENT_DISTANCE;
+						if (KEYS.SHIFT) this.angleFinal[0] = 230;
+						if (!KEYS.SHIFT && !KEYS.CTRL && !DB.isIndoor(this.currentMap)) this.angleFinal[1] = 0;
+					}
+				} else {
+					if (KEYS.SHIFT) {
+						if (DB.isIndoor(this.currentMap)) this.angleFinal[0] = +this.indoorRange;
+						else this.angleFinal[0] = +this.range;
+					}
+					if (KEYS.CTRL) this.zoomFinal = 125;
+					else if (DB.isIndoor(this.currentMap)) this.angleFinal[1] = this.indoorRotationTo;
+					else this.angleFinal[1] = 0;
 				}
-				if (KEYS.CTRL) this.zoomFinal = 125;
-				else if (DB.isIndoor(this.currentMap)) this.angleFinal[1] = this.indoorRotationTo;
-				else this.angleFinal[1] = 0;
 			}
 			action.x = Mouse.screen.x;
 			action.y = Mouse.screen.y;
@@ -260954,6 +266023,10 @@ var init_Camera = __esmMin((() => {
 		* Process action when right click is down
 		*/
 		static processMouseAction() {
+			if (this.clientRules()) {
+				this.processClientMouseAction();
+				return;
+			}
 			if (KEYS.SHIFT) {
 				this.angleFinal[0] += (Mouse.screen.y - this.action.y) / Mouse.screen.height * 300;
 				if (DB.isIndoor(this.currentMap)) {
@@ -260996,11 +266069,55 @@ var init_Camera = __esmMin((() => {
 			this.save();
 		}
 		/**
+		* The client's right-button drag (CGameMode::ProcessMouse, MOUSE_BUTTON_HELD), by the mouse's move since the
+		* last frame: without Alt or Shift it turns the yaw a degree a pixel; Shift (no Alt) moves the pitch and Ctrl
+		* the distance by half a pixel, in whole steps
+		*/
+		static processClientMouseAction() {
+			const dx = Mouse.screen.x - this.action.x;
+			const dy = Mouse.screen.y - this.action.y;
+			if (!KEYS.ALT && !KEYS.SHIFT) {
+				this.angleFinal[1] -= dx;
+				if (this.angle[1] > 180 && this.angleFinal[1] > 180) {
+					this.angle[1] -= 360;
+					this.angleFinal[1] -= 360;
+				} else if (this.angle[1] < -180 && this.angleFinal[1] < -180) {
+					this.angle[1] += 360;
+					this.angleFinal[1] += 360;
+				}
+				this.clampClientYaw();
+			}
+			if (!KEYS.ALT && KEYS.SHIFT) {
+				this.angleFinal[0] += Math.trunc(dy / 2);
+				this.clampClientPitch();
+			}
+			if (KEYS.CTRL) {
+				this.zoomFinal -= Math.trunc(dy / 2) * C_CLIENT_DISTANCE;
+				this.clampClientZoom();
+			}
+			this.action.x = +Mouse.screen.x;
+			this.action.y = +Mouse.screen.y;
+			this.updateState();
+			this.save();
+		}
+		/**
 		* Process a MouseWheel, zoom.
 		*
 		* @param {number} delta (zoom)
 		*/
 		static setZoom(delta) {
+			if (delta && this.clientRules()) {
+				if (KEYS.SHIFT) {
+					this.angleFinal[0] -= Math.sign(delta) * 5;
+					this.clampClientPitch();
+				} else {
+					this.zoomFinal += Math.sign(delta) * C_CLIENT_WHEEL_STEP * C_CLIENT_DISTANCE;
+					this.clampClientZoom();
+				}
+				this.updateState();
+				this.save();
+				return;
+			}
 			if (delta) {
 				this.zoomFinal += delta * this.zoomStep * this.zoomStepMult;
 				if (DB.isIndoor(this.currentMap)) this.zoomFinal = Math.min(this.zoomFinal, Math.abs(this.altitudeRange) * this.MAX_ZOOM_INDOOR);
@@ -261053,10 +266170,9 @@ var init_Camera = __esmMin((() => {
 		* @param {number} tick
 		*/
 		static update(tick) {
-			const lerp = Math.min((tick - this.lastTick) * .006, 1);
+			const lerp = 1 - Math.pow(.9, Math.max(tick - this.lastTick, 0) / 16);
 			this.lastTick = tick;
 			if (this.action.x !== -1 && this.action.y !== -1 && this.action.active) this.processMouseAction();
-			this.processQuake(tick);
 			if (Camera_default.smooth && this.state != this.states.first_person) {
 				this.position[0] += (-this.target.position[0] - this.position[0]) * lerp;
 				this.position[1] += (-this.target.position[1] - this.position[1]) * lerp;
@@ -261066,14 +266182,15 @@ var init_Camera = __esmMin((() => {
 				this.position[1] = -this.target.position[1];
 				this.position[2] = this.target.position[2];
 			}
-			this.zoom += (this.zoomFinal - this.zoom) * lerp * 2;
+			this.zoom += (this.zoomFinal - this.zoom) * lerp;
 			let zOffset = 0;
 			if (this.state == this.states.first_person) zOffset = 2;
 			else if (this.state == this.states.third_person && this.zoomFinal < Math.abs(this.altitudeRange) * C_THIRDPERSON_TRESHOLD_ZOOM) zOffset = 1.5;
-			this.angle[0] += (this.angleFinal[0] - this.angle[0]) * lerp * 2;
-			this.angle[1] += (this.angleFinal[1] - this.angle[1]) * lerp * 2;
+			this.angle[0] += (this.angleFinal[0] - this.angle[0]) * lerp;
+			this.angle[1] += (((this.angleFinal[1] - this.angle[1]) % 360 + 540) % 360 - 180) * lerp;
 			this.angle[0] %= 360;
 			this.angle[1] %= 360;
+			this.processQuake(tick);
 			this.direction = Math.floor((this.angle[1] + 22.5) / 45) % 8;
 			const matrix = this.modelView;
 			mat4$10.identity(matrix);
@@ -261201,10 +266318,10 @@ var init_EntityComposer = __esmMin((() => {
 			const work = active;
 			active = null;
 			if (!work || !work.layers.length) return;
-			let minX = Infinity;
-			let minY = Infinity;
-			let maxX = -Infinity;
-			let maxY = -Infinity;
+			let minX = 1e400;
+			let minY = 1e400;
+			let maxX = -1e400;
+			let maxY = -1e400;
 			for (const layer of work.layers) {
 				minX = Math.min(minX, layer.x - layer.boundsWidth / 2);
 				minY = Math.min(minY, layer.y - layer.boundsHeight / 2);
@@ -261343,7 +266460,12 @@ var init_Renderer = __esmMin((() => {
 	init_PostProcess();
 	init_MemoryManager();
 	init_PerfProbe();
+	init_Thread();
+	init_Client();
 	init_SpriteBatch();
+	init_EffectManager();
+	init_Sky();
+	init_CloudWeatherEffect();
 	init_EntityComposer();
 	init_FramePacer();
 	init_preload_helper();
@@ -261479,7 +266601,11 @@ var init_Renderer = __esmMin((() => {
 			PostProcess.restartModules(gl);
 			SpriteBatch.contextRestored();
 			EntityComposer.reset();
+			EffectManager.reset(gl);
+			Sky_default.reset(gl);
+			CloudWeatherEffect.reset(gl);
 			this.resize();
+			Client.resumePendingGpuUploads();
 			this.render();
 		}
 		/**
@@ -261564,6 +266690,7 @@ var init_Renderer = __esmMin((() => {
 			SessionStorage_default.serverTick += newTick - this.tick;
 			this.tick = newTick;
 			Events.process(this.tick);
+			Thread.process(4);
 			let i, count;
 			for (i = 0, count = this.renderCallbacks.length; i < count; ++i) try {
 				this.renderCallbacks[i](this.tick, this.gl);
@@ -261586,6 +266713,7 @@ var init_Renderer = __esmMin((() => {
 			if (fn && !this.renderCallbacks.includes(fn)) this.renderCallbacks.push(fn);
 			if (!this.rendering) {
 				this.rendering = true;
+				Thread.setBudgeted(true);
 				try {
 					clearInterval(this.updateId);
 				} catch (e) {
@@ -261609,6 +266737,7 @@ var init_Renderer = __esmMin((() => {
 			if (!arguments.length) {
 				this.renderCallbacks.length = 0;
 				this.rendering = false;
+				Thread.setBudgeted(false);
 				try {
 					_cancelAnimationFrame(this.updateId);
 				} catch (e) {
@@ -261631,7 +266760,7 @@ var init_RainWeather$2 = __esmMin((() => {
 // src/Renderer/Effects/RainWeather.fs?raw
 var RainWeather_default;
 var init_RainWeather$1 = __esmMin((() => {
-	RainWeather_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec3 vWorldPos;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\nuniform float uTime;\r\nuniform vec3 uFogColor;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform bool uFogUse;\r\nuniform vec3 uCameraPos;\r\n\r\nvoid main(void) {\r\n	vec2 uv = vTextureCoord;\r\n	vec2 center = vec2(0.5, 0.5);\r\n	float dist = distance(uv, center);\r\n\r\n	// Multi-layered procedural ripples - made slower for \"standing water\" look\r\n	float wave1 = sin(dist * 20.0 - uTime * 2.2) * 0.5 + 0.5;\r\n	float wave2 = sin(dist * 12.0 + uTime * 1.4 + vWorldPos.x * 0.5) * 0.5 + 0.5;\r\n	float combinedWave = (wave1 * 0.7 + wave2 * 0.3) * (1.0 - dist * 2.0);\r\n\r\n	// Distort UV based on waves for a \"refraction\" feel\r\n	vec2 distortedUV = uv + (uv - center) * combinedWave * 0.035;\r\n	vec4 texColor = texture(uDiffuse, distortedUV);\r\n\r\n	if (texColor.a < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	// Fresnel Effect: Water reflects more at shallow angles\r\n	vec3 viewDir = normalize(uCameraPos - vWorldPos);\r\n	float fresnel = pow(1.0 - max(0.0, dot(viewDir, vec3(0.0, 1.0, 0.0))), 3.5);\r\n\r\n	// Fake sky reflection (Bright Platinum mix)\r\n	vec3 skyReflect = vec3(0.88, 0.92, 1.0); \r\n	float reflectFactor = (pow(combinedWave, 2.5) * 0.45 + fresnel * 0.5) * 0.8;\r\n	\r\n	// Brighter deep water tone\r\n	texColor.rgb *= 0.98; \r\n	texColor.rgb = mix(texColor.rgb, skyReflect, reflectFactor);\r\n\r\n	// Dynamic specular highlight (shine) on wave peaks\r\n	float shine = pow(combinedWave, 8.0) * 0.55 + fresnel * 0.1;\r\n	texColor.rgb += vec3(shine);\r\n\r\n	// Final color with alpha from uColor\r\n	vec4 finalColor = texColor * uColor;\r\n\r\n	// Apply Fog\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n		finalColor.rgb = mix(finalColor.rgb, uFogColor, fogFactor);\r\n	}\r\n\r\n	fragColor = finalColor;\r\n}\r\n";
+	RainWeather_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec3 vWorldPos;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\nuniform float uTime;\r\nuniform vec3 uFogColor;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform bool uFogUse;\r\nuniform vec3 uCameraPos;\r\n\r\nvoid main(void) {\r\n	vec2 uv = vTextureCoord;\r\n	vec2 center = vec2(0.5, 0.5);\r\n	float dist = distance(uv, center);\r\n\r\n	// Multi-layered procedural ripples - made slower for \"standing water\" look\r\n	float wave1 = sin(dist * 20.0 - uTime * 2.2) * 0.5 + 0.5;\r\n	float wave2 = sin(dist * 12.0 + uTime * 1.4 + vWorldPos.x * 0.5) * 0.5 + 0.5;\r\n	float combinedWave = (wave1 * 0.7 + wave2 * 0.3) * (1.0 - dist * 2.0);\r\n\r\n	// Distort UV based on waves for a \"refraction\" feel\r\n	vec2 distortedUV = uv + (uv - center) * combinedWave * 0.035;\r\n	vec4 texColor = texture(uDiffuse, distortedUV);\r\n\r\n	if (texColor.a < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	// Fresnel Effect: Water reflects more at shallow angles\r\n	vec3 viewDir = normalize(uCameraPos - vWorldPos);\r\n	float fresnel = pow(1.0 - max(0.0, dot(viewDir, vec3(0.0, 1.0, 0.0))), 3.5);\r\n\r\n	// Fake sky reflection (Bright Platinum mix)\r\n	vec3 skyReflect = vec3(0.88, 0.92, 1.0); \r\n	float reflectFactor = (pow(combinedWave, 2.5) * 0.45 + fresnel * 0.5) * 0.8;\r\n	\r\n	// Brighter deep water tone\r\n	texColor.rgb *= 0.98; \r\n	texColor.rgb = mix(texColor.rgb, skyReflect, reflectFactor);\r\n\r\n	// Dynamic specular highlight (shine) on wave peaks\r\n	float shine = pow(combinedWave, 8.0) * 0.55 + fresnel * 0.1;\r\n	texColor.rgb += vec3(shine);\r\n\r\n	// Final color with alpha from uColor\r\n	vec4 finalColor = texColor * uColor;\r\n\r\n	// Apply Fog\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		finalColor.rgb = mix(finalColor.rgb, uFogColor, fogFactor);\r\n	}\r\n\r\n	fragColor = finalColor;\r\n}\r\n";
 }));
 // src/Renderer/Effects/RainWeather.js
 function ensureDropFrame(gl) {
@@ -261669,8 +266798,8 @@ function ensureSplashFrame(gl) {
 	_splashFrame = null;
 	const w = 16, h = 16;
 	const data = /* @__PURE__ */ new Uint8Array(1024);
-	const cx = 15 / 2;
-	const cy = 15 / 2;
+	const cx = 7.5;
+	const cy = 7.5;
 	const maxR = Math.min(cx, cy);
 	for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
 		const dx = x - cx;
@@ -261708,8 +266837,8 @@ function ensurePuddleFrame(gl) {
 	_puddleFrame = null;
 	const w = 64, h = 64;
 	const data = /* @__PURE__ */ new Uint8Array(16384);
-	const cx = 63 / 2;
-	const cy = 63 / 2;
+	const cx = 31.5;
+	const cy = 31.5;
 	const maxR = Math.min(cx, cy) * .85;
 	for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
 		const dx = x - cx;
@@ -261774,23 +266903,23 @@ function ensureLightningTexture(gl, forceRegenerate = false) {
 		drawBoltSegment(midX, midY, x2, y2, displacement * .5, lineWidth);
 		if (Math.random() < .28 && displacement > 12) {
 			const branchDirX = x2 >= x1 ? 1 : -1;
-			drawBoltSegment(midX, midY, midX + (Math.random() * .8 + .2) * 60 * branchDirX, midY + randRange$1(10, 45), displacement * .45, Math.max(1, lineWidth * .6));
+			drawBoltSegment(midX, midY, midX + (Math.random() * .8 + .2) * 60 * branchDirX, midY + randRange(10, 45), displacement * .45, Math.max(1, lineWidth * .6));
 		}
 	}
-	const startX = randRange$1(w * .2, w * .8);
-	const startY = randRange$1(h * .05, h * .15);
-	const branchCount = Math.floor(randRange$1(2, 5));
+	const startX = randRange(w * .2, w * .8);
+	const startY = randRange(h * .05, h * .15);
+	const branchCount = Math.floor(randRange(2, 5));
 	for (let b = 0; b < branchCount; b++) {
 		const dir = b % 2 === 0 ? Math.random() < .8 ? 1 : -1 : Math.random() < .8 ? -1 : 1;
 		let curX = startX;
 		let curY = startY;
-		const steps = Math.floor(randRange$1(3, 6));
+		const steps = Math.floor(randRange(3, 6));
 		for (let s = 0; s < steps; s++) {
-			const stepDisplacementX = randRange$1(40, 85);
-			const stepDisplacementY = randRange$1(10, 35);
-			const nextX = curX + dir * stepDisplacementX + randRange$1(-15, 15);
+			const stepDisplacementX = randRange(40, 85);
+			const stepDisplacementY = randRange(10, 35);
+			const nextX = curX + dir * stepDisplacementX + randRange(-15, 15);
 			const nextY = Math.min(h * .5, curY + stepDisplacementY);
-			drawBoltSegment(curX, curY, nextX, nextY, randRange$1(40, 65), randRange$1(2.8, 3.8));
+			drawBoltSegment(curX, curY, nextX, nextY, randRange(40, 65), randRange(2.8, 3.8));
 			curX = nextX;
 			curY = nextY;
 		}
@@ -261850,7 +266979,7 @@ function initPuddleShader(gl) {
 	gl.bindBuffer(gl.ARRAY_BUFFER, _puddleBuffer);
 	gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
 }
-function randRange$1(min, max) {
+function randRange(min, max) {
 	return min + Math.random() * (max - min);
 }
 function pickLayerIndex() {
@@ -261993,7 +267122,7 @@ var init_RainWeather = __esmMin((() => {
 				xMs: 0,
 				yMs: 0
 			};
-			this.nextLightningTime = Date.now() + randRange$1(THUNDER_MIN_INTERVAL, THUNDER_MAX_INTERVAL);
+			this.nextLightningTime = Date.now() + randRange(THUNDER_MIN_INTERVAL, THUNDER_MAX_INTERVAL);
 			this.isFlashing = false;
 			this.flashStartTime = 0;
 			this.flashMultiCount = 1;
@@ -262156,7 +267285,7 @@ var init_RainWeather = __esmMin((() => {
 			noise.buffer = buffer;
 			const filter = ctx.createBiquadFilter();
 			filter.type = "bandpass";
-			filter.frequency.value = randRange$1(1200, 1800);
+			filter.frequency.value = randRange(1200, 1800);
 			filter.Q.value = 6;
 			const gain = ctx.createGain();
 			const peakVolume = Math.min(.15, RAIN_VOLUME * 2.5) * Audio_default.Sound.volume;
@@ -262213,10 +267342,10 @@ var init_RainWeather = __esmMin((() => {
 			const radius = Math.random() * SCATTER_RADIUS_CELLS;
 			const ox = Math.cos(theta) * radius;
 			const oy = Math.sin(theta) * radius;
-			const speedTick = randRange$1(layer.speedTick[0], layer.speedTick[1]);
-			const widthPx = randRange$1(layer.widthPx[0], layer.widthPx[1]);
-			const lengthPx = randRange$1(layer.lengthPx[0], layer.lengthPx[1]);
-			const spawnHeight = randRange$1(SPAWN_HEIGHT_MIN_CELLS, SPAWN_HEIGHT_MAX_CELLS);
+			const speedTick = randRange(layer.speedTick[0], layer.speedTick[1]);
+			const widthPx = randRange(layer.widthPx[0], layer.widthPx[1]);
+			const lengthPx = randRange(layer.lengthPx[0], layer.lengthPx[1]);
+			const spawnHeight = randRange(SPAWN_HEIGHT_MIN_CELLS, SPAWN_HEIGHT_MAX_CELLS);
 			const driftTimeTicks = spawnHeight / speedTick;
 			const upwindX = -this._wind.xTick * driftTimeTicks;
 			const upwindY = -this._wind.yTick * driftTimeTicks;
@@ -262232,18 +267361,18 @@ var init_RainWeather = __esmMin((() => {
 				spawnZ: z,
 				groundZ,
 				speedMs: speedTick / RAG_TICK_MS,
-				tiltJitter: randRange$1(-2, 2),
+				tiltJitter: randRange(-2, 2),
 				widthPx,
 				lengthPx,
 				alphaScale: layer.alphaScale,
-				brightness: randRange$1(layer.brightness[0], layer.brightness[1]),
+				brightness: randRange(layer.brightness[0], layer.brightness[1]),
 				flicker: Math.random() * 100
 			});
 			if (this.drops.length > MAX_DROPS) this.drops.splice(0, this.drops.length - MAX_DROPS);
 		}
 		updatePuddle(x, y, z, tick) {
 			let bestPuddle = null;
-			let bestDistSq = Infinity;
+			let bestDistSq = 1e400;
 			for (let i = 0; i < this.puddles.length; i++) {
 				const p = this.puddles[i];
 				const dx = p.x - x;
@@ -262278,7 +267407,7 @@ var init_RainWeather = __esmMin((() => {
 				if (!tooClose) {
 					if (this.puddles.length >= MAX_PUDDLES) {
 						let worstIdx = 0;
-						let minScore = Infinity;
+						let minScore = 1e400;
 						for (let i = 0; i < this.puddles.length; i++) {
 							const score = this.puddles[i].size * this.puddles[i].alpha;
 							if (score < minScore) {
@@ -262316,13 +267445,13 @@ var init_RainWeather = __esmMin((() => {
 			this._wind = computeGlobalWind(tick);
 			const now = Date.now();
 			if (!this.isFlashing && now >= this.nextLightningTime) {
-				const dist = randRange$1(15, 55);
+				const dist = randRange(15, 55);
 				this.triggerThunderSound(dist);
 				ensureLightningTexture(gl, true);
 				this.isFlashing = true;
 				this.flashStartTime = now;
 				this.flashMultiCount = Math.random() > .6 ? 2 : 1;
-				this.nextLightningTime = now + randRange$1(THUNDER_MIN_INTERVAL, THUNDER_MAX_INTERVAL);
+				this.nextLightningTime = now + randRange(THUNDER_MIN_INTERVAL, THUNDER_MAX_INTERVAL);
 			}
 			let overlayR = .35;
 			let overlayG = .37;
@@ -262360,7 +267489,7 @@ var init_RainWeather = __esmMin((() => {
 				overlayA *= tail;
 			}
 			RainOverlay.setOverlay(overlayR, overlayG, overlayB, overlayA);
-			let remaining = Infinity;
+			let remaining = 1e400;
 			if (this.endTick > 0) {
 				remaining = this.endTick - tick;
 				if (remaining <= 0) {
@@ -262389,7 +267518,7 @@ var init_RainWeather = __esmMin((() => {
 							z: drop.groundZ + .02,
 							startTick: tick,
 							lifeMs: SPLASH_LIFE_MS,
-							maxSizePx: randRange$1(SPLASH_SIZE_PX[0], SPLASH_SIZE_PX[1]),
+							maxSizePx: randRange(SPLASH_SIZE_PX[0], SPLASH_SIZE_PX[1]),
 							angle: drop.angle * .2
 						});
 						if (this.splashes.length > 300) this.splashes.splice(0, this.splashes.length - 300);
@@ -262543,7 +267672,7 @@ var init_SwirlingAura$2 = __esmMin((() => {
 // src/Renderer/Effects/SwirlingAura.fs?raw
 var SwirlingAura_default;
 var init_SwirlingAura$1 = __esmMin((() => {
-	SwirlingAura_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	vec4 texColor = texture(uDiffuse, vTextureCoord);\r\n\r\n	if (texColor.a < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	// Discard near-black pixels\r\n	if (texColor.r < 0.01 && texColor.g < 0.01 && texColor.b < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	fragColor = texColor * uColor;\r\n\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}";
+	SwirlingAura_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	vec4 texColor = texture(uDiffuse, vTextureCoord);\r\n\r\n	if (texColor.a < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	// Discard near-black pixels\r\n	if (texColor.r < 0.01 && texColor.g < 0.01 && texColor.b < 0.01) {\r\n		discard;\r\n	}\r\n\r\n	fragColor = texColor * uColor;\r\n\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}";
 }));
 // src/Renderer/Effects/SwirlingAura.js
 var mat4$8, E_DIVISION, FULL_DISPLAY_ANGLE, DEG_TO_RAD$1, SwirlingAura;
@@ -262552,9 +267681,9 @@ var init_SwirlingAura = __esmMin((() => {
 	init_SwirlingAura$1();
 	init_WebGL();
 	init_gl_matrix();
-	init_Client();
 	init_Altitude$1();
 	init_SpriteRenderer();
+	init_EffectTextureCache();
 	mat4$8 = gl_matrix_default.mat4;
 	E_DIVISION = 21;
 	FULL_DISPLAY_ANGLE = 315;
@@ -262634,6 +267763,7 @@ var init_SwirlingAura = __esmMin((() => {
 		* Initialize instance
 		*/
 		init(gl) {
+			this._freed = false;
 			const vertices = this.buildParametricVertices();
 			this.vertexBuffer = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
@@ -262643,17 +267773,17 @@ var init_SwirlingAura = __esmMin((() => {
 			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
 			gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
 			this.indexCount = indices.length;
-			Client.loadFile(`data/texture/effect/${this.textureName}`, (buffer) => {
-				WebGL_default.texture(gl, buffer, (texture) => {
-					this.texture = texture;
-					this.ready = true;
-				});
+			EffectTextureCache.getTexture(gl, `data/texture/effect/${this.textureName}`, (texture) => {
+				if (this._freed) return;
+				this.texture = texture;
+				this.ready = true;
 			});
 		}
 		/**
 		* Free instance resources
 		*/
 		free(gl) {
+			this._freed = true;
 			if (this.vertexBuffer) {
 				gl.deleteBuffer(this.vertexBuffer);
 				this.vertexBuffer = null;
@@ -262662,12 +267792,14 @@ var init_SwirlingAura = __esmMin((() => {
 				gl.deleteBuffer(this.indexBuffer);
 				this.indexBuffer = null;
 			}
+			this.texture = null;
 			this.ready = false;
 		}
 		/**
 		* Render all three bands
 		*/
 		render(gl, tick) {
+			if (!this.ready || !this.texture) return;
 			const program = SwirlingAura.program;
 			const uniform = program.uniform;
 			const attribute = program.attribute;
@@ -262817,14 +267949,14 @@ function calculateSize(self, aura, auraAngle, i) {
 	const endY = sin * (aura[i].distance * .8 + riseFactor);
 	return [Math.abs(endX - startX), Math.abs(endY - startY)];
 }
-var _program$14, _buffer$6, GroundAura;
+var _program$14, _buffer$5, GroundAura;
 var init_GroundAura = __esmMin((() => {
 	init_GroundAura$2();
 	init_GroundAura$1();
 	init_WebGL();
-	init_Client();
 	init_Altitude$1();
 	init_SpriteRenderer();
+	init_EffectTextureCache();
 	GroundAura = class {
 		constructor(position, size, distance, textureName, tick) {
 			this.position = position;
@@ -262858,20 +267990,23 @@ var init_GroundAura = __esmMin((() => {
 		* Initialize instance
 		*/
 		init(gl) {
-			Client.loadFile(`data/texture/effect/${this.textureName}`, (buffer) => {
-				WebGL_default.texture(gl, buffer, (texture) => {
-					this.texture = texture;
-					this.ready = true;
-				});
+			this._freed = false;
+			EffectTextureCache.getTexture(gl, `data/texture/effect/${this.textureName}`, (texture) => {
+				if (this._freed) return;
+				this.texture = texture;
+				this.ready = true;
 			});
 		}
 		/**
 		* Free instance resources
 		*/
 		free(gl) {
+			this._freed = true;
 			this.ready = false;
+			this.texture = null;
 		}
 		render(gl, tick) {
+			if (!this.ready || !this.texture) return;
 			const uniform = _program$14.uniform;
 			gl.bindTexture(gl.TEXTURE_2D, this.texture);
 			const RAG_TICK_MS = 25;
@@ -262924,8 +268059,8 @@ var init_GroundAura = __esmMin((() => {
 		static init(gl) {
 			_program$14 = WebGL_default.createShaderProgram(gl, GroundAura_default$1, GroundAura_default);
 			const vertices = generateGroundQuad();
-			_buffer$6 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$6);
+			_buffer$5 = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$5);
 			gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
 			this.ready = true;
 			this.renderBeforeEntities = true;
@@ -262938,9 +268073,9 @@ var init_GroundAura = __esmMin((() => {
 				gl.deleteProgram(_program$14);
 				_program$14 = null;
 			}
-			if (_buffer$6) {
-				gl.deleteBuffer(_buffer$6);
-				_buffer$6 = null;
+			if (_buffer$5) {
+				gl.deleteBuffer(_buffer$5);
+				_buffer$5 = null;
 			}
 			this.ready = false;
 		}
@@ -262960,7 +268095,7 @@ var init_GroundAura = __esmMin((() => {
 			gl.uniform3fv(uniform.uFogColor, fog.color);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.uniform1i(uniform.uDiffuse, 0);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$6);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$5);
 			gl.enableVertexAttribArray(attribute.aPosition);
 			gl.enableVertexAttribArray(attribute.aTextureCoord);
 			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
@@ -262976,550 +268111,6 @@ var init_GroundAura = __esmMin((() => {
 		}
 	};
 }));
-// src/Renderer/Effects/Level99Bubble.vs?raw
-var Level99Bubble_default$1;
-var init_Level99Bubble$2 = __esmMin((() => {
-	Level99Bubble_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform float uZIndex;\r\n\r\nvoid main(void) {\r\n	gl_Position = uProjectionMat * uModelViewMat * vec4(aPosition, 1.0);\r\n	gl_Position.z -= uZIndex;\r\n	vTextureCoord = aTextureCoord;\r\n}";
-}));
-// src/Renderer/Effects/Level99Bubble.fs?raw
-var Level99Bubble_default;
-var init_Level99Bubble$1 = __esmMin((() => {
-	Level99Bubble_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uColor;\r\nuniform bool uSolidBg;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n	vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n	textureSample *= uColor;\r\n	fragColor = textureSample;\r\n	if (uFogUse) {\r\n		float depth = gl_FragCoord.z / gl_FragCoord.w;\r\n		float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n		fragColor = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n	}\r\n}";
-}));
-// src/Renderer/Effects/Level99Bubble.js
-function randRange(min, max) {
-	return min + Math.random() * (max - min);
-}
-function wrapDegrees(angle) {
-	angle %= 360;
-	if (angle < 0) angle += 360;
-	return angle;
-}
-/**
-* Advance a phase angle toward a random target, reseed when reached.
-* Returns { angle, target }
-*/
-function advancePhase(current, target, stepScale = 1) {
-	let diff = target - current;
-	diff = (diff + 540) % 360 - 180;
-	const step = (2 + Math.random()) * stepScale;
-	if (Math.abs(diff) <= step) {
-		current = target;
-		target = randRange(0, 360);
-	} else current = wrapDegrees(current + Math.sign(diff) * step);
-	return {
-		angle: current,
-		target
-	};
-}
-function pickColor(flag1) {
-	if (flag1 === 1) return {
-		r: 80 / 255,
-		g: 80 / 255,
-		b: 1
-	};
-	if (flag1 === 11 || flag1 === 3) return {
-		r: .85,
-		g: .85,
-		b: .85
-	};
-	return {
-		r: 1,
-		g: 1,
-		b: 1
-	};
-}
-/**
-* Create an anchor with initial state
-*/
-function createAnchor(isGhost, seedMaxUnits) {
-	return {
-		x: 0,
-		y: randRange(0, seedMaxUnits),
-		z: 0
-	};
-}
-var DEG_TO_RAD, GAME_TO_WORLD, NUM_COLUMNS, ANCHORS_PER_COL, BASE_LIFT, REF_RADIUS, REF_SPEED, REF_DRIFT_K, REF_SEED_MAX, REF_RESET_Y, REF_ALPHA_OFFSET, REF_ALPHA_GAIN, ANCHOR_SIGNS, ANCHOR_PHASE_OFFSETS, debugConfig, _program$13, _buffer$5, BILLBOARD_CORNERS, Level99Bubble;
-var init_Level99Bubble = __esmMin((() => {
-	init_Level99Bubble$2();
-	init_Level99Bubble$1();
-	init_WebGL();
-	init_Client();
-	init_Camera();
-	init_Altitude$1();
-	init_SpriteRenderer();
-	DEG_TO_RAD = Math.PI / 180;
-	GAME_TO_WORLD = .1 * 2.2;
-	NUM_COLUMNS = 4;
-	ANCHORS_PER_COL = 4;
-	BASE_LIFT = .05;
-	REF_RADIUS = 2.4;
-	REF_SPEED = .15;
-	REF_DRIFT_K = .15;
-	REF_SEED_MAX = 99;
-	REF_RESET_Y = -30;
-	REF_ALPHA_OFFSET = 20;
-	REF_ALPHA_GAIN = 30;
-	ANCHOR_SIGNS = [
-		{
-			kx: 1,
-			kz: 1
-		},
-		{
-			kx: -1,
-			kz: -1
-		},
-		{
-			kx: 1,
-			kz: -1
-		},
-		{
-			kx: -1,
-			kz: 1
-		}
-	];
-	ANCHOR_PHASE_OFFSETS = [
-		{
-			pa: 0,
-			pb: 2
-		},
-		{
-			pa: 4,
-			pb: 6
-		},
-		{
-			pa: 8,
-			pb: 10
-		},
-		{
-			pa: 12,
-			pb: 14
-		}
-	];
-	debugConfig = {
-		scaleMult: .6,
-		seedMax: REF_SEED_MAX,
-		ghostSeedMax: 60,
-		showRedBg: false,
-		bgAlpha: .3,
-		bgRadiusFactor: 2,
-		fallSpeedMult: 1,
-		respawnDepthMult: 1,
-		alphaOffset: REF_ALPHA_OFFSET,
-		alphaGain: REF_ALPHA_GAIN,
-		floorLimit: Math.abs(REF_RESET_Y)
-	};
-	BILLBOARD_CORNERS = [
-		{
-			x: -1,
-			y: -1
-		},
-		{
-			x: 1,
-			y: -1
-		},
-		{
-			x: 1,
-			y: 1
-		},
-		{
-			x: -1,
-			y: 1
-		}
-	];
-	Level99Bubble = class {
-		constructor(position, textureName, tick, flag1) {
-			this.position = position;
-			this.textureName = textureName || "whitelight.tga";
-			this.tick = tick || 0;
-			this._lastTick = tick || Date.now();
-			this.flag1 = flag1 === 0 || flag1 ? flag1 : 1;
-			const isGhost = this.flag1 === 11 || this.flag1 === 3;
-			this.baseRadius = this.flag1 === 1 ? REF_RADIUS : isGhost ? 3.2 : .8;
-			this.fallSpeed = isGhost ? .6 : REF_SPEED;
-			this.seedMax = isGhost ? debugConfig.ghostSeedMax : debugConfig.seedMax;
-			this.resetY = isGhost ? -debugConfig.ghostSeedMax : REF_RESET_Y;
-			this.driftK = REF_DRIFT_K;
-			this.color = pickColor(this.flag1);
-			this.isGhost = isGhost;
-			this.passCount = this.flag1 === 1 ? 2 : 1;
-			this.columns = [];
-			const numCols = isGhost ? 1 : NUM_COLUMNS;
-			for (let ec = 0; ec < numCols; ec++) {
-				const column = {
-					life: true,
-					anchors: [],
-					phases: /* @__PURE__ */ new Float32Array(16),
-					phaseTargets: /* @__PURE__ */ new Float32Array(16)
-				};
-				for (let p = 0; p < 16; p++) {
-					column.phases[p] = randRange(0, 360);
-					column.phaseTargets[p] = randRange(0, 360);
-				}
-				for (let a = 0; a < ANCHORS_PER_COL; a++) {
-					const anchor = createAnchor(isGhost, this.seedMax);
-					column.anchors.push(anchor);
-				}
-				this.columns.push(column);
-			}
-			this.quadData = /* @__PURE__ */ new Float32Array(30);
-			this.tmpPoints = [
-				[
-					0,
-					0,
-					0
-				],
-				[
-					0,
-					0,
-					0
-				],
-				[
-					0,
-					0,
-					0
-				],
-				[
-					0,
-					0,
-					0
-				]
-			];
-		}
-		init(gl) {
-			Client.loadFile(`data/texture/effect/${this.textureName}`, (buffer) => {
-				WebGL_default.texture(gl, buffer, (texture) => {
-					this.texture = texture;
-					this.ready = true;
-				});
-			});
-		}
-		free(gl) {
-			this.ready = false;
-		}
-		/**
-		* Compute alpha based on height using reference formula:
-		* alpha(y) = clamp(250 + gain*(y + offset), 0, 250)
-		* Full above y=-offset, fades out by y=-(offset + 250/gain)
-		*/
-		computeAlpha(localY) {
-			const offset = debugConfig.alphaOffset;
-			let alpha255 = 250 + debugConfig.alphaGain * (localY + offset);
-			alpha255 = Math.max(0, Math.min(250, alpha255));
-			return alpha255 / 255;
-		}
-		/**
-		* Update all phases in a column (advance toward random targets)
-		*/
-		updatePhases(column, stepScale = 1) {
-			for (let i = 0; i < 16; i++) {
-				const result = advancePhase(column.phases[i], column.phaseTargets[i], stepScale);
-				column.phases[i] = result.angle;
-				column.phaseTargets[i] = result.target;
-			}
-		}
-		/**
-		* Update a single anchor within a column
-		* Reference behavior:
-		* - X,Z jitter: x += kx * sin(phaseA), z += kz * sin(phaseB) when y < 0
-		* - Y drift: y -= v each frame
-		* - Reset when y < resetY: x=z=0, y=rand[0,seedMax], reseed phases
-		*/
-		updateAnchor(column, anchorIndex, stepScale = 1) {
-			const anchor = column.anchors[anchorIndex];
-			const signs = ANCHOR_SIGNS[anchorIndex];
-			const phaseOffsets = ANCHOR_PHASE_OFFSETS[anchorIndex];
-			if (anchor.y < 0) {
-				const phaseA = column.phases[phaseOffsets.pa] * DEG_TO_RAD;
-				const phaseB = column.phases[phaseOffsets.pb] * DEG_TO_RAD;
-				anchor.x += signs.kx * this.driftK * Math.sin(phaseA) * stepScale;
-				anchor.z += signs.kz * this.driftK * Math.sin(phaseB) * stepScale;
-			}
-			anchor.y -= this.fallSpeed * debugConfig.fallSpeedMult * stepScale;
-			const resetLimit = this.resetY * debugConfig.respawnDepthMult;
-			if (anchor.y < resetLimit) {
-				anchor.x = 0;
-				anchor.z = 0;
-				anchor.y = randRange(0, this.seedMax);
-				column.phases[phaseOffsets.pa] = randRange(0, 360);
-				column.phaseTargets[phaseOffsets.pa] = randRange(0, 360);
-				column.phases[phaseOffsets.pb] = randRange(0, 360);
-				column.phaseTargets[phaseOffsets.pb] = randRange(0, 360);
-			}
-		}
-		fillQuad(points, quadData) {
-			quadData[0] = points[0][0];
-			quadData[1] = points[0][1];
-			quadData[2] = points[0][2];
-			quadData[3] = 0;
-			quadData[4] = 0;
-			quadData[5] = points[1][0];
-			quadData[6] = points[1][1];
-			quadData[7] = points[1][2];
-			quadData[8] = 1;
-			quadData[9] = 0;
-			quadData[10] = points[2][0];
-			quadData[11] = points[2][1];
-			quadData[12] = points[2][2];
-			quadData[13] = 1;
-			quadData[14] = 1;
-			quadData[15] = points[2][0];
-			quadData[16] = points[2][1];
-			quadData[17] = points[2][2];
-			quadData[18] = 1;
-			quadData[19] = 1;
-			quadData[20] = points[3][0];
-			quadData[21] = points[3][1];
-			quadData[22] = points[3][2];
-			quadData[23] = 0;
-			quadData[24] = 1;
-			quadData[25] = points[0][0];
-			quadData[26] = points[0][1];
-			quadData[27] = points[0][2];
-			quadData[28] = 0;
-			quadData[29] = 0;
-		}
-		render(gl, tick) {
-			if (!this.ready || !this.texture) return;
-			const uniform = _program$13.uniform;
-			const groundZ = Altitude.getCellHeight(this.position[0], this.position[1]);
-			const basePos = [
-				this.position[0] + .5,
-				-groundZ - BASE_LIFT,
-				this.position[1] + .5
-			];
-			const viewPitch = Camera.angle[0];
-			const viewYaw = Camera.angle[1];
-			const beta = (360 - viewPitch + 90) % 360 * DEG_TO_RAD;
-			const alpha = (360 - viewYaw) % 360 * DEG_TO_RAD;
-			const sinBeta = Math.sin(beta);
-			const cosBeta = Math.cos(beta);
-			const sinAlpha = Math.sin(alpha);
-			const cosAlpha = Math.cos(alpha);
-			gl.bindTexture(gl.TEXTURE_2D, this.texture);
-			if (debugConfig.showRedBg) this.renderBackground(gl, basePos);
-			const radius = this.baseRadius * GAME_TO_WORLD * debugConfig.scaleMult;
-			const RAG_TICK_MS = 25;
-			const dt = Math.min(tick - (this._lastTick || tick), 250);
-			this._lastTick = tick;
-			const stepScale = dt / RAG_TICK_MS;
-			for (let ec = 0; ec < this.columns.length; ec++) {
-				const column = this.columns[ec];
-				if (!column.life) continue;
-				this.updatePhases(column, stepScale);
-				for (let ai = 0; ai < column.anchors.length; ai++) {
-					this.updateAnchor(column, ai, stepScale);
-					const anchor = column.anchors[ai];
-					const anchorWorldX = anchor.x * GAME_TO_WORLD;
-					const anchorWorldY = anchor.y * GAME_TO_WORLD;
-					const anchorWorldZ = anchor.z * GAME_TO_WORLD;
-					for (let k = 0; k < BILLBOARD_CORNERS.length; k++) {
-						const corner = BILLBOARD_CORNERS[k];
-						const localX = corner.x * radius;
-						const localZ = corner.y * radius;
-						const ry = -localZ * sinBeta;
-						let rz = localZ * cosBeta;
-						const rx = localX * cosAlpha + rz * sinAlpha;
-						rz = -localX * sinAlpha + rz * cosAlpha;
-						const finalX = basePos[0] + anchorWorldX + rx;
-						const finalY = basePos[1] + anchorWorldY + ry;
-						const finalZ = basePos[2] + anchorWorldZ + rz;
-						this.tmpPoints[k][0] = finalX;
-						this.tmpPoints[k][1] = finalY;
-						this.tmpPoints[k][2] = finalZ;
-					}
-					if (anchor.y > 0) continue;
-					const alphaValue = this.computeAlpha(anchor.y);
-					if (alphaValue <= 0) continue;
-					this.fillQuad(this.tmpPoints, this.quadData);
-					gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.quadData);
-					const self = this;
-					SpriteRenderer.runWithDepth(true, false, false, function() {
-						for (let pass = 0; pass < self.passCount; pass++) {
-							gl.uniform4f(uniform.uColor, self.color.r, self.color.g, self.color.b, alphaValue);
-							gl.uniform1f(uniform.uZIndex, .01 + ec * .002 + ai * 1e-4 + pass * 5e-5);
-							gl.drawArrays(gl.TRIANGLES, 0, 6);
-						}
-					});
-				}
-			}
-		}
-		renderBackground(gl, basePos) {
-			const uniform = _program$13.uniform;
-			const radius = this.baseRadius * GAME_TO_WORLD * debugConfig.bgRadiusFactor;
-			const height = this.seedMax * GAME_TO_WORLD;
-			function drawQuad(v0, v1, v2, v3) {
-				for (let i = 0; i < 3; i++) {
-					this.tmpPoints[0][i] = v0[i];
-					this.tmpPoints[1][i] = v1[i];
-					this.tmpPoints[2][i] = v2[i];
-					this.tmpPoints[3][i] = v3[i];
-				}
-				this.fillQuad(this.tmpPoints, this.quadData);
-				gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.quadData);
-				gl.uniform1i(uniform.uSolidBg, 1);
-				gl.uniform4f(uniform.uColor, 1, 0, 0, debugConfig.bgAlpha);
-				gl.uniform1f(uniform.uZIndex, 5e-4);
-				SpriteRenderer.runWithDepth(true, true, false, function() {
-					gl.drawArrays(gl.TRIANGLES, 0, 6);
-				});
-			}
-			const x0 = basePos[0] - radius;
-			const x1 = basePos[0] + radius;
-			const z0 = basePos[2] - radius;
-			const z1 = basePos[2] + radius;
-			const y0 = basePos[1];
-			const y1 = basePos[1] + height;
-			drawQuad.call(this, [
-				x0,
-				y0,
-				z0
-			], [
-				x1,
-				y0,
-				z0
-			], [
-				x1,
-				y0,
-				z1
-			], [
-				x0,
-				y0,
-				z1
-			]);
-			drawQuad.call(this, [
-				x0,
-				y1,
-				z0
-			], [
-				x1,
-				y1,
-				z0
-			], [
-				x1,
-				y1,
-				z1
-			], [
-				x0,
-				y1,
-				z1
-			]);
-			drawQuad.call(this, [
-				x0,
-				y0,
-				z0
-			], [
-				x1,
-				y0,
-				z0
-			], [
-				x1,
-				y1,
-				z0
-			], [
-				x0,
-				y1,
-				z0
-			]);
-			drawQuad.call(this, [
-				x1,
-				y0,
-				z0
-			], [
-				x1,
-				y0,
-				z1
-			], [
-				x1,
-				y1,
-				z1
-			], [
-				x1,
-				y1,
-				z0
-			]);
-			drawQuad.call(this, [
-				x1,
-				y0,
-				z1
-			], [
-				x0,
-				y0,
-				z1
-			], [
-				x0,
-				y1,
-				z1
-			], [
-				x1,
-				y1,
-				z1
-			]);
-			drawQuad.call(this, [
-				x0,
-				y0,
-				z1
-			], [
-				x0,
-				y0,
-				z0
-			], [
-				x0,
-				y1,
-				z0
-			], [
-				x0,
-				y1,
-				z1
-			]);
-			gl.uniform1i(uniform.uSolidBg, 0);
-		}
-		static init(gl) {
-			_program$13 = WebGL_default.createShaderProgram(gl, Level99Bubble_default$1, Level99Bubble_default);
-			_buffer$5 = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$5);
-			gl.bufferData(gl.ARRAY_BUFFER, 120, gl.DYNAMIC_DRAW);
-			this.ready = true;
-			this.renderBeforeEntities = true;
-		}
-		static free(gl) {
-			if (_program$13) {
-				gl.deleteProgram(_program$13);
-				_program$13 = null;
-			}
-			if (_buffer$5) {
-				gl.deleteBuffer(_buffer$5);
-				_buffer$5 = null;
-			}
-			this.ready = false;
-		}
-		static beforeRender(gl, modelView, projection, fog) {
-			const uniform = _program$13.uniform;
-			const attribute = _program$13.attribute;
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-			gl.useProgram(_program$13);
-			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
-			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
-			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
-			gl.uniform1f(uniform.uFogNear, fog.near);
-			gl.uniform1f(uniform.uFogFar, fog.far);
-			gl.uniform3fv(uniform.uFogColor, fog.color);
-			gl.activeTexture(gl.TEXTURE0);
-			gl.uniform1i(uniform.uDiffuse, 0);
-			gl.uniform1i(uniform.uSolidBg, 0);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$5);
-			gl.enableVertexAttribArray(attribute.aPosition);
-			gl.enableVertexAttribArray(attribute.aTextureCoord);
-			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, 20, 0);
-			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 20, 12);
-		}
-		static afterRender(gl) {
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-			gl.disableVertexAttribArray(_program$13.attribute.aPosition);
-			gl.disableVertexAttribArray(_program$13.attribute.aTextureCoord);
-		}
-	};
-}));
 // src/Renderer/Effects/Tiles.vs?raw
 var Tiles_default$1;
 var init_Tiles$2 = __esmMin((() => {
@@ -263528,16 +268119,20 @@ var init_Tiles$2 = __esmMin((() => {
 // src/Renderer/Effects/Tiles.fs?raw
 var Tiles_default;
 var init_Tiles$1 = __esmMin((() => {
-	Tiles_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\nuniform sampler2D uDiffuse;\r\nuniform float alpha;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\n    void main(void) {\r\n        vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n        if (textureSample.r < 0.1 || textureSample.g < 0.1 || textureSample.b < 0.1) {\r\n            discard;\r\n        }\r\n        textureSample.a = alpha;\r\n        fragColor = textureSample;\r\n    \r\n    if (uFogUse) {\r\n    float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n    float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n    fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	Tiles_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\nuniform sampler2D uDiffuse;\r\nuniform float alpha;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\n    void main(void) {\r\n        vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n        if (textureSample.r < 0.1 && textureSample.g < 0.1 && textureSample.b < 0.1) {\r\n            discard;\r\n        }\r\n        textureSample.a = alpha;\r\n        fragColor = textureSample;\r\n    \r\n    if (uFogUse) {\r\n    float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n    float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n    fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/Tiles.js
 function loadTexture$6(gl, texture, cb) {
 	const _texture = gl.createTexture();
 	Client.loadFile(texture.filename, function(buffer) {
-		Texture.load(buffer, function(canvas) {
+		Texture.load(buffer, function(success) {
+			if (!success || !this) {
+				cb(null);
+				return;
+			}
 			const enableMipmap = Configs.get("enableMipmap");
 			const size = texture.size;
-			canvas = document.createElement("canvas");
+			const canvas = document.createElement("canvas");
 			canvas.width = canvas.height = size;
 			const ctx = canvas.getContext("2d");
 			ctx.save();
@@ -263629,6 +268224,8 @@ var init_Tiles = __esmMin((() => {
 			const uniform = this._program.uniform;
 			const attribute = this._program.attribute;
 			gl.useProgram(this._program);
+			gl.enable(gl.BLEND);
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
 			gl.activeTexture(gl.TEXTURE0);
@@ -263689,92 +268286,647 @@ var init_Tiles = __esmMin((() => {
 		}
 	};
 }));
+// src/Renderer/Effects/SongEffectSim.js
+function writeVertex(out, i, center, x, y, up, u, v, alpha) {
+	out[i + 0] = center[0] + .5 + x / 5;
+	out[i + 1] = -center[2] - up / 5;
+	out[i + 2] = center[1] + .5 + y / 5;
+	out[i + 3] = u;
+	out[i + 4] = v;
+	out[i + 5] = alpha;
+	return i + 6;
+}
+function writeQuad(out, o, center, x0, y0, up0, u0, v0, x1, y1, up1, u1, v1, x2, y2, up2, u2, v2, x3, y3, up3, u3, v3, alpha) {
+	o = writeVertex(out, o, center, x0, y0, up0, u0, v0, alpha);
+	o = writeVertex(out, o, center, x1, y1, up1, u1, v1, alpha);
+	o = writeVertex(out, o, center, x2, y2, up2, u2, v2, alpha);
+	o = writeVertex(out, o, center, x0, y0, up0, u0, v0, alpha);
+	o = writeVertex(out, o, center, x2, y2, up2, u2, v2, alpha);
+	return writeVertex(out, o, center, x3, y3, up3, u3, v3, alpha);
+}
+/**
+* Create simulation state for a song effect spec.
+*
+* @param {object} spec
+* @param {function} [random]
+* @return {object} state
+*/
+function createSongState(spec, random = Math.random) {
+	const mode = spec.mode || "bottom";
+	if (mode === "bottom") return {
+		mode,
+		tick: 0,
+		distance: spec.distance ?? 3,
+		rotStart: Math.floor(random() * 360),
+		phase: 0,
+		angle: 45,
+		spin: !!spec.spin,
+		alpha: 200
+	};
+	if (mode === "bottom_out") {
+		const count = spec.count ?? 2;
+		const slots = [];
+		for (let i = 0; i < count; i++) slots.push({
+			process: Math.floor(random() * 11),
+			distance: Math.floor(random() * 6) + 5,
+			phase: 0,
+			angle: 45,
+			alpha: 0,
+			up: 0
+		});
+		return {
+			mode,
+			tick: 0,
+			slots
+		};
+	}
+	if (mode === "color_plane") {
+		const kind = spec.kind ?? 0;
+		const slots = [];
+		if (kind === 0) for (let i = 0; i < 4; i++) slots.push({
+			angle: Math.floor(random() * 360),
+			x0: Math.floor(random() * 40) - 20,
+			y0: Math.floor(random() * 40) - 20,
+			x1: 0,
+			y1: 0,
+			alpha: 15,
+			maxHeight: 20
+		});
+		else if (kind === 1 || kind === 2) for (let i = 0; i < 4; i++) {
+			let x0, y0, x1, y1;
+			if (i < 2) {
+				x0 = Math.floor(random() * 7) - 3;
+				y0 = -3;
+				x1 = -x0;
+				y1 = 3;
+			} else {
+				x0 = -3;
+				y0 = Math.floor(random() * 7) - 3;
+				x1 = 3;
+				y1 = -y0;
+			}
+			slots.push({
+				angle: Math.floor(random() * 360),
+				x0,
+				y0,
+				x1,
+				y1,
+				alpha: 50,
+				maxHeight: 20
+			});
+		}
+		else slots.push({
+			angle: Math.floor(random() * 360),
+			x0: 6,
+			y0: 0,
+			x1: -6,
+			y1: 0,
+			alpha: 100,
+			maxHeight: 20
+		}, {
+			angle: Math.floor(random() * 360),
+			x0: 0,
+			y0: -6,
+			x1: 0,
+			y1: 6,
+			alpha: 100,
+			maxHeight: 20
+		});
+		return {
+			mode,
+			tick: 0,
+			angleSpeed: kind === 1 ? 4 : 2,
+			slots
+		};
+	}
+	return {
+		mode: "textured_glow",
+		tick: 0,
+		process: 0,
+		rotStart: Math.floor(random() * 360),
+		alphaT: Math.floor(random() * 360),
+		maxHeight: Math.floor(random() * 10) + 25,
+		distance: 3,
+		alpha: 50 - Math.floor(random() * 10)
+	};
+}
+/**
+* Step a song state forward by one 60 Hz tick.
+*
+* @param {object} state
+*/
+function stepSongState(state) {
+	state.tick++;
+	if (state.mode === "bottom") {
+		state.phase = (state.phase + 5) % 360;
+		state.rotStart = (state.rotStart + 1) % 360;
+		if (state.spin) state.angle = (state.angle + 10) % 360;
+		return;
+	}
+	if (state.mode === "bottom_out") {
+		for (let i = 0; i < state.slots.length; i++) {
+			const slot = state.slots[i];
+			slot.process++;
+			if (slot.process <= 10) slot.alpha += 25;
+			else {
+				slot.alpha -= 5;
+				if (slot.alpha <= 0) {
+					slot.alpha = 0;
+					slot.process = 0;
+					slot.up = 0;
+				} else slot.up += .2;
+			}
+			slot.phase = (slot.phase + 5) % 360;
+		}
+		return;
+	}
+	if (state.mode === "color_plane") {
+		for (let i = 0; i < state.slots.length; i++) {
+			const slot = state.slots[i];
+			slot.angle = (slot.angle + state.angleSpeed) % 360;
+			slot.maxHeight = 20 + 10 * SIN_TABLE[slot.angle];
+		}
+		return;
+	}
+	state.process++;
+	state.alphaT = (state.alphaT + 1) % 360;
+	state.rotStart = (state.rotStart + 3) % 360;
+	state.distance = SIN_TABLE[state.alphaT] + 3;
+}
+/**
+* Advance state to the target 60 Hz tick.
+*
+* @param {object} state
+* @param {number} targetTick
+* @return {boolean} whether the state advanced
+*/
+function advanceSongState(state, targetTick) {
+	if (targetTick <= state.tick) return false;
+	state.tick = targetTick - Math.min(targetTick - state.tick, 120);
+	while (state.tick < targetTick) stepSongState(state);
+	return true;
+}
+/**
+* Vertex count needed for the given mode/state.
+*
+* @param {object} state
+* @return {number}
+*/
+function songVertexCount(state) {
+	if (state.mode === "bottom") return 6;
+	if (state.mode === "bottom_out" || state.mode === "color_plane") return state.slots.length * 6;
+	return 120;
+}
+function buildFieldQuad(out, o, center, distance, phase, angle, up, alpha) {
+	const rx = distance * (1 + .05 * SIN_TABLE[phase]);
+	if (angle === 45) {
+		const s = rx * INV_SQRT2;
+		return writeQuad(out, o, center, s, s, up, 0, 0, -s, s, up, 1, 0, -s, -s, up, 1, 1, s, -s, up, 0, 1, alpha);
+	}
+	const a0 = angle % 360;
+	const a1 = (angle + 90) % 360;
+	const a2 = (angle + 180) % 360;
+	const a3 = (angle + 270) % 360;
+	return writeQuad(out, o, center, rx * COS_TABLE[a0], rx * SIN_TABLE[a0], up, 0, 0, rx * COS_TABLE[a1], rx * SIN_TABLE[a1], up, 1, 0, rx * COS_TABLE[a2], rx * SIN_TABLE[a2], up, 1, 1, rx * COS_TABLE[a3], rx * SIN_TABLE[a3], up, 0, 1, alpha);
+}
+/**
+* Fill a vertex buffer with the current frame's triangles.
+*
+* @param {Float32Array} out
+* @param {object} state
+* @param {Array} center [x, y, z] in cells
+*/
+function buildSongGeometry(out, state, center) {
+	if (state.mode === "bottom") {
+		const up = 6 - 3 * SIN_TABLE[state.rotStart];
+		buildFieldQuad(out, 0, center, state.distance, state.phase, state.angle, up, state.alpha / 255);
+		return;
+	}
+	if (state.mode === "bottom_out") {
+		let o = 0;
+		for (let i = 0; i < state.slots.length; i++) {
+			const slot = state.slots[i];
+			o = buildFieldQuad(out, o, center, slot.distance, slot.phase, slot.angle, slot.up, slot.alpha / 255);
+		}
+		return;
+	}
+	if (state.mode === "color_plane") {
+		let o = 0;
+		for (let i = 0; i < state.slots.length; i++) {
+			const s = state.slots[i];
+			o = writeQuad(out, o, center, s.x1, s.y1, 0, 0, 1, s.x0, s.y0, 0, 1, 1, s.x0, s.y0, s.maxHeight, 1, 0, s.x1, s.y1, s.maxHeight, 0, 0, s.alpha / 255);
+		}
+		return;
+	}
+	let o = 0;
+	const modSin = SIN_TABLE[state.process % 360];
+	const alpha = state.alpha / 255;
+	let prevX = 0;
+	let prevY = 0;
+	let prevH = 0;
+	for (let order = 0; order <= 20; order++) {
+		const angle = ((order === 20 ? 0 : order * 18) + state.rotStart) % 360;
+		const curX = COS_TABLE[angle] * state.distance;
+		const curY = SIN_TABLE[angle] * state.distance;
+		const baseH = GLOW_BASE_SIN[order] * state.maxHeight;
+		const curH = baseH + baseH * .3 * modSin;
+		if (order > 0) o = writeQuad(out, o, center, prevX, prevY, 0, 0, 1, curX, curY, 0, 1, 1, curX, curY, curH, 1, 0, prevX, prevY, prevH, 0, 0, alpha);
+		prevX = curX;
+		prevY = curY;
+		prevH = curH;
+	}
+}
+var PRIM_TICK_MS, DEG_TO_RAD, INV_SQRT2, SIN_TABLE, COS_TABLE, GLOW_BASE_SIN;
+var init_SongEffectSim = __esmMin((() => {
+	PRIM_TICK_MS = 1e3 / 60;
+	DEG_TO_RAD = Math.PI / 180;
+	INV_SQRT2 = Math.SQRT1_2;
+	SIN_TABLE = /* @__PURE__ */ new Float32Array(360);
+	COS_TABLE = /* @__PURE__ */ new Float32Array(360);
+	for (let d = 0; d < 360; d++) {
+		const rad = d * DEG_TO_RAD;
+		SIN_TABLE[d] = Math.sin(rad);
+		COS_TABLE[d] = Math.cos(rad);
+	}
+	GLOW_BASE_SIN = /* @__PURE__ */ new Float32Array(21);
+	for (let i = 0; i < 21; i++) GLOW_BASE_SIN[i] = Math.sin(i * 9 * DEG_TO_RAD);
+}));
+// src/Renderer/Effects/SongEffect.vs?raw
+var SongEffect_default$1;
+var init_SongEffect$2 = __esmMin((() => {
+	SongEffect_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\nin float aAlpha;\r\n\r\nout vec2 vTextureCoord;\r\nout float vAlpha;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\n\r\nvoid main(void) {\r\n    gl_Position   = uProjectionMat * uModelViewMat * vec4(aPosition, 1.0);\r\n    vTextureCoord = aTextureCoord;\r\n    vAlpha        = aAlpha;\r\n}\r\n";
+}));
+// src/Renderer/Effects/SongEffect.fs?raw
+var SongEffect_default;
+var init_SongEffect$1 = __esmMin((() => {
+	SongEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vAlpha;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec3 uColor;\r\nuniform bool uKeyBlack;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    if (vAlpha <= 0.0) {\r\n        discard;\r\n    }\r\n\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (uKeyBlack && textureSample.r < 0.1 && textureSample.g < 0.1 && textureSample.b < 0.1) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = vec4(textureSample.rgb * uColor, textureSample.a * vAlpha);\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n        fragColor       = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n    }\r\n}\r\n";
+}));
+// src/Renderer/Effects/SongEffect.js
+function toTextureSource(filename, buffer) {
+	if (typeof buffer === "string") return buffer;
+	const extMatch = filename.match(/\.([^.]+)$/);
+	const ext = extMatch ? extMatch[1].toLowerCase() : "";
+	if (ext === "tga") return buffer;
+	return URL.createObjectURL(new Blob([buffer], { type: "image/" + ext }));
+}
+function loadSharedTexture(gl, filename, onReady) {
+	if (_textureCache.has(filename)) {
+		onReady(_textureCache.get(filename));
+		return;
+	}
+	if (_pendingTextures.has(filename)) {
+		_pendingTextures.get(filename).push(onReady);
+		return;
+	}
+	const waiters = [onReady];
+	_pendingTextures.set(filename, waiters);
+	const failPending = () => {
+		if (_pendingTextures.get(filename) === waiters) _pendingTextures.delete(filename);
+		waiters.forEach((cb) => cb(null));
+	};
+	Client.getRawFile(filename, (buffer) => {
+		if (!buffer || !_program$13) {
+			failPending();
+			return;
+		}
+		const source = toTextureSource(filename, buffer);
+		WebGL_default.loadTexture(gl, source, (texture) => {
+			if (!_program$13) {
+				if (!gl.isContextLost || !gl.isContextLost()) gl.deleteTexture(texture);
+				failPending();
+				return;
+			}
+			_textureCache.set(filename, texture);
+			if (_pendingTextures.get(filename) === waiters) _pendingTextures.delete(filename);
+			waiters.forEach((cb) => cb(texture));
+		}, failPending);
+	}, failPending);
+}
+function getOrCreateBatch(key, texture, additive, isBmp, color) {
+	let batch = _batches.get(key);
+	if (!batch) {
+		batch = {
+			texture,
+			additive,
+			isBmp,
+			color,
+			data: new Float32Array(INITIAL_BATCH_FLOATS),
+			floatCount: 0
+		};
+		_batches.set(key, batch);
+	}
+	return batch;
+}
+var _program$13, _batchBuffer, _textureCache, _pendingTextures, _batches, INITIAL_BATCH_FLOATS, SongEffect;
+var init_SongEffect = __esmMin((() => {
+	init_WebGL();
+	init_Client();
+	init_SongEffectSim();
+	init_SongEffect$2();
+	init_SongEffect$1();
+	_program$13 = null;
+	_batchBuffer = null;
+	_textureCache = /* @__PURE__ */ new Map();
+	_pendingTextures = /* @__PURE__ */ new Map();
+	_batches = /* @__PURE__ */ new Map();
+	INITIAL_BATCH_FLOATS = 1764;
+	SongEffect = class {
+		/**
+		* @param {object} spec song effect specification
+		* @param {Array} position [x, y, z] in map cells
+		* @param {number} startTick
+		*/
+		constructor(spec, position, startTick) {
+			this.spec = spec;
+			this.position = position;
+			this.startTick = startTick;
+			this.texturePath = typeof spec.texture === "function" ? spec.texture() : spec.texture;
+			this.isBmp = this.texturePath.toLowerCase().endsWith(".bmp");
+			this.state = createSongState(spec);
+			this.vertexCount = songVertexCount(this.state);
+			this.vertices = new Float32Array(this.vertexCount * 6);
+			const color = spec.color || [
+				255,
+				255,
+				255
+			];
+			this.color = new Float32Array([
+				color[0] / 255,
+				color[1] / 255,
+				color[2] / 255
+			]);
+			this.additive = spec.blendMode !== "alpha";
+			this.batchKey = `${this.texturePath}|${this.additive ? 1 : 0}|${color[0]},${color[1]},${color[2]}`;
+			this.batch = null;
+			this.dirty = true;
+			this.texture = null;
+			this.freed = false;
+		}
+		init(gl) {
+			this.dirty = true;
+			loadSharedTexture(gl, this.texturePath, (texture) => {
+				if (this.freed || !texture) {
+					if (!texture) this.needCleanUp = true;
+					return;
+				}
+				this.texture = texture;
+				this.batch = getOrCreateBatch(this.batchKey, texture, this.additive, this.isBmp, this.color);
+				this.ready = true;
+			});
+		}
+		reset() {
+			this.ready = false;
+			this.needInit = true;
+			this.dirty = true;
+			this.texture = null;
+			this.batch = null;
+		}
+		free() {
+			this.freed = true;
+			this.ready = false;
+			this.texture = null;
+			this.batch = null;
+		}
+		render(gl, tick) {
+			if (!this.batch || !_program$13) return;
+			const frame = Math.max(0, Math.floor((tick - this.startTick) / PRIM_TICK_MS));
+			if (advanceSongState(this.state, frame) || this.dirty) {
+				buildSongGeometry(this.vertices, this.state, this.position);
+				this.dirty = false;
+			}
+			const batch = this.batch;
+			const needed = batch.floatCount + this.vertices.length;
+			if (needed > batch.data.length) {
+				const next = new Float32Array(Math.max(needed, batch.data.length * 2));
+				next.set(batch.data.subarray(0, batch.floatCount));
+				batch.data = next;
+			}
+			batch.data.set(this.vertices, batch.floatCount);
+			batch.floatCount = needed;
+		}
+		static init(gl) {
+			if (!_program$13) {
+				_program$13 = WebGL_default.createShaderProgram(gl, SongEffect_default$1, SongEffect_default);
+				_batchBuffer = gl.createBuffer();
+			}
+			this.ready = true;
+			this.renderBeforeEntities = false;
+		}
+		static free(gl) {
+			if (_program$13) {
+				gl.deleteProgram(_program$13);
+				_program$13 = null;
+			}
+			if (_batchBuffer) {
+				gl.deleteBuffer(_batchBuffer);
+				_batchBuffer = null;
+			}
+			_textureCache.forEach((texture) => gl.deleteTexture(texture));
+			_textureCache.clear();
+			_pendingTextures.clear();
+			_batches.clear();
+			this.ready = false;
+		}
+		static beforeRender(gl, modelView, projection, fog) {
+			const uniform = _program$13.uniform;
+			const attribute = _program$13.attribute;
+			_batches.forEach((batch) => {
+				batch.floatCount = 0;
+			});
+			gl.useProgram(_program$13);
+			gl.enable(gl.BLEND);
+			gl.enable(gl.DEPTH_TEST);
+			gl.depthMask(false);
+			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
+			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.uniform1i(uniform.uDiffuse, 0);
+			gl.uniform1i(uniform.uFogUse, fog.use && fog.exist);
+			gl.uniform1f(uniform.uFogNear, fog.near);
+			gl.uniform1f(uniform.uFogFar, fog.far);
+			gl.uniform3fv(uniform.uFogColor, fog.color);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _batchBuffer);
+			const strideBytes = 24;
+			gl.vertexAttribPointer(attribute.aPosition, 3, gl.FLOAT, false, strideBytes, 0);
+			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, strideBytes, 12);
+			gl.vertexAttribPointer(attribute.aAlpha, 1, gl.FLOAT, false, strideBytes, 20);
+			gl.enableVertexAttribArray(attribute.aPosition);
+			gl.enableVertexAttribArray(attribute.aTextureCoord);
+			gl.enableVertexAttribArray(attribute.aAlpha);
+		}
+		static afterRender(gl) {
+			if (!_program$13 || !_batchBuffer) return;
+			const uniform = _program$13.uniform;
+			const attribute = _program$13.attribute;
+			gl.bindBuffer(gl.ARRAY_BUFFER, _batchBuffer);
+			_batches.forEach((batch) => {
+				if (batch.floatCount === 0) return;
+				gl.bindTexture(gl.TEXTURE_2D, batch.texture);
+				gl.uniform1i(uniform.uKeyBlack, batch.isBmp ? 1 : 0);
+				gl.uniform3fv(uniform.uColor, batch.color);
+				gl.blendFunc(gl.SRC_ALPHA, batch.additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+				gl.bufferData(gl.ARRAY_BUFFER, batch.data.subarray(0, batch.floatCount), gl.DYNAMIC_DRAW);
+				gl.drawArrays(gl.TRIANGLES, 0, batch.floatCount / 6);
+			});
+			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+			gl.depthMask(true);
+			gl.disableVertexAttribArray(attribute.aPosition);
+			gl.disableVertexAttribArray(attribute.aTextureCoord);
+			gl.disableVertexAttribArray(attribute.aAlpha);
+		}
+	};
+}));
 // src/Renderer/Effects/Songs.js
-function AbyssEffects$1() {
-	return [FlatColorTile_default("abyss", {
-		r: 1,
-		g: 1,
-		b: 1,
-		a: .05
-	}), HoveringTexture("data/texture/effect/" + [
-		"·¹µåÁª½ºÅæ",
-		"¿»·Î¿ìÁª½ºÅæ",
-		"ºí·çÁª½ºÅæ"
-	][Math.round(Math.random() * 2)] + ".bmp", .5, 1)];
+function createSongEffect(spec) {
+	return function SongEffectProxy(position, startTick) {
+		return new SongEffect(spec, position, startTick);
+	};
 }
 function BragiSpellEffect(i) {
-	return HoveringTexture("data/texture/effect/spell_0" + BragiRandNumbers[i] + ".bmp", .5, .61, 2, {
-		r: .61,
-		g: .61,
-		b: 1
+	return createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		texture: "data/texture/effect/spell_0" + BragiRandNumbers[i] + ".bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
 	});
 }
-var DissonanceEffects$1, LullabyEffects$1, MrKimEffects$1, EtChaosEffects$1, DrumEffects$1, NibelungEffects$1, LokiEffects$1, SiegfiedEffects$1, WhistleEffects$1, SinEffects$1, BragiRandNumbers, BragiEffects, getBragiSpellNote$1, AppleEffects$1, UglyEffects$1, HummingEffects$1, ForgetEffects$1, FortuneEffects$1, ServiceEffects$1, GospelEffects$1, FogEffects$1, GravityEffects$1, EvillandEffects$1, Songs_default;
+var DissonanceEffects$1, LullabyEffects$1, MrKimEffects$1, EtChaosEffects$1, DrumEffects$1, NibelungEffects$1, LokiEffects$1, _abyssGems, AbyssEffects$1, SiegfiedEffects$1, WhistleEffects$1, SinEffects$1, BragiRandNumbers, BragiEffects, getBragiSpellNote$1, AppleEffects$1, UglyEffects$1, HummingEffects$1, ForgetEffects$1, FortuneEffects$1, ServiceEffects$1, GospelEffects$1, FogEffects$1, GravityEffects$1, EvillandEffects$1, Songs_default;
 var init_Songs = __esmMin((() => {
 	init_Tiles();
 	init_FlatColorTile();
-	DissonanceEffects$1 = [FlatColorTile_default("dissonance", {
-		r: 1,
-		g: 1,
-		b: 1,
-		a: .05
-	}), HoveringTexture("data/texture/effect/lens_w.bmp", .5, .7)];
-	LullabyEffects$1 = [FlatColorTile_default("lullaby", {
-		r: 237 / 255,
-		g: 158 / 255,
-		b: 1,
-		a: .05
-	}), HoveringTexture("data/texture/effect/zz.bmp", .5, .7)];
-	MrKimEffects$1 = [FlatColorTile_default("mrkim", {
-		r: 252 / 255,
-		g: 199 / 255,
-		b: 199 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/pocket.bmp", .5, .7)];
-	EtChaosEffects$1 = [FlatColorTile_default("etchaos", {
-		r: 128 / 255,
-		g: 1,
-		b: 194 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/lens_g.bmp", .5, .7)];
-	DrumEffects$1 = [FlatColorTile_default("drum", {
-		r: 237 / 255,
-		g: 101 / 255,
-		b: 252 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/melody_b.bmp", .5, .7)];
-	NibelungEffects$1 = [FlatColorTile_default("nibelung", {
-		r: 28 / 255,
-		g: 236 / 255,
-		b: 1,
-		a: .05
-	}), HoveringTexture("data/texture/effect/twirl.bmp", .5, .7)];
-	LokiEffects$1 = [FlatColorTile_default("loki", {
-		r: 220 / 255,
-		g: 101 / 255,
-		b: 252 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/safeline.bmp", .5, .7)];
-	SiegfiedEffects$1 = [FlatColorTile_default("siegfried", {
-		r: 72 / 255,
-		g: 59 / 255,
-		b: 1,
-		a: .05
-	}), HoveringTexture("data/texture/effect/lens_b.bmp", .5, .7)];
-	WhistleEffects$1 = [FlatColorTile_default("whislte", {
-		r: 1,
-		g: 192 / 255,
-		b: 203 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/melody_b.bmp", .5, .7)];
-	SinEffects$1 = [FlatColorTile_default("sinsun", {
-		r: 1,
-		g: .8,
-		b: .85,
-		a: .4
-	}), HoveringTexture("data/texture/effect/lens_r.bmp", .5, .7)];
+	init_SongEffect();
+	DissonanceEffects$1 = [createSongEffect({
+		mode: "color_plane",
+		kind: 0,
+		texture: "data/texture/effect/ring_blue.tga",
+		color: [
+			255,
+			255,
+			255
+		],
+		blendMode: "additive"
+	})];
+	LullabyEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 5,
+		texture: "data/texture/effect/zz.bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
+	})];
+	MrKimEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		texture: "data/texture/effect/pocket.bmp",
+		color: [
+			200,
+			200,
+			100
+		],
+		blendMode: "additive"
+	})];
+	EtChaosEffects$1 = [createSongEffect({
+		mode: "textured_glow",
+		texture: "data/texture/effect/twirl.bmp",
+		color: [
+			255,
+			255,
+			170
+		],
+		blendMode: "additive"
+	})];
+	DrumEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		texture: () => Math.random() < .5 ? "data/texture/effect/melody_a.bmp" : "data/texture/effect/melody_b.bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
+	})];
+	NibelungEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		spin: true,
+		texture: "data/texture/effect/twirl.bmp",
+		color: [
+			255,
+			255,
+			255
+		],
+		blendMode: "additive"
+	})];
+	LokiEffects$1 = [createSongEffect({
+		mode: "bottom_out",
+		count: 2,
+		texture: "data/texture/effect/safeline.bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
+	})];
+	_abyssGems = [
+		"·¹µåÁª½ºÅæ",
+		"ºí·çÁª½ºÅæ",
+		"¿»·Î¿ìÁª½ºÅæ"
+	];
+	AbyssEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		texture: () => "data/texture/effect/" + _abyssGems[Math.floor(Math.random() * _abyssGems.length)] + ".bmp",
+		color: [
+			255,
+			255,
+			255
+		],
+		blendMode: "alpha"
+	})];
+	SiegfiedEffects$1 = [createSongEffect({
+		mode: "textured_glow",
+		texture: "data/texture/effect/twirl.bmp",
+		color: [
+			100,
+			100,
+			255
+		],
+		blendMode: "additive"
+	})];
+	WhistleEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		texture: "data/texture/effect/melody_b.bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
+	})];
+	SinEffects$1 = [createSongEffect({
+		mode: "color_plane",
+		kind: 1,
+		texture: "data/texture/effect/ring_red.tga",
+		color: [
+			255,
+			155,
+			155
+		],
+		blendMode: "alpha"
+	})];
 	BragiRandNumbers = new Array(24);
-	for (let i = 0; i < BragiRandNumbers.length; ++i) BragiRandNumbers[i] = Math.round(Math.random() * 7) + 1;
+	for (let i = 0; i < BragiRandNumbers.length; ++i) BragiRandNumbers[i] = Math.floor(Math.random() * 8) + 1;
 	BragiEffects = Array.from({ length: 24 }, (v, i) => BragiSpellEffect(i));
 	getBragiSpellNote$1 = (function() {
 		let i = 0;
@@ -263783,42 +268935,72 @@ var init_Songs = __esmMin((() => {
 			return BragiEffects[i++];
 		};
 	})();
-	AppleEffects$1 = [FlatColorTile_default("apple", {
-		r: 1,
-		g: 1,
-		b: 0,
-		a: .05
-	}), HoveringTexture("data/texture/effect/idun_apple.bmp", 1, .7)];
-	UglyEffects$1 = [FlatColorTile_default("ugly", {
-		r: 1,
-		g: 1,
-		b: 1,
-		a: .05
-	}), HoveringTexture("data/texture/effect/lens_w.bmp", .5, .7)];
-	HummingEffects$1 = [FlatColorTile_default("humming", {
-		r: 230 / 255,
-		g: 209 / 255,
-		b: 209 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/melody_a.bmp", .5, .7)];
-	ForgetEffects$1 = [FlatColorTile_default("humming", {
-		r: 28 / 255,
-		g: 1,
-		b: 115 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/lens_g.bmp", .5, .7)];
-	FortuneEffects$1 = [FlatColorTile_default("fortune", {
-		r: 252 / 255,
-		g: 111 / 255,
-		b: 101 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/heart_2.bmp", .5, .7)];
-	ServiceEffects$1 = [FlatColorTile_default("service", {
-		r: 1,
-		g: 128 / 255,
-		b: 183 / 255,
-		a: .05
-	}), HoveringTexture("data/texture/effect/safeline.bmp", .5, .7)];
+	AppleEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 8,
+		texture: "data/texture/effect/idun_apple.bmp",
+		color: [
+			255,
+			255,
+			255
+		],
+		blendMode: "alpha"
+	})];
+	UglyEffects$1 = [createSongEffect({
+		mode: "color_plane",
+		kind: 0,
+		texture: "data/texture/effect/ring_red.tga",
+		color: [
+			255,
+			255,
+			255
+		],
+		blendMode: "additive"
+	})];
+	HummingEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 3,
+		texture: "data/texture/effect/melody_a.bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
+	})];
+	ForgetEffects$1 = [createSongEffect({
+		mode: "color_plane",
+		kind: 2,
+		texture: "data/texture/effect/magic_green.tga",
+		color: [
+			155,
+			255,
+			155
+		],
+		blendMode: "alpha"
+	})];
+	FortuneEffects$1 = [createSongEffect({
+		mode: "bottom",
+		distance: 15,
+		texture: "data/texture/effect/kiss.bmp",
+		color: [
+			130,
+			130,
+			250
+		],
+		blendMode: "additive"
+	})];
+	ServiceEffects$1 = [createSongEffect({
+		mode: "color_plane",
+		kind: 4,
+		texture: "data/texture/effect/safeline.bmp",
+		color: [
+			255,
+			150,
+			150
+		],
+		blendMode: "additive"
+	})];
 	GospelEffects$1 = [FlatColorTile_default("gospel", {
 		r: 1,
 		g: 1,
@@ -264228,7 +269410,7 @@ var init_LockOnTarget$2 = __esmMin((() => {
 // src/Renderer/Effects/LockOnTarget.fs?raw
 var LockOnTarget_default;
 var init_LockOnTarget$1 = __esmMin((() => {
-	LockOnTarget_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform float uColor;\r\nout vec4 fragColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    fragColor     = textureSample;\r\n    fragColor.gb *= uColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	LockOnTarget_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform float uColor;\r\nout vec4 fragColor;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    fragColor     = textureSample;\r\n    fragColor.gb *= uColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/LockOnTarget.js
 var _texture$5, _program$12, _buffer$4, mat4$7, _matrix$2, LockOnTarget;
@@ -264323,7 +269505,7 @@ var init_LockOnTarget = __esmMin((() => {
 					const ctx = this.getContext("2d");
 					ctx.save();
 					ctx.translate(this.width / 2, this.height / 2);
-					ctx.rotate(45 / 180 * Math.PI);
+					ctx.rotate(.25 * Math.PI);
 					ctx.translate(-this.width / 2, -this.height / 2);
 					ctx.drawImage(this, 0, 0);
 					ctx.restore();
@@ -264440,7 +269622,7 @@ var init_MagicRing$2 = __esmMin((() => {
 // src/Renderer/Effects/MagicRing.fs?raw
 var MagicRing_default;
 var init_MagicRing$1 = __esmMin((() => {
-	MagicRing_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (textureSample.r < 0.5 || textureSample.g < 0.5 || textureSample.b < 0.5) {\r\n        discard;\r\n    }\r\n    textureSample.a = 0.7;\r\n    fragColor = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	MagicRing_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (textureSample.r < 0.5 || textureSample.g < 0.5 || textureSample.b < 0.5) {\r\n        discard;\r\n    }\r\n    textureSample.a = 0.7;\r\n    fragColor = textureSample;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/MagicRing.js
 /**
@@ -264736,7 +269918,7 @@ var init_MagicTarget$2 = __esmMin((() => {
 // src/Renderer/Effects/MagicTarget.fs?raw
 var MagicTarget_default;
 var init_MagicTarget$1 = __esmMin((() => {
-	MagicTarget_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform float uAlpha;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (textureSample.r < 0.1 || textureSample.g < 0.1 || textureSample.b < 0.1) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = vec4(textureSample.rgb, textureSample.a * uAlpha);\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	MagicTarget_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform float uAlpha;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (textureSample.r < 0.1 || textureSample.g < 0.1 || textureSample.b < 0.1) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = vec4(textureSample.rgb, textureSample.a * uAlpha);\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/MagicTarget.js
 var _texture$4, _program$10, mat4$5, MagicTarget;
@@ -264795,7 +269977,7 @@ var init_MagicTarget = __esmMin((() => {
 			this.needCleanUp = this.endTick < tick;
 			if (!this.vertCount) return;
 			const attribute = _program$10.attribute;
-			const angle = spinAngle(Math.max(0, Math.floor((tick - this.startTick) / PRIM_TICK_MS)), this.size);
+			const angle = spinAngle(Math.max(0, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1)), this.size);
 			mat4$5.identity(this.matrix);
 			mat4$5.rotateZ(this.matrix, this.matrix, angle);
 			gl.uniformMatrix4fv(_program$10.uniform.uRotationMat, false, this.matrix);
@@ -264880,7 +270062,7 @@ var init_PropertyGround$2 = __esmMin((() => {
 // src/Renderer/Effects/PropertyGround.fs?raw
 var PropertyGround_default;
 var init_PropertyGround$1 = __esmMin((() => {
-	PropertyGround_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 texture = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (texture.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (texture.r < 0.5 || texture.g < 0.5 || texture.b < 0.5) {\r\n        discard;\r\n    }\r\n    texture.a = 0.42;\r\n    fragColor = texture;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep( uFogNear, uFogFar, depth );\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	PropertyGround_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    vec4 texture = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (texture.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (texture.r < 0.5 || texture.g < 0.5 || texture.b < 0.5) {\r\n        discard;\r\n    }\r\n    texture.a = 0.42;\r\n    fragColor = texture;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
 }));
 // src/Renderer/Effects/PropertyGround.js
 /**
@@ -265094,15 +270276,34 @@ var init_SpiderWeb = __esmMin((() => {
 // src/Renderer/Effects/SpiritSphere.vs?raw
 var SpiritSphere_default$1;
 var init_SpiritSphere$2 = __esmMin((() => {
-	SpiritSphere_default$1 = "#version 300 es\r\n#pragma vscode_glsllint_stage : vert\r\nprecision highp float;\r\n\r\nin vec2 aPosition;\r\nin vec2 aTextureCoord;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uTextureRotMat;\r\nuniform mat4 uRotationMat;\r\n\r\nuniform float uCameraZoom;\r\n\r\nuniform vec3 uPosition;\r\nuniform float uSize;\r\nuniform float uZIndex;\r\n\r\nvoid main(void) {\r\n\r\n    vec4 position  = vec4(uPosition.x + 0.5, -uPosition.z - 2.0, uPosition.y + 0.5, 1.0);\r\n    \r\n    vec4 pos2      = vec4(aPosition.x * uSize, 0.0, aPosition.y * uSize, 0.0) * uTextureRotMat;\r\n    pos2.x        += 1.0;\r\n    position      += pos2 * uRotationMat;\r\n\r\n    gl_Position    = uProjectionMat * uModelViewMat * position;\r\n    gl_Position.z -= uZIndex / max(uCameraZoom, 1.0);\r\n\r\n    vTextureCoord  = aTextureCoord;\r\n}";
+	SpiritSphere_default$1 = "#version 300 es\r\n#pragma vscode_glsllint_stage : vert\r\nprecision highp float;\r\n\r\nin vec2 aPosition;\r\nin vec2 aTextureCoord;\r\nin vec4 aPosSize;\r\nin vec4 aColor;\r\nin vec2 aExtra;\r\n\r\nout vec2 vTextureCoord;\r\nout vec4 vColor;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uTextureRotMats[5];\r\nuniform mat4 uRotationMats[5];\r\n\r\nuniform float uCameraZoom;\r\n\r\nvoid main(void) {\r\n    int idx = int(aExtra.y);\r\n    float size = aPosSize.w;\r\n\r\n    vec4 position  = vec4(aPosSize.x + 0.5, -aPosSize.z - 2.0, aPosSize.y + 0.5, 1.0);\r\n\r\n    vec4 pos2      = vec4(aPosition.x * size, 0.0, aPosition.y * size, 0.0) * uTextureRotMats[idx];\r\n    pos2.x        += 1.0;\r\n    position      += pos2 * uRotationMats[idx];\r\n\r\n    gl_Position    = uProjectionMat * uModelViewMat * position;\r\n    gl_Position.z -= aExtra.x / max(uCameraZoom, 1.0);\r\n\r\n    vTextureCoord  = aTextureCoord;\r\n    vColor         = aColor;\r\n}";
 }));
 // src/Renderer/Effects/SpiritSphere.fs?raw
 var SpiritSphere_default;
 var init_SpiritSphere$1 = __esmMin((() => {
-	SpiritSphere_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;    \r\n\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\n\r\nuniform vec4 uColor;\r\nuniform sampler2D uDiffuse;\r\nfloat tmp;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    \r\n    textureSample *= uColor;\r\n    \r\n    /*if (texture.r < 0.1 && texture.g < 0.1 && texture.b < 0.1) {\r\n        discard;\r\n    }*/\r\n    \r\n    fragColor = textureSample;\r\n\r\n}";
+	SpiritSphere_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec4 vColor;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nfloat tmp;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    textureSample *= vColor;\r\n\r\n    /*if (texture.r < 0.1 && texture.g < 0.1 && texture.b < 0.1) {\r\n        discard;\r\n    }*/\r\n\r\n    fragColor = textureSample;\r\n\r\n}";
 }));
 // src/Renderer/Effects/SpiritSphere.js
-var _texture$3, _program$8, _buffer$1, mat4$3, _rotationMatrices$1, SpiritSphere;
+function pushSphereQuad$1(pos, size, r, g, b, a, zIndex, rotIdx) {
+	if ((_batchCount$1 + 1) * INSTANCE_FLOATS$1 > _instanceData$1.length) {
+		const next = new Float32Array(_instanceData$1.length * 2);
+		next.set(_instanceData$1);
+		_instanceData$1 = next;
+	}
+	let o = _batchCount$1 * INSTANCE_FLOATS$1;
+	_instanceData$1[o++] = pos[0];
+	_instanceData$1[o++] = pos[1];
+	_instanceData$1[o++] = pos[2];
+	_instanceData$1[o++] = size;
+	_instanceData$1[o++] = r;
+	_instanceData$1[o++] = g;
+	_instanceData$1[o++] = b;
+	_instanceData$1[o++] = a;
+	_instanceData$1[o++] = zIndex;
+	_instanceData$1[o] = rotIdx;
+	_batchCount$1++;
+}
+var _texture$3, _program$8, _buffer$1, INSTANCE_FLOATS$1, INSTANCE_STRIDE$1, _instanceBuffer$1, _instanceData$1, _batchCount$1, _texRotFlat$1, _posRotFlat$1, mat4$3, _rotationMatrices$1, _textureMatrix$1, SpiritSphere;
 var init_SpiritSphere = __esmMin((() => {
 	init_WebGL();
 	init_Texture();
@@ -265113,6 +270314,13 @@ var init_SpiritSphere = __esmMin((() => {
 	init_SpriteRenderer();
 	init_SpiritSphere$2();
 	init_SpiritSphere$1();
+	INSTANCE_FLOATS$1 = 10;
+	INSTANCE_STRIDE$1 = 40;
+	_instanceBuffer$1 = null;
+	_instanceData$1 = new Float32Array(256 * INSTANCE_FLOATS$1);
+	_batchCount$1 = 0;
+	_texRotFlat$1 = /* @__PURE__ */ new Float32Array(80);
+	_posRotFlat$1 = /* @__PURE__ */ new Float32Array(80);
 	mat4$3 = gl_matrix_default.mat4;
 	_rotationMatrices$1 = (function() {
 		const matrices = [];
@@ -265122,7 +270330,7 @@ var init_SpiritSphere = __esmMin((() => {
 		});
 		return matrices;
 	})();
-	mat4$3.create();
+	_textureMatrix$1 = mat4$3.create();
 	SpiritSphere = class SpiritSphere {
 		constructor(entity, num, isCoin) {
 			this.position = entity.position;
@@ -265139,6 +270347,7 @@ var init_SpiritSphere = __esmMin((() => {
 		static init(gl) {
 			_program$8 = WebGL_default.createShaderProgram(gl, SpiritSphere_default$1, SpiritSphere_default);
 			_buffer$1 = gl.createBuffer();
+			_instanceBuffer$1 = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$1);
 			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
 				-1,
@@ -265194,28 +270403,41 @@ var init_SpiritSphere = __esmMin((() => {
 				gl.deleteProgram(_program$8);
 				_program$8 = null;
 			}
-			if (_buffer$1) gl.deleteBuffer(_buffer$1);
+			if (_buffer$1) {
+				gl.deleteBuffer(_buffer$1);
+				_buffer$1 = null;
+			}
+			if (_instanceBuffer$1) {
+				gl.deleteBuffer(_instanceBuffer$1);
+				_instanceBuffer$1 = null;
+			}
 			this.ready = false;
 		}
 		static beforeRender(gl, modelView, projection, fog, tick) {
 			const uniform = _program$8.uniform;
 			const attribute = _program$8.attribute;
 			gl.useProgram(_program$8);
+			_batchCount$1 = 0;
 			let _matrix, offset;
 			for (let i = 0, _len = _rotationMatrices$1.length; i < _len; i++) {
 				const vcRad = (Camera.angle[0] - 90) * Math.PI / 180;
 				const hcRad = Camera.angle[1] * Math.PI / 180;
 				offset = i * 2 * Math.PI / _rotationMatrices$1.length;
 				const rotRad = offset - tick / 64 / 180 * Math.PI;
-				const textureMatrix = mat4$3.create();
-				mat4$3.rotateX(_rotationMatrices$1[i].texMat, textureMatrix, vcRad);
+				mat4$3.identity(_textureMatrix$1);
+				mat4$3.rotateX(_rotationMatrices$1[i].texMat, _textureMatrix$1, vcRad);
 				mat4$3.rotateY(_rotationMatrices$1[i].texMat, _rotationMatrices$1[i].texMat, hcRad - rotRad);
 				_matrix = _rotationMatrices$1[i].posMat;
 				mat4$3.identity(_matrix);
 				mat4$3.rotateY(_matrix, _matrix, rotRad);
+				_texRotFlat$1.set(_rotationMatrices$1[i].texMat, i * 16);
+				_posRotFlat$1.set(_matrix, i * 16);
 			}
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.uniformMatrix4fv(uniform["uTextureRotMats[0]"], false, _texRotFlat$1);
+			gl.uniformMatrix4fv(uniform["uRotationMats[0]"], false, _posRotFlat$1);
+			gl.uniform1f(uniform.uCameraZoom, Camera.zoom);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.bindTexture(gl.TEXTURE_2D, _texture$3);
 			gl.uniform1i(uniform.uDiffuse, 0);
@@ -265224,107 +270446,70 @@ var init_SpiritSphere = __esmMin((() => {
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$1);
 			gl.vertexAttribPointer(attribute.aPosition, 2, gl.FLOAT, false, 16, 0);
 			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 16, 8);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer$1);
+			if (attribute.aPosSize !== void 0) {
+				gl.enableVertexAttribArray(attribute.aPosSize);
+				gl.vertexAttribPointer(attribute.aPosSize, 4, gl.FLOAT, false, INSTANCE_STRIDE$1, 0);
+				gl.vertexAttribDivisor(attribute.aPosSize, 1);
+			}
+			if (attribute.aColor !== void 0) {
+				gl.enableVertexAttribArray(attribute.aColor);
+				gl.vertexAttribPointer(attribute.aColor, 4, gl.FLOAT, false, INSTANCE_STRIDE$1, 16);
+				gl.vertexAttribDivisor(attribute.aColor, 1);
+			}
+			if (attribute.aExtra !== void 0) {
+				gl.enableVertexAttribArray(attribute.aExtra);
+				gl.vertexAttribPointer(attribute.aExtra, 2, gl.FLOAT, false, INSTANCE_STRIDE$1, 32);
+				gl.vertexAttribDivisor(attribute.aExtra, 1);
+			}
 		}
 		render(gl, tick) {
-			const uniform = _program$8.uniform;
-			gl.uniform3fv(uniform.uPosition, this.position);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer$1);
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-			gl.uniform1f(uniform.uCameraZoom, Camera.zoom);
-			SpriteRenderer.runWithDepth(true, false, false, () => {
-				let _matrix;
-				for (let i = this.num; i > 0; i--) {
-					_matrix = _rotationMatrices$1[i % _rotationMatrices$1.length];
-					gl.uniformMatrix4fv(uniform.uTextureRotMat, false, _matrix.texMat);
-					gl.uniformMatrix4fv(uniform.uRotationMat, false, _matrix.posMat);
-					if (i > 10) {
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .3);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								.9,
-								.4,
-								.2 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .55);
-							gl.uniform4fv(uniform.uColor, [
-								0,
-								0,
-								1,
-								.2 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, 0);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-					} else if (i > 5) {
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .2);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								.9,
-								.4,
-								.4 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .35);
-							gl.uniform4fv(uniform.uColor, [
-								0,
-								0,
-								1,
-								.6 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, .01);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-					} else {
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .1);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								.9,
-								.4,
-								.6 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .25);
-							gl.uniform4fv(uniform.uColor, [
-								0,
-								0,
-								1,
-								1 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, .02);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .05);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								1,
-								.7,
-								1 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .15);
-							gl.uniform4fv(uniform.uColor, [
-								.8,
-								.8,
-								1,
-								1 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, .03);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-					}
+			const alpha = this.initialAlpha;
+			const pos = this.position;
+			for (let i = this.num; i > 0; i--) {
+				const rotIdx = i % _rotationMatrices$1.length;
+				if (i > 10) {
+					if (this.isCoin) pushSphereQuad$1(pos, .3, 1, .9, .4, .2 * alpha, 0, rotIdx);
+					else pushSphereQuad$1(pos, .55, 0, 0, 1, .2 * alpha, 0, rotIdx);
+				} else if (i > 5) {
+					if (this.isCoin) pushSphereQuad$1(pos, .2, 1, .9, .4, .4 * alpha, .01, rotIdx);
+					else pushSphereQuad$1(pos, .35, 0, 0, 1, .6 * alpha, .01, rotIdx);
+				} else if (this.isCoin) {
+					pushSphereQuad$1(pos, .1, 1, .9, .4, .6 * alpha, .02, rotIdx);
+					pushSphereQuad$1(pos, .05, 1, 1, .7, 1 * alpha, .03, rotIdx);
+				} else {
+					pushSphereQuad$1(pos, .25, 0, 0, 1, 1 * alpha, .02, rotIdx);
+					pushSphereQuad$1(pos, .15, .8, .8, 1, 1 * alpha, .03, rotIdx);
 				}
-			});
+			}
 			if (this.initialAlpha < 1) this.initialAlpha = Math.min(this.initialAlpha + .005, 1);
 		}
 		static afterRender(gl) {
+			if (_batchCount$1 > 0) {
+				gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer$1);
+				gl.bufferData(gl.ARRAY_BUFFER, _instanceData$1.subarray(0, _batchCount$1 * INSTANCE_FLOATS$1), gl.DYNAMIC_DRAW);
+				gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+				SpriteRenderer.runWithDepth(true, false, false, () => {
+					gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, _batchCount$1);
+				});
+				_batchCount$1 = 0;
+			}
+			const attribute = _program$8.attribute;
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-			gl.disableVertexAttribArray(_program$8.attribute.aPosition);
-			gl.disableVertexAttribArray(_program$8.attribute.aTextureCoord);
+			gl.disableVertexAttribArray(attribute.aPosition);
+			gl.disableVertexAttribArray(attribute.aTextureCoord);
+			if (attribute.aPosSize !== void 0) {
+				gl.vertexAttribDivisor(attribute.aPosSize, 0);
+				gl.disableVertexAttribArray(attribute.aPosSize);
+			}
+			if (attribute.aColor !== void 0) {
+				gl.vertexAttribDivisor(attribute.aColor, 0);
+				gl.disableVertexAttribArray(attribute.aColor);
+			}
+			if (attribute.aExtra !== void 0) {
+				gl.vertexAttribDivisor(attribute.aExtra, 0);
+				gl.disableVertexAttribArray(attribute.aExtra);
+			}
 		}
 	};
 	SpiritSphere.renderBeforeEntities = false;
@@ -265356,7 +270541,7 @@ function startCasterStrobe(entity) {
 		entity.recalculateBlendingColor();
 	};
 	entity.animations.add((tick) => {
-		const frame = Math.floor(tick / PRIM_TICK_MS);
+		const frame = Math.floor(tick / PRIM_TICK_MS$1);
 		const poisoned = (entity._healthState & StatusState_default.HealthState.POISON) !== 0;
 		const done = frame > STROBE.last && (poisoned || casterStrobeShade(frame) >= 1);
 		setShade(done ? 1 : casterStrobeShade(frame));
@@ -265789,7 +270974,7 @@ var init_CastCone = __esmMin((() => {
 			this.startTick = startTick || 0;
 			this.pulse = !!options.pulse;
 			this.frames = coneFrames(castTime, this.pulse ? 100 : 120);
-			this.endTick = this.startTick + this.frames * PRIM_TICK_MS;
+			this.endTick = this.startTick + this.frames * PRIM_TICK_MS$1;
 			this.variant = VARIANTS[options.variant] || VARIANTS[0];
 			this.ground = !!options.ground;
 			this.cone = new Float32Array(CONE_VERTICES * 5);
@@ -265842,7 +271027,7 @@ var init_CastCone = __esmMin((() => {
 				this.needCleanUp = true;
 				return;
 			}
-			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS) + 1);
+			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1) + 1);
 			const self = this;
 			SpriteRenderer.runWithDepth(true, false, false, function() {
 				const texture = _textures$4.get(bubbleName(bubbleFrame(t)));
@@ -266137,7 +271322,7 @@ var init_CastCircle = __esmMin((() => {
 			this.position = position;
 			this.startTick = startTick || 0;
 			this.frames = circleFrames(castTime);
-			this.endTick = this.startTick + this.frames * PRIM_TICK_MS;
+			this.endTick = this.startTick + this.frames * PRIM_TICK_MS$1;
 			this.texture = texture;
 			this.vertices = new Float32Array(CIRCLE_VERTICES * 5);
 			this.tinted = mode in TINT_MODES;
@@ -266170,7 +271355,7 @@ var init_CastCircle = __esmMin((() => {
 			}
 			const texture = _textures$3.get(this.texture);
 			if (!texture) return;
-			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS) + 1);
+			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1) + 1);
 			const starts = buildCircle(this.vertices, t, this.position, this.tinted);
 			const attribute = _program$6.attribute;
 			const self = this;
@@ -266669,7 +271854,7 @@ var init_CastRing = __esmMin((() => {
 			this.position = position;
 			this.startTick = startTick || 0;
 			this.frames = ringFrames(castTime);
-			this.endTick = this.startTick + this.frames * PRIM_TICK_MS;
+			this.endTick = this.startTick + this.frames * PRIM_TICK_MS$1;
 			this.texture = texture;
 			this.ticks = 0;
 			this.rings = SIZES.map((size, i) => ({
@@ -266697,7 +271882,7 @@ var init_CastRing = __esmMin((() => {
 				this.needCleanUp = true;
 				return;
 			}
-			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS) + 1);
+			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1) + 1);
 			while (this.ticks < t) {
 				for (const ring of this.rings) stepRing(ring.sim);
 				this.ticks++;
@@ -266899,7 +272084,7 @@ function primEffect(file, life, at) {
 		sharedTexture: true,
 		alphaMax: 1,
 		attachedEntity: true,
-		duration: life * PRIM_TICK_MS,
+		duration: life * PRIM_TICK_MS$1,
 		zIndex: 10,
 		track(age) {
 			const p = at(age);
@@ -266945,7 +272130,7 @@ var init_EndureEffect = __esmMin((() => {
 					Inst: {
 						effectID: 11,
 						duplicateID: i + 1,
-						startTick: Params.Inst.startTick + streak.spawn * PRIM_TICK_MS
+						startTick: Params.Inst.startTick + streak.spawn * PRIM_TICK_MS$1
 					},
 					Init: Params.Init
 				});
@@ -267283,7 +272468,7 @@ var init_BoltRainSim = __esmMin((() => {
 		width: 10,
 		segments: 10,
 		alpha: 0,
-		alphaSpeed: 254 / 10,
+		alphaSpeed: 25.4,
 		fadeOutFrame: 20
 	};
 	SPARK = {
@@ -267344,7 +272529,7 @@ var init_BoltRain = __esmMin((() => {
 			this.sparks = onSpark ? planSparks(this.bolts, random) : [];
 			this.nextSpark = 0;
 			this.onSpark = onSpark;
-			this.endTick = this.startTick + BOLT.effectLife * PRIM_TICK_MS;
+			this.endTick = this.startTick + BOLT.effectLife * PRIM_TICK_MS$1;
 			this.boltVertices = /* @__PURE__ */ new Float32Array(60);
 			this.ringVertices = new Float32Array(RING_VERTICES * 5);
 			this.color = new Float32Array([
@@ -267383,11 +272568,11 @@ var init_BoltRain = __esmMin((() => {
 				this.needCleanUp = true;
 				return;
 			}
-			const frame = Math.min(BOLT.effectLife, Math.floor((tick - this.startTick) / PRIM_TICK_MS));
+			const frame = Math.min(BOLT.effectLife, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1));
 			const self = this;
 			while (this.nextSpark < this.sparks.length && this.sparks[this.nextSpark].tick <= frame) {
 				const spark = this.sparks[this.nextSpark++];
-				this.onSpark(spark, this.startTick + spark.tick * PRIM_TICK_MS);
+				this.onSpark(spark, this.startTick + spark.tick * PRIM_TICK_MS$1);
 			}
 			SpriteRenderer.runWithDepth(true, false, false, function() {
 				gl.bindBuffer(gl.ARRAY_BUFFER, self.buffer);
@@ -267654,7 +272839,7 @@ var init_IceSpikes = __esmMin((() => {
 			this.position = position;
 			this.startTick = startTick || 0;
 			this.spikes = spikes;
-			this.endTick = this.startTick + life * PRIM_TICK_MS;
+			this.endTick = this.startTick + life * PRIM_TICK_MS$1;
 			this.vertices = /* @__PURE__ */ new Float32Array(60);
 			this.color = new Float32Array([
 				1,
@@ -267694,7 +272879,7 @@ var init_IceSpikes = __esmMin((() => {
 				return;
 			}
 			if (!_texture$2) return;
-			const frame = Math.floor((tick - this.startTick) / PRIM_TICK_MS);
+			const frame = Math.floor((tick - this.startTick) / PRIM_TICK_MS$1);
 			const attribute = _program$3.attribute;
 			const self = this;
 			SpriteRenderer.runWithDepth(true, false, false, function() {
@@ -267852,7 +273037,7 @@ function soulTrailEffect(soul, dir, distance, i, rise = 0) {
 		spriteName: "particle1",
 		alphaMax: 1,
 		attachedEntity: false,
-		duration: SOUL.life * PRIM_TICK_MS,
+		duration: SOUL.life * PRIM_TICK_MS$1,
 		zIndex: 1,
 		wav: i === 0 ? "effect/ef_soulstrike" : void 0,
 		track(age) {
@@ -267922,7 +273107,7 @@ var init_SoulStrikeEffect = __esmMin((() => {
 					Inst: {
 						effectID: 15,
 						duplicateID: s * SOUL.trail + i,
-						startTick: Params.Inst.startTick + soul.spawn * PRIM_TICK_MS
+						startTick: Params.Inst.startTick + soul.spawn * PRIM_TICK_MS$1
 					},
 					Init: Params.Init
 				});
@@ -268076,7 +273261,7 @@ var init_CastFunnel = __esmMin((() => {
 			this.position = position;
 			this.startTick = startTick || 0;
 			this.frames = Math.max(1, Math.floor(frames));
-			this.endTick = this.startTick + this.frames * PRIM_TICK_MS;
+			this.endTick = this.startTick + this.frames * PRIM_TICK_MS$1;
 			this.texture = texture;
 			this.vertices = /* @__PURE__ */ new Float32Array(2400);
 			this.color = new Float32Array([
@@ -268106,7 +273291,7 @@ var init_CastFunnel = __esmMin((() => {
 			}
 			const texture = _textures.get(this.texture);
 			if (!texture) return;
-			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS) + 1);
+			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1) + 1);
 			const alpha = funnelAlpha(t);
 			if (alpha <= 0) return;
 			const count = buildFunnel(this.vertices, t, this.position);
@@ -268184,7 +273369,7 @@ function colorAt(schedule, age) {
 function recoverColor(entity, color) {
 	if (!entity.animations || !entity._flashColor) return;
 	entity.animations.add((tick) => {
-		const steps = Math.floor(tick / PRIM_TICK_MS);
+		const steps = Math.floor(tick / PRIM_TICK_MS$1);
 		let done = true;
 		for (let i = 0; i < 3; i++) {
 			const c = Math.min(255, color[i] + 8 * steps);
@@ -268308,7 +273493,7 @@ var init_CasterMarks = __esmMin((() => {
 				return;
 			}
 			if (tick < this.startTick) return;
-			const age = Math.floor((tick - this.startTick) / PRIM_TICK_MS);
+			const age = Math.floor((tick - this.startTick) / PRIM_TICK_MS$1);
 			if (age >= this.frames) {
 				this.needCleanUp = true;
 				return;
@@ -268537,7 +273722,7 @@ var init_RotateLine = __esmMin((() => {
 			this.position = position;
 			this.startTick = startTick || 0;
 			this.frames = rotateLineFrames(castTime);
-			this.endTick = this.startTick + this.frames * PRIM_TICK_MS;
+			this.endTick = this.startTick + this.frames * PRIM_TICK_MS$1;
 			this.look = LOOKS[effectId] || LOOKS[986];
 			this.lines = createLines(effectId);
 			this.age = 0;
@@ -268634,7 +273819,7 @@ var init_RotateLine = __esmMin((() => {
 				this.needCleanUp = true;
 				return;
 			}
-			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS) + 1);
+			const t = Math.min(this.frames, Math.floor((tick - this.startTick) / PRIM_TICK_MS$1) + 1);
 			while (this.age < t) {
 				stepLines(this.lines, this.age);
 				this.age++;
@@ -268709,15 +273894,34 @@ var init_RotateLine = __esmMin((() => {
 // src/Renderer/Effects/WarlockSphere.vs?raw
 var WarlockSphere_default$1;
 var init_WarlockSphere$2 = __esmMin((() => {
-	WarlockSphere_default$1 = "#version 300 es\r\n#pragma vscode_glsllint_stage : vert\r\nprecision highp float;\r\n\r\nin vec2 aPosition;\r\nin vec2 aTextureCoord;\r\n\r\nout vec2 vTextureCoord;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uTextureRotMat;\r\nuniform mat4 uRotationMat;\r\n\r\nuniform float uCameraZoom;\r\n\r\nuniform vec3 uPosition;\r\nuniform float uSize;\r\nuniform float uZIndex;\r\n\r\nvoid main(void) {\r\n\r\n    vec4 position  = vec4(uPosition.x + 0.5, -uPosition.z - 2.0, uPosition.y + 0.5, 1.0);\r\n    \r\n    vec4 pos2      = vec4(aPosition.x * uSize, 0.0, aPosition.y * uSize, 0.0) * uTextureRotMat;\r\n    pos2.x        += 1.0;\r\n    position      += pos2 * uRotationMat;\r\n\r\n    gl_Position    = uProjectionMat * uModelViewMat * position;\r\n    gl_Position.z -= uZIndex / max(uCameraZoom, 1.0);\r\n\r\n    vTextureCoord  = aTextureCoord;\r\n}";
+	WarlockSphere_default$1 = "#version 300 es\r\n#pragma vscode_glsllint_stage : vert\r\nprecision highp float;\r\n\r\nin vec2 aPosition;\r\nin vec2 aTextureCoord;\r\nin vec4 aPosSize;\r\nin vec4 aColor;\r\nin vec2 aExtra;\r\n\r\nout vec2 vTextureCoord;\r\nout vec4 vColor;\r\n\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uTextureRotMats[5];\r\nuniform mat4 uRotationMats[5];\r\n\r\nuniform float uCameraZoom;\r\n\r\nvoid main(void) {\r\n    int idx = int(aExtra.y);\r\n    float size = aPosSize.w;\r\n\r\n    vec4 position  = vec4(aPosSize.x + 0.5, -aPosSize.z - 2.0, aPosSize.y + 0.5, 1.0);\r\n\r\n    vec4 pos2      = vec4(aPosition.x * size, 0.0, aPosition.y * size, 0.0) * uTextureRotMats[idx];\r\n    pos2.x        += 1.0;\r\n    position      += pos2 * uRotationMats[idx];\r\n\r\n    gl_Position    = uProjectionMat * uModelViewMat * position;\r\n    gl_Position.z -= aExtra.x / max(uCameraZoom, 1.0);\r\n\r\n    vTextureCoord  = aTextureCoord;\r\n    vColor         = aColor;\r\n}";
 }));
 // src/Renderer/Effects/WarlockSphere.fs?raw
 var WarlockSphere_default;
 var init_WarlockSphere$1 = __esmMin((() => {
-	WarlockSphere_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\n\r\nuniform vec4 uColor;\r\nuniform sampler2D uDiffuse;\r\nfloat tmp;\r\nout vec4 fragColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    \r\n    textureSample *= uColor;\r\n    \r\n    /*if (texture.r < 0.1 && texture.g < 0.1 && texture.b < 0.1) {\r\n        discard;\r\n    }*/\r\n    \r\n    fragColor = textureSample;\r\n\r\n}";
+	WarlockSphere_default = "#version 300 es\r\n#pragma vscode_glsllint_stage : frag\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin vec4 vColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nfloat tmp;\r\nout vec4 fragColor;\r\n\r\nvoid main(void) {\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    textureSample *= vColor;\r\n\r\n    /*if (texture.r < 0.1 && texture.g < 0.1 && texture.b < 0.1) {\r\n        discard;\r\n    }*/\r\n\r\n    fragColor = textureSample;\r\n\r\n}";
 }));
 // src/Renderer/Effects/WarlockSphere.js
-var _texture, _program, _buffer, mat4$2, _rotationMatrices, WLS, SphereFiles, WarlockSphere;
+function pushSphereQuad(pos, size, r, g, b, a, zIndex, rotIdx) {
+	if ((_batchCount + 1) * INSTANCE_FLOATS > _instanceData.length) {
+		const next = new Float32Array(_instanceData.length * 2);
+		next.set(_instanceData);
+		_instanceData = next;
+	}
+	let o = _batchCount * INSTANCE_FLOATS;
+	_instanceData[o++] = pos[0];
+	_instanceData[o++] = pos[1];
+	_instanceData[o++] = pos[2];
+	_instanceData[o++] = size;
+	_instanceData[o++] = r;
+	_instanceData[o++] = g;
+	_instanceData[o++] = b;
+	_instanceData[o++] = a;
+	_instanceData[o++] = zIndex;
+	_instanceData[o] = rotIdx;
+	_batchCount++;
+}
+var _texture, _program, _buffer, INSTANCE_FLOATS, INSTANCE_STRIDE, _instanceBuffer, _instanceData, _batchCount, _texRotFlat, _posRotFlat, mat4$2, _rotationMatrices, _textureMatrix, WLS, SphereFiles, WarlockSphere;
 var init_WarlockSphere = __esmMin((() => {
 	init_WebGL();
 	init_Texture();
@@ -268728,6 +273932,13 @@ var init_WarlockSphere = __esmMin((() => {
 	init_Configs();
 	init_WarlockSphere$2();
 	init_WarlockSphere$1();
+	INSTANCE_FLOATS = 10;
+	INSTANCE_STRIDE = 40;
+	_instanceBuffer = null;
+	_instanceData = new Float32Array(256 * INSTANCE_FLOATS);
+	_batchCount = 0;
+	_texRotFlat = /* @__PURE__ */ new Float32Array(80);
+	_posRotFlat = /* @__PURE__ */ new Float32Array(80);
 	mat4$2 = gl_matrix_default.mat4;
 	_rotationMatrices = (function() {
 		const matrices = [];
@@ -268737,7 +273948,7 @@ var init_WarlockSphere = __esmMin((() => {
 		});
 		return matrices;
 	})();
-	mat4$2.create();
+	_textureMatrix = mat4$2.create();
 	WLS = {
 		FIRE: 68,
 		WIND: 69,
@@ -268764,6 +273975,7 @@ var init_WarlockSphere = __esmMin((() => {
 		static init(gl) {
 			_program = WebGL_default.createShaderProgram(gl, WarlockSphere_default$1, WarlockSphere_default);
 			_buffer = gl.createBuffer();
+			_instanceBuffer = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer);
 			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
 				-1,
@@ -268819,28 +274031,41 @@ var init_WarlockSphere = __esmMin((() => {
 				gl.deleteProgram(_program);
 				_program = null;
 			}
-			if (_buffer) gl.deleteBuffer(_buffer);
+			if (_buffer) {
+				gl.deleteBuffer(_buffer);
+				_buffer = null;
+			}
+			if (_instanceBuffer) {
+				gl.deleteBuffer(_instanceBuffer);
+				_instanceBuffer = null;
+			}
 			this.ready = false;
 		}
 		static beforeRender(gl, modelView, projection, fog, tick) {
 			const uniform = _program.uniform;
 			const attribute = _program.attribute;
 			gl.useProgram(_program);
+			_batchCount = 0;
 			let _matrix, offset;
 			for (let i = 0, _len = _rotationMatrices.length; i < _len; i++) {
 				const vcRad = (Camera.angle[0] - 90) * Math.PI / 180;
 				const hcRad = Camera.angle[1] * Math.PI / 180;
 				offset = i * 2 * Math.PI / _rotationMatrices.length;
 				const rotRad = offset - tick / 64 / 180 * Math.PI;
-				const textureMatrix = mat4$2.create();
-				mat4$2.rotateX(_rotationMatrices[i].texMat, textureMatrix, vcRad);
+				mat4$2.identity(_textureMatrix);
+				mat4$2.rotateX(_rotationMatrices[i].texMat, _textureMatrix, vcRad);
 				mat4$2.rotateY(_rotationMatrices[i].texMat, _rotationMatrices[i].texMat, hcRad - rotRad);
 				_matrix = _rotationMatrices[i].posMat;
 				mat4$2.identity(_matrix);
 				mat4$2.rotateY(_matrix, _matrix, rotRad);
+				_texRotFlat.set(_rotationMatrices[i].texMat, i * 16);
+				_posRotFlat.set(_matrix, i * 16);
 			}
 			gl.uniformMatrix4fv(uniform.uModelViewMat, false, modelView);
 			gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
+			gl.uniformMatrix4fv(uniform["uTextureRotMats[0]"], false, _texRotFlat);
+			gl.uniformMatrix4fv(uniform["uRotationMats[0]"], false, _posRotFlat);
+			gl.uniform1f(uniform.uCameraZoom, Camera.zoom);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.bindTexture(gl.TEXTURE_2D, _texture);
 			gl.uniform1i(uniform.uDiffuse, 0);
@@ -268849,113 +274074,93 @@ var init_WarlockSphere = __esmMin((() => {
 			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer);
 			gl.vertexAttribPointer(attribute.aPosition, 2, gl.FLOAT, false, 16, 0);
 			gl.vertexAttribPointer(attribute.aTextureCoord, 2, gl.FLOAT, false, 16, 8);
+			gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer);
+			if (attribute.aPosSize !== void 0) {
+				gl.enableVertexAttribArray(attribute.aPosSize);
+				gl.vertexAttribPointer(attribute.aPosSize, 4, gl.FLOAT, false, INSTANCE_STRIDE, 0);
+				gl.vertexAttribDivisor(attribute.aPosSize, 1);
+			}
+			if (attribute.aColor !== void 0) {
+				gl.enableVertexAttribArray(attribute.aColor);
+				gl.vertexAttribPointer(attribute.aColor, 4, gl.FLOAT, false, INSTANCE_STRIDE, 16);
+				gl.vertexAttribDivisor(attribute.aColor, 1);
+			}
+			if (attribute.aExtra !== void 0) {
+				gl.enableVertexAttribArray(attribute.aExtra);
+				gl.vertexAttribPointer(attribute.aExtra, 2, gl.FLOAT, false, INSTANCE_STRIDE, 32);
+				gl.vertexAttribDivisor(attribute.aExtra, 1);
+			}
 		}
 		render(gl, tick) {
-			const uniform = _program.uniform;
-			gl.uniform3fv(uniform.uPosition, this.position);
-			gl.bindBuffer(gl.ARRAY_BUFFER, _buffer);
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-			gl.uniform1f(uniform.uCameraZoom, Camera.zoom);
-			let _matrix;
-			SpriteRenderer.runWithDepth(false, true, false, () => {
-				for (let i = this.spheres.length; i > 0; i--) {
-					_matrix = _rotationMatrices[i % _rotationMatrices.length];
-					gl.uniformMatrix4fv(uniform.uTextureRotMat, false, _matrix.texMat);
-					gl.uniformMatrix4fv(uniform.uRotationMat, false, _matrix.posMat);
-					if (i > 10) {
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .3);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								.9,
-								.4,
-								.2 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .55);
-							gl.uniform4fv(uniform.uColor, [
-								0,
-								0,
-								1,
-								.2 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, 0);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-					} else if (i > 5) {
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .2);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								.9,
-								.4,
-								.4 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .35);
-							gl.uniform4fv(uniform.uColor, [
-								0,
-								0,
-								1,
-								.6 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, .01);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-					} else {
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .1);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								.9,
-								.4,
-								.6 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .25);
-							gl.uniform4fv(uniform.uColor, [
-								0,
-								0,
-								1,
-								1 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, .02);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-						if (this.isCoin) {
-							gl.uniform1f(uniform.uSize, .05);
-							gl.uniform4fv(uniform.uColor, [
-								1,
-								1,
-								.7,
-								1 * this.initialAlpha
-							]);
-						} else {
-							gl.uniform1f(uniform.uSize, .15);
-							gl.uniform4fv(uniform.uColor, [
-								.8,
-								.8,
-								1,
-								1 * this.initialAlpha
-							]);
-						}
-						gl.uniform1f(uniform.uZIndex, .03);
-						gl.drawArrays(gl.TRIANGLES, 0, 6);
-					}
+			const alpha = this.initialAlpha;
+			const pos = this.position;
+			for (let i = this.spheres.length; i > 0; i--) {
+				const rotIdx = i % _rotationMatrices.length;
+				if (i > 10) {
+					if (this.isCoin) pushSphereQuad(pos, .3, 1, .9, .4, .2 * alpha, 0, rotIdx);
+					else pushSphereQuad(pos, .55, 0, 0, 1, .2 * alpha, 0, rotIdx);
+				} else if (i > 5) {
+					if (this.isCoin) pushSphereQuad(pos, .2, 1, .9, .4, .4 * alpha, .01, rotIdx);
+					else pushSphereQuad(pos, .35, 0, 0, 1, .6 * alpha, .01, rotIdx);
+				} else if (this.isCoin) {
+					pushSphereQuad(pos, .1, 1, .9, .4, .6 * alpha, .02, rotIdx);
+					pushSphereQuad(pos, .05, 1, 1, .7, 1 * alpha, .03, rotIdx);
+				} else {
+					pushSphereQuad(pos, .25, 0, 0, 1, 1 * alpha, .02, rotIdx);
+					pushSphereQuad(pos, .15, .8, .8, 1, 1 * alpha, .03, rotIdx);
 				}
-			});
+			}
 			if (this.initialAlpha < 1) this.initialAlpha = Math.min(this.initialAlpha + .005, 1);
 		}
 		static afterRender(gl) {
+			if (_batchCount > 0) {
+				gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer);
+				gl.bufferData(gl.ARRAY_BUFFER, _instanceData.subarray(0, _batchCount * INSTANCE_FLOATS), gl.DYNAMIC_DRAW);
+				gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+				SpriteRenderer.runWithDepth(false, true, false, () => {
+					gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, _batchCount);
+				});
+				_batchCount = 0;
+			}
+			const attribute = _program.attribute;
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-			gl.disableVertexAttribArray(_program.attribute.aPosition);
-			gl.disableVertexAttribArray(_program.attribute.aTextureCoord);
+			gl.disableVertexAttribArray(attribute.aPosition);
+			gl.disableVertexAttribArray(attribute.aTextureCoord);
+			if (attribute.aPosSize !== void 0) {
+				gl.vertexAttribDivisor(attribute.aPosSize, 0);
+				gl.disableVertexAttribArray(attribute.aPosSize);
+			}
+			if (attribute.aColor !== void 0) {
+				gl.vertexAttribDivisor(attribute.aColor, 0);
+				gl.disableVertexAttribArray(attribute.aColor);
+			}
+			if (attribute.aExtra !== void 0) {
+				gl.vertexAttribDivisor(attribute.aExtra, 0);
+				gl.disableVertexAttribArray(attribute.aExtra);
+			}
 		}
 	};
 	WarlockSphere.renderBeforeEntities = false;
 }));
 // src/DB/Effects/EffectTable.js
 var EffectTable_exports = /* @__PURE__ */ __exportAll({ default: () => EffectTable_default });
+/**
+* Build an entity-attached FUNC effect entry that spawns via `createEffect(Params)`
+* only when `Params.Init.ownerEntity` is present.
+*
+* @param {Function} createEffect
+* @return {object}
+*/
+function attachedOwnerEffect(createEffect) {
+	return {
+		type: "FUNC",
+		attachedEntity: true,
+		func: function(Params) {
+			if (!Params.Init.ownerEntity) return;
+			this.add(createEffect(Params), Params);
+		}
+	};
+}
 var ServiceEffects, getBragiSpellNote, DissonanceEffects, LullabyEffects, MrKimEffects, EtChaosEffects, DrumEffects, NibelungEffects, LokiEffects, AbyssEffects, SiegfiedEffects, WhistleEffects, SinEffects, AppleEffects, UglyEffects, HummingEffects, ForgetEffects, FortuneEffects, GospelEffects, FogEffects, GravityEffects, EvillandEffects, EffectTable_default;
 var init_EffectTable = __esmMin((() => {
 	init_RainWeather();
@@ -268965,6 +274170,8 @@ var init_EffectTable = __esmMin((() => {
 	init_SwirlingAura();
 	init_GroundAura();
 	init_Level99Bubble();
+	init_LevelAuraEffect();
+	init_LevelAuraSubEffect();
 	init_Songs();
 	init_SoundManager();
 	init_Events();
@@ -272247,13 +277454,22 @@ var init_EffectTable = __esmMin((() => {
 			type: "FUNC",
 			attachedEntity: true,
 			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
 				this.add(new SwirlingAura(Params.Init.ownerEntity.position, "ring_blue.tga", Params.Inst.startTick), Params);
+			}
+		}, {
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new GroundAura(Params.Init.ownerEntity.position, 100, 15, "pikapika2.bmp", Params.Inst.startTick), Params);
 			}
 		}],
 		201: [{
 			type: "FUNC",
 			attachedEntity: true,
 			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
 				this.add(new GroundAura(Params.Init.ownerEntity.position, 100, 15, "pikapika2.bmp", Params.Inst.startTick), Params);
 			}
 		}],
@@ -272261,6 +277477,7 @@ var init_EffectTable = __esmMin((() => {
 			type: "FUNC",
 			attachedEntity: true,
 			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
 				let flag1 = 1;
 				if (typeof Params.effect.flag1 !== "undefined") flag1 = Params.effect.flag1;
 				else if (Params.Inst && typeof Params.Inst.flag1 !== "undefined") flag1 = Params.Inst.flag1;
@@ -275486,7 +280703,7 @@ var init_EffectTable = __esmMin((() => {
 			wav: "effect/±â°øÆ÷",
 			attachedEntity: true
 		}],
-		362: [{}],
+		362: [attachedOwnerEffect((Params) => new Level99Bubble(Params.Init.ownerEntity.position, "whitelight.tga", Params.Inst.startTick, 1))],
 		363: [{
 			type: "SPR",
 			file: "vallentine",
@@ -275957,8 +281174,8 @@ var init_EffectTable = __esmMin((() => {
 				this.add(new BlueTile(Params.Inst.position, Params.Inst.startTick), Params);
 			}
 		}],
-		397: [{}],
-		398: [{}],
+		397: [attachedOwnerEffect((Params) => new SwirlingAura(Params.Init.ownerEntity.position, "ring_blue.tga", Params.Inst.startTick))],
+		398: [attachedOwnerEffect((Params) => new GroundAura(Params.Init.ownerEntity.position, 100, 15, "pikapika2.bmp", Params.Inst.startTick))],
 		399: [
 			{
 				wav: "effect/Çìµå Å©·¯½¬",
@@ -281057,6 +286274,13 @@ var init_EffectTable = __esmMin((() => {
 				this.add(new CasterMarks(Params.Init.ownerEntity, Params.Inst.startTick, 300, 934), Params);
 			}
 		}],
+		945: [{
+			type: "FUNC",
+			attachedEntity: false,
+			func: function(Params) {
+				CloudWeatherEffect.startOrRestart(Params);
+			}
+		}],
 		959: [{
 			type: "STR",
 			file: "poison_mist",
@@ -281091,6 +286315,41 @@ var init_EffectTable = __esmMin((() => {
 			type: "STR",
 			file: "vash00",
 			attachedEntity: true
+		}],
+		976: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new Level99Bubble(Params.Init.ownerEntity.position, "whitelight.tga", Params.Inst.startTick, 1), Params);
+			}
+		}],
+		977: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new Level99Bubble(Params.Init.ownerEntity.position, "freezing_circle.bmp", Params.Inst.startTick, 0, {
+					baseRadius: 1,
+					passCount: 2
+				}), Params);
+			}
+		}],
+		978: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 978), Params);
+			}
+		}],
+		979: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraSubEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 979), Params);
+			}
 		}],
 		986: [{
 			type: "FUNC",
@@ -281145,6 +286404,22 @@ var init_EffectTable = __esmMin((() => {
 			type: "STR",
 			file: "dust",
 			attachedEntity: true
+		}],
+		1022: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 1022), Params);
+			}
+		}],
+		1023: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraSubEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 1023), Params);
+			}
 		}],
 		1029: [{
 			type: "STR",
@@ -281887,6 +287162,13 @@ var init_EffectTable = __esmMin((() => {
 			texturePath: "meister/mt_energy_cannonade/energy_cannonade_hit/",
 			min: "meister/mt_energy_cannonade/energy_cannonade_hit/min_energy_cannonade_hit"
 		}],
+		1045: [{
+			type: "FUNC",
+			attachedEntity: false,
+			func: function(Params) {
+				CloudWeatherEffect.startOrRestart(Params);
+			}
+		}],
 		1055: [{
 			type: "STR",
 			file: "chill",
@@ -281933,6 +287215,20 @@ var init_EffectTable = __esmMin((() => {
 				});
 			}
 		}],
+		1115: [{
+			type: "FUNC",
+			attachedEntity: false,
+			func: function(Params) {
+				CloudWeatherEffect.startOrRestart(Params);
+			}
+		}],
+		1145: [{
+			type: "FUNC",
+			attachedEntity: false,
+			func: function(Params) {
+				CloudWeatherEffect.startOrRestart(Params);
+			}
+		}],
 		1186: [
 			{
 				type: "STR",
@@ -281974,6 +287270,22 @@ var init_EffectTable = __esmMin((() => {
 			},
 			{ wav: "effect/drop_purple" }
 		],
+		1226: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 1226), Params);
+			}
+		}],
+		1227: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraSubEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 1227), Params);
+			}
+		}],
 		1240: [{
 			type: "SPR",
 			file: "digital_space/digital_space",
@@ -282160,6 +287472,22 @@ var init_EffectTable = __esmMin((() => {
 			renderBeforeEntities: true,
 			castLoop: true,
 			attachedEntity: true
+		}],
+		2275: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 2275), Params);
+			}
+		}],
+		2276: [{
+			type: "FUNC",
+			attachedEntity: true,
+			func: function(Params) {
+				if (!Params.Init.ownerEntity) return;
+				this.add(new LevelAuraSubEffect(Params.Init.ownerEntity.position, Params.Inst.startTick, 2276), Params);
+			}
 		}],
 		2367: [{
 			type: "FUNC",
@@ -286770,13 +292098,15 @@ var init_EffectTable = __esmMin((() => {
 }));
 // src/DB/Bootstrap/DBLoadPlan.js
 function createDBLoadPlan(DB, context) {
-	const { mergeAchievements, Configs, Ez2streffect, mergeAccessoryNames, legacyItemRows, setJokeRow, setLegacyMapMusic, setLegacyMapName, setMapAlias, mergeMonsterNames, MsgEmotionCSV, MsgStringTable, setMsgStringTable, mergeSkillIds, NaviLinkDistanceTable, NaviLinkTable, NaviMapTable, NaviMobTable, NaviNpcDistanceTable, NaviNpcTable, Network, PACKET, PACKETVER, PrivateAirship, mergeRandomOptions, ReputeGroup, ReputeInfo, mergeRobeNames, setScreamRow, parseBuyingStoreItem, fillNaviTable, getSystemAliases, loadAttendanceFile, loadBSONFile, loadCSV, loadCashShopBanner, loadEnchantListFile, loadFontFromClient, loadHatEffectInfo, loadItemDBTable, loadItemInfo, loadItemReformFile, loadLaphineSysFile, loadLaphineUpgFile, loadLuaTable, loadLuaValue, loadMapTbl, loadMoveInfoTable, loadPetEvolution, loadPetInfo, loadPrivateAirship, loadQuestInfo, loadSignBoardData, loadSignBoardList, loadSkillInfoList, loadSkillTreeView, loadStateIconInfo, loadTable, loadTitleTable, loadTownInfoFile, loadWeaponTable, loadWorldMapInfo, loadXMLFile, mergeEz2Effects, ownerNames, parseFogEntry, parseIndoorEntry, parseQuestEntry, parseLegacySkillDescription, setPetTalkTable, setSkillDescription, tryLoadLuaAliases, getUserCharpage, userCharpage } = context;
+	const { mergeAchievements, Configs, Ez2streffect, mergeAccessoryNames, legacyItemRows, setJokeRow, setLegacyMapMusic, setLegacyMapName, setMapAlias, mergeMonsterNames, MsgEmotionCSV, MsgStringTable, setMsgStringTable, mergeSkillIds, NaviLinkDistanceTable, NaviLinkTable, NaviMapTable, NaviMobTable, NaviNpcDistanceTable, NaviNpcTable, Network, PACKET, PACKETVER, PrivateAirship, ExternalSettings, loadExternalSettings, mergeRandomOptions, ReputeGroup, ReputeInfo, mergeRobeNames, setScreamRow, parseBuyingStoreItem, fillNaviTable, getSystemAliases, loadAttendanceFile, loadBSONFile, loadCSV, loadCashShopBanner, loadEnchantListFile, loadFontFromClient, loadHatEffectInfo, loadItemDBTable, loadItemInfo, loadItemReformFile, loadLaphineSysFile, loadLaphineUpgFile, loadLuaTable, loadLuaValue, loadMapTbl, loadMoveInfoTable, loadPetEvolution, loadPetInfo, loadPrivateAirship, loadQuestInfo, loadSignBoardData, loadSignBoardList, loadSkillInfoList, loadSkillTreeView, loadStateIconInfo, loadTable, loadTitleTable, loadTownInfoFile, loadWeaponTable, loadWorldMapInfo, loadXMLFile, mergeEz2Effects, mergeMapSkyData, ownerNames, parseFogEntry, parseIndoorEntry, parseQuestEntry, parseLegacySkillDescription, setPetTalkTable, setSkillDescription, tryLoadLuaAliases, getUserCharpage, userCharpage } = context;
 	const resolveUserCharpage = getUserCharpage ?? userCharpage;
 	function loadLazy(onLoad) {
 		loadFontFromClient("System/Font/");
 		loadTable("data/mp3nametable.txt", "#", 2, function(_index, key, val) {
 			setLegacyMapMusic(_index, key, val);
 		}, onLoad());
+		const onViewPoint = onLoad();
+		ViewPointTable_default.load().catch((error) => console.warn("[ViewPointTable] ", error)).finally(() => onViewPoint());
 		loadTable("data/mapnametable.txt", "#", 2, function(_index, key, val) {
 			setLegacyMapName(_index, key, val);
 		}, onLoad(), true);
@@ -286888,6 +292218,8 @@ function createDBLoadPlan(DB, context) {
 		}
 		if (PACKETVER.value >= 20150422) loadMoveInfoTable(resolveUserCharpage, onLoad());
 		loadWorldMapInfo(DB.LUA_PATH + "worldviewdata/", onLoad());
+		ExternalSettings.reset();
+		loadExternalSettings(DB.LUA_PATH + "service_korea/externalsettings_kr.lub", null, onLoad());
 		PrivateAirship.reset();
 		if (PACKETVER.value >= 20180321) tryLoadLuaAliases(loadPrivateAirship, ["System/PrivateAirplane_True.lub", ...getSystemAliases("System/PrivateAirplane.lub")], null, onLoad());
 		const onTownInfoEnd = onLoad();
@@ -286900,6 +292232,7 @@ function createDBLoadPlan(DB, context) {
 		loadTable("data/cardpostfixnametable.txt", "#", 1, legacyItemRows.isPostfix, onLoad(), true);
 		loadTable("data/fogparametertable.txt", "#", 5, parseFogEntry, onLoad());
 		loadTable("data/indoorrswtable.txt", "#", 1, parseIndoorEntry, onLoad());
+		loadLuaValue(DB.LUA_PATH + "mapskydata/mapskydata.lub", "MapSkyData", mergeMapSkyData, onLoad());
 		loadTable("data/ba_frostjoke.txt", "	", 1, setJokeRow, onLoad(), true);
 		loadTable("data/dc_scream.txt", "	", 1, setScreamRow, onLoad(), true);
 		loadXMLFile("data/pettalktable.xml", function(json) {
@@ -286923,6 +292256,7 @@ function createDBLoadPlan(DB, context) {
 	return { loadLazy };
 }
 var init_DBLoadPlan = __esmMin((() => {
+	init_ViewPointTable();
 	init_preload_helper();
 }));
 // src/DB/Bootstrap/DBBootstrap.js
@@ -313105,6 +318439,7 @@ function createMapDatabase(DB, getUserCharpage) {
 				(255 & int_color >> 8) / 255,
 				(255 & int_color >> 0) / 255
 			],
+			alpha: (255 & int_color >>> 24) / 255,
 			factor: parseFloat(factor)
 		};
 	}
@@ -314067,7 +319402,7 @@ function skillPlaysFile(skillEntry, EffectTable, file, keyOf = strFileKey) {
 	if (!skillEntry || !file) return false;
 	const wanted = keyOf(file);
 	for (const field in skillEntry) {
-		const names = [skillEntry[field]].flat(Infinity).flatMap((name) => name && typeof name === "object" ? Object.values(name) : [name]).flat(Infinity);
+		const names = [skillEntry[field]].flat(1e400).flatMap((name) => name && typeof name === "object" ? Object.values(name) : [name]).flat(1e400);
 		for (const name of names) {
 			const effects = typeof name === "string" || typeof name === "number" ? EffectTable[name] : null;
 			if (Array.isArray(effects) && effects.some((effect) => effect && effect.type === "STR" && keyOf(effect.file) === wanted)) return true;
@@ -314374,6 +319709,234 @@ var init_HatEffectLoader = __esmMin((() => {
 	HatEffectID = {};
 	HatEffectInfo = {};
 	FootPrintEffectInfo = {};
+}));
+// src/DB/System/ExternalSettings.js
+function mergeIntTable(target, source, allowNegative = false) {
+	if (!source || typeof source !== "object") return;
+	for (const [key, value] of Object.entries(source)) {
+		const num = Number(value);
+		if (!Number.isFinite(num)) continue;
+		if (!allowNegative && num < 0) continue;
+		target[key] = num;
+	}
+}
+function mergeBoolTable(target, source) {
+	if (!source || typeof source !== "object") return;
+	for (const [key, value] of Object.entries(source)) if (typeof value === "boolean") target[key] = value;
+}
+/**
+* Load externalsettings_kr.lub (with .lua fallback) into ExternalSettings.
+*
+* @param {string|string[]} filenames
+* @param {function|null} callback
+* @param {function} onEnd
+*/
+function loadExternalSettings(filenames, callback, onEnd) {
+	const candidates = Array.isArray(filenames) ? filenames.slice() : [filenames, filenames.replace(/\.lub$/i, ".lua")].filter((v, i, a) => v && a.indexOf(v) === i);
+	function tryNext(index) {
+		if (index >= candidates.length) {
+			if (typeof onEnd === "function") onEnd(false);
+			return;
+		}
+		const filename = candidates[index];
+		Client.loadFile(filename, async function(file) {
+			console.log("Loading file \"" + filename + "\"...");
+			let success = false;
+			let mounted = false;
+			try {
+				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+				lua.mountFile(filename, buffer);
+				mounted = true;
+				await lua.doFile(filename);
+				const parsed = ExternalSettings.extractFromLua(lua);
+				success = !!parsed;
+				if (success) console.log("[ExternalSettings] Loaded MaxLevelTable:", _maxLevelTable);
+				if (typeof callback === "function") callback(parsed);
+			} catch (error) {
+				console.error("[ExternalSettings] Error loading \"" + filename + "\":", error);
+			} finally {
+				if (mounted) lua.unmountFile(filename);
+			}
+			if (success) {
+				if (typeof onEnd === "function") onEnd(true);
+			} else tryNext(index + 1);
+		}, () => tryNext(index + 1));
+	}
+	tryNext(0);
+}
+var DEFAULT_MAX_LEVEL, DEFAULT_LEVEL99_AURA, DEFAULT_MAX_LEVEL_AURA, DEFAULT_MAKEABLE_RACE, _maxLevelTable, _level99AuraTable, _maxLevelAuraTable, _makeableRace, _loaded, ExternalSettings;
+var init_ExternalSettings = __esmMin((() => {
+	init_Client();
+	init_CodepageManager();
+	init_LuaRuntime();
+	DEFAULT_MAX_LEVEL = Object.freeze({
+		BaseLevel: 99,
+		BaseLevel3rd: 200,
+		BaseLevel4th: 275,
+		BaseLevelExtend2: 200,
+		BaseLevelUpperJob: 200,
+		BaseLevelHomun: 275,
+		BaseLevelDoram: 200,
+		JobLevelNovice: 10,
+		JobLevelSuperNovice: 99,
+		JobLevelBase: 50,
+		JobLevel2nd: 70,
+		JobLevel3rd: 70,
+		JobLevel4th: 60,
+		JobLevelExtend2: 70,
+		JobLevelUpperJob: 70,
+		JobLevelDoram: 60
+	});
+	DEFAULT_LEVEL99_AURA = Object.freeze({
+		Default99LvAura: 200,
+		Default99LvAura_sub: 976,
+		Baby99LvAura: 200,
+		Baby99LvAura_sub: 977,
+		SecondHigh99LvAura: 0,
+		SecondHigh99LvAura_sub: 0,
+		Homun99LvAura: 0,
+		Homun99LvAura_sub: 0,
+		Boss99LvAura_sub: 976
+	});
+	DEFAULT_MAX_LEVEL_AURA = Object.freeze({
+		Default150LvAura: 978,
+		Default150LvAura_sub: 979,
+		Default160LvAura: 1226,
+		Default160LvAura_sub: 1227,
+		Default185LvAura: 1226,
+		Default185LvAura_sub: 1227,
+		MaxLevelEffect4th: 2275,
+		MaxLevelEffect4th_sub: 2276,
+		UpperJobMaxLvAura: 1226,
+		UpperJobMaxLvAura_sub: 1227,
+		HomunMaxLvAura: 2275,
+		HomunMaxLvAura_sub: 2276
+	});
+	DEFAULT_MAKEABLE_RACE = Object.freeze({ Doram: true });
+	_maxLevelTable = { ...DEFAULT_MAX_LEVEL };
+	_level99AuraTable = { ...DEFAULT_LEVEL99_AURA };
+	_maxLevelAuraTable = { ...DEFAULT_MAX_LEVEL_AURA };
+	_makeableRace = { ...DEFAULT_MAKEABLE_RACE };
+	_loaded = false;
+	ExternalSettings = {
+		/**
+		* Reset all tables back to official kRO defaults.
+		*/
+		reset() {
+			_maxLevelTable = { ...DEFAULT_MAX_LEVEL };
+			_level99AuraTable = { ...DEFAULT_LEVEL99_AURA };
+			_maxLevelAuraTable = { ...DEFAULT_MAX_LEVEL_AURA };
+			_makeableRace = { ...DEFAULT_MAKEABLE_RACE };
+			_loaded = false;
+		},
+		/**
+		* Merge parsed tables into ExternalSettings.
+		*
+		* @param {object} parsed
+		*/
+		apply(parsed) {
+			if (!parsed || typeof parsed !== "object") return;
+			mergeIntTable(_maxLevelTable, parsed.MaxLevelTable, false);
+			mergeIntTable(_level99AuraTable, parsed.Level99AuraTable, true);
+			mergeIntTable(_maxLevelAuraTable, parsed.MaxLevelAuraTable, true);
+			mergeBoolTable(_makeableRace, parsed.MakeableRace);
+			_loaded = true;
+		},
+		/**
+		* @return {boolean}
+		*/
+		isLoaded() {
+			return _loaded;
+		},
+		/**
+		* @param {string} key
+		* @return {number}
+		*/
+		getMaxLevel(key) {
+			return key in _maxLevelTable ? _maxLevelTable[key] : -1;
+		},
+		/**
+		* @param {string} key
+		* @return {number}
+		*/
+		getLevel99Aura(key) {
+			return key in _level99AuraTable ? _level99AuraTable[key] : -1;
+		},
+		/**
+		* @param {string} key
+		* @return {number}
+		*/
+		getMaxLevelAura(key) {
+			return key in _maxLevelAuraTable ? _maxLevelAuraTable[key] : -1;
+		},
+		/**
+		* @param {string} key
+		* @return {boolean}
+		*/
+		getMakeableRace(key) {
+			return Boolean(_makeableRace[key]);
+		},
+		/**
+		* Return shallow copies of all loaded tables.
+		*/
+		getTables() {
+			return {
+				MaxLevelTable: { ..._maxLevelTable },
+				Level99AuraTable: { ..._level99AuraTable },
+				MaxLevelAuraTable: { ..._maxLevelAuraTable },
+				MakeableRace: { ..._makeableRace }
+			};
+		},
+		/**
+		* Extract ExternalSettings tables from a Lua VM instance that has
+		* already executed externalsettings_kr.lub/.lua.
+		*
+		* @param {object} luaInstance Wasmoon Lua instance
+		* @return {object|null}
+		*/
+		extractFromLua(luaInstance) {
+			if (!luaInstance) return null;
+			const ctx = luaInstance.ctx;
+			let extracted = null;
+			ctx.__js_external_settings = (jsonStr) => {
+				const decoded = typeof jsonStr === "string" ? jsonStr : CodepageManager.decode(jsonStr);
+				extracted = JSON.parse(decoded);
+				return 1;
+			};
+			luaInstance.doStringSync(String.raw`
+			local function escape_str(str)
+				return str:gsub("\\", "\\\\"):gsub("\"", "\\\"")
+			end
+
+			local function table_to_json(tbl)
+				if type(tbl) ~= "table" then
+					return "null"
+				end
+				local parts = {}
+				for k, v in pairs(tbl) do
+					if type(k) == "string" then
+						if type(v) == "number" then
+							table.insert(parts, "\"" .. escape_str(k) .. "\":" .. tostring(v))
+						elseif type(v) == "boolean" then
+							table.insert(parts, "\"" .. escape_str(k) .. "\":" .. tostring(v))
+						end
+					end
+				end
+				return "{" .. table.concat(parts, ",") .. "}"
+			end
+
+			local out = "{"
+				.. "\"MaxLevelTable\":" .. table_to_json(_G["MaxLevelTable"]) .. ","
+				.. "\"Level99AuraTable\":" .. table_to_json(_G["Level99AuraTable"]) .. ","
+				.. "\"MaxLevelAuraTable\":" .. table_to_json(_G["MaxLevelAuraTable"]) .. ","
+				.. "\"MakeableRace\":" .. table_to_json(_G["MakeableRace"])
+				.. "}"
+			__js_external_settings(out)
+		`);
+			if (extracted) ExternalSettings.apply(extracted);
+			return extracted;
+		}
+	};
 }));
 // src/DB/Status/StatusInfo.js
 var COLOR_TITLE_BUFF, COLOR_TITLE_DEBUFF, COLOR_TITLE_TOGGLE, COLOR_SYSTEM, COLOR_TIME, StatusInfo;
@@ -318972,7 +324535,7 @@ function serializeValue(value, options) {
 	if (Array.isArray(value)) return serializeArray(value, options);
 	if (value === void 0) return options.ignoreUndefined ? void 0 : null;
 	if (value instanceof Date || isDate(value)) {
-		const dateNum = value.getTime(), inRange = dateNum > -1 && dateNum < 0xe677d21fdc00;
+		const dateNum = value.getTime(), inRange = dateNum > -1 && dateNum < 2534023008e5;
 		if (options.legacy) return options.relaxed && inRange ? { $date: value.getTime() } : { $date: getISOString(value) };
 		return options.relaxed && inRange ? { $date: getISOString(value) } : { $date: { $numberLong: value.getTime().toString() } };
 	}
@@ -319182,8 +324745,8 @@ var init_bson = __esmMin((() => {
 	})();
 	BSON_MAJOR_VERSION = 7;
 	BSON_VERSION_SYMBOL = Symbol.for("@@mdb.bson.version");
-	BSON_INT32_MAX = 2147483647;
-	BSON_INT32_MIN = -2147483648;
+	BSON_INT32_MAX = 0x7fffffff;
+	BSON_INT32_MIN = -0x80000000;
 	BSON_INT64_MAX = Math.pow(2, 63) - 1;
 	BSON_INT64_MIN = -Math.pow(2, 63);
 	JS_INT_MAX = Math.pow(2, 53);
@@ -320334,8 +325897,8 @@ var init_bson = __esmMin((() => {
 		static ONE = Long.fromInt(1);
 		static UONE = Long.fromInt(1, true);
 		static NEG_ONE = Long.fromInt(-1);
-		static MAX_VALUE = Long.fromBits(-1, 2147483647, false);
-		static MIN_VALUE = Long.fromBits(0, -2147483648, false);
+		static MAX_VALUE = Long.fromBits(-1, 0x7fffffff, false);
+		static MIN_VALUE = Long.fromBits(0, -0x80000000, false);
 		static fromBits(lowBits, highBits, unsigned) {
 			return new Long(lowBits, highBits, unsigned);
 		}
@@ -320480,7 +326043,7 @@ var init_bson = __esmMin((() => {
 			if (!Long.isLong(divisor)) divisor = Long.fromValue(divisor);
 			if (divisor.isZero()) throw new BSONError("division by zero");
 			if (wasm) {
-				if (!this.unsigned && this.high === -2147483648 && divisor.low === -1 && divisor.high === -1) return this;
+				if (!this.unsigned && this.high === -0x80000000 && divisor.low === -1 && divisor.high === -1) return this;
 				const low = (this.unsigned ? wasm.div_u : wasm.div_s)(this.low, this.high, divisor.low, divisor.high);
 				return Long.fromBits(low, wasm.get_high(), this.unsigned);
 			}
@@ -321128,7 +326691,7 @@ var init_bson = __esmMin((() => {
 				dec.high = dec.high.or(significand.high.and(Long.fromNumber(0x7fffffffffff)));
 			} else {
 				dec.high = dec.high.or(Long.fromNumber(biasedExponent & 16383).shiftLeft(49));
-				dec.high = dec.high.or(significand.high.and(Long.fromNumber(562949953421311)));
+				dec.high = dec.high.or(significand.high.and(Long.fromNumber(0x1ffffffffffff)));
 			}
 			dec.low = significand.low;
 			if (isNegative) dec.high = dec.high.or(Long.fromString("9223372036854775808"));
@@ -321271,8 +326834,8 @@ var init_bson = __esmMin((() => {
 		static fromString(value) {
 			const coercedValue = Number(value);
 			if (value === "NaN") return new Double(NaN);
-			if (value === "Infinity") return new Double(Infinity);
-			if (value === "-Infinity") return new Double(-Infinity);
+			if (value === "Infinity") return new Double(1e400);
+			if (value === "-Infinity") return new Double(-1e400);
 			if (!Number.isFinite(coercedValue)) throw new BSONError(`Input: ${value} is not representable as a Double`);
 			if (value.trim() !== value) throw new BSONError(`Input: '${value}' contains whitespace`);
 			if (value === "") throw new BSONError(`Input is an empty string`);
@@ -321441,10 +327004,10 @@ var init_bson = __esmMin((() => {
 				const time = Math.floor(Date.now() / 1e3);
 				const inc = ObjectId.getInc();
 				const pu = ObjectId.PROCESS_UNIQUE ??= ByteUtils.randomBytes(5);
-				this.i0 = time >>> 8 & 16777215;
+				this.i0 = time >>> 8 & 0xffffff;
 				this.i1 = (time & 255) << 16 | pu[0] << 8 | pu[1];
 				this.i2 = pu[2] << 16 | pu[3] << 8 | pu[4];
-				this.i3 = inc & 16777215;
+				this.i3 = inc & 0xffffff;
 			} else if (ArrayBuffer.isView(workingId) && workingId.byteLength === 12) this.setFromBytes(workingId instanceof Uint8Array ? workingId : ByteUtils.toLocalBufferType(workingId));
 			else if (typeof workingId === "string") {
 				if (ObjectId.validateHexString(workingId)) {
@@ -321698,8 +327261,8 @@ var init_bson = __esmMin((() => {
 				const i = Number(low.i);
 				if (t < 0 || Number.isNaN(t)) throw new BSONError("Timestamp constructed from { t, i } must provide a positive t");
 				if (i < 0 || Number.isNaN(i)) throw new BSONError("Timestamp constructed from { t, i } must provide a positive i");
-				if (t > 4294967295) throw new BSONError("Timestamp constructed from { t, i } must provide t equal or less than uint32 max");
-				if (i > 4294967295) throw new BSONError("Timestamp constructed from { t, i } must provide i equal or less than uint32 max");
+				if (t > 0xffffffff) throw new BSONError("Timestamp constructed from { t, i } must provide t equal or less than uint32 max");
+				if (i > 0xffffffff) throw new BSONError("Timestamp constructed from { t, i } must provide i equal or less than uint32 max");
 				super(i, t, true);
 			} else throw new BSONError("A Timestamp can only be constructed with: bigint, Long, or { t: number; i: number }");
 		}
@@ -322095,7 +327658,6 @@ function tryLoadLuaAliases(rFunc, files, callBack, onEnd, loadAll = false) {
 	}
 	tryNext(0);
 }
-var init_LuaAliases = __esmMin((() => {}));
 // src/DB/Loaders/LuaTableLoader.js
 function createLuaTableLoaders(getUserCharpage, grfCharpage) {
 	const userStringDecoder = CodepageManager;
@@ -322890,23 +328452,25 @@ function loadPetEvolution(filename, callback, onEnd) {
 }
 function createPetDatabase(DB) {
 	return class PetDatabase {
+		/**
+		* @see docs/reference/pet/talk-wire-format.md
+		*/
 		static getPetTalk(data) {
-			const mobId = parseInt(data.toString().substring(0, 4)) || 1001;
-			const hungryState = parseInt(data.toString().substring(4, 6)) || 0;
-			const actionState = parseInt(data.toString().substring(6, 7)) || 0;
-			if (hungryState >= Object.keys(PetHungryState_default).length || actionState >= Object.keys(PetMessageConst_default).length) return false;
+			const value = Math.floor(data / 10);
+			const hungryState = value % 10;
+			const rest = Math.floor(value / 10);
+			const actionState = rest % 10;
+			const mobId = Math.floor(rest / 10) || 1001;
+			if (hungryState < 0 || actionState < 0 || hungryState >= Object.keys(PetHungryState_default).length || actionState >= Object.keys(PetMessageConst_default).length) return false;
 			let mobName, hungryText, actionText;
-			if (mobId && mobId >= 1e3 && mobId < 4e3) mobName = (MonsterTable_default[mobId] || MonsterTable_default[1001]).toLowerCase();
-			if (hungryState !== null && hungryState !== void 0) hungryText = DB.getPetHungryText(parseInt(hungryState));
-			if (actionState !== null && actionState !== void 0) actionText = DB.getPetActText(parseInt(actionState));
+			if (mobId && (MonsterTable_default[mobId] || mobId >= 1e3 && mobId < 4e3)) mobName = (MonsterTable_default[mobId] || MonsterTable_default[1001]).toLowerCase();
+			if (hungryState !== null && hungryState !== void 0) hungryText = DB.getPetHungryText(hungryState);
+			if (actionState !== null && actionState !== void 0) actionText = DB.getPetActText(actionState);
 			if (!mobName || !hungryText || !actionText) return false;
-			if (PetTalkTable && PetTalkTable[mobName] && PetTalkTable[mobName][hungryText] && PetTalkTable[mobName][hungryText][actionText]) {
-				let rnd = 0;
-				if (PetTalkTable[mobName][hungryText][actionText] instanceof Array) {
-					rnd = parseInt(Math.random() * 100 % PetTalkTable[mobName][hungryText][actionText].length);
-					return CodepageManager.decodeString(PetTalkTable[mobName][hungryText][actionText][rnd]);
-				}
-				return CodepageManager.decodeString(PetTalkTable[mobName][hungryText][actionText]);
+			const tableEntry = PetTalkTable?.[mobName]?.[hungryText]?.[actionText];
+			if (tableEntry) {
+				const raw = Array.isArray(tableEntry) ? tableEntry[Math.floor(Math.random() * tableEntry.length)] : tableEntry;
+				return CodepageManager.decodeString(raw).replace(/^\t+|\t+$/g, "");
 			}
 			return false;
 		}
@@ -322955,11 +328519,15 @@ function createPetDatabase(DB) {
 			return "hungry";
 		}
 		static getPetEmotion(hunger, friendly, act) {
-			if (petEmotionTable[hunger][friendly][act]) return petEmotionTable[hunger][friendly][act];
+			const emotion = petEmotionTable[hunger]?.[friendly]?.[act];
+			if (emotion !== void 0 && emotion !== -1) return emotion;
 			return false;
 		}
-		static getPetTalkNumber(job, act, hungry) {
-			return parseInt(job.toString() + ("0" + hungry).slice(-2) + act.toString());
+		/**
+		* @see docs/reference/pet/talk-wire-format.md
+		*/
+		static getPetTalkNumber(job, act, hungry, sex = 0) {
+			return ((job * 10 + act) * 10 + hungry) * 10 + (sex ? 1 : 0);
 		}
 		static getPetByJobID(jobID) {
 			return PetDBTable[jobID] || null;
@@ -323050,6 +328618,8 @@ function createDBServices(DB) {
 			resetClientData: () => {
 				itemDatabase.resetItemData();
 				resetSystemData();
+				resetMapSkyData();
+				ExternalSettings.reset();
 			},
 			setMapAlias,
 			MemoryManager,
@@ -323068,6 +328638,8 @@ function createDBServices(DB) {
 			PACKET,
 			PACKETVER: PacketVerManager_default,
 			PrivateAirship: PrivateAirship$1,
+			ExternalSettings,
+			loadExternalSettings,
 			mergeRandomOptions,
 			ReputeGroup,
 			ReputeInfo,
@@ -323109,6 +328681,7 @@ function createDBServices(DB) {
 			loadWorldMapInfo,
 			loadXMLFile,
 			mergeEz2Effects,
+			mergeMapSkyData,
 			ownerNames,
 			parseFogEntry,
 			parseIndoorEntry,
@@ -323146,11 +328719,12 @@ var init_DBServices = __esmMin((() => {
 	init_Ez2EffectMerge();
 	init_Ez2EffectData();
 	init_HatEffectLoader();
+	init_WeatherEffect();
 	init_PrivateAirship$3();
+	init_ExternalSettings();
 	init_StatusInfoLoader();
 	init_TableLoader();
 	init_ClientFont();
-	init_LuaAliases();
 	init_LuaTableLoader();
 	init_LuaRuntime();
 	init_OwnerNameResolver();
@@ -323272,10 +328846,56 @@ function isMonster(jobid) {
 	return jobid >= 1001 && jobid <= 3999 || jobid >= 2e4 && jobid < 20834 || jobid >= 20852 && jobid < 22301 || jobid > 22313 && jobid < 22322;
 }
 function isPlayer(jobid) {
-	return jobid >= 0 && jobid < 45 || jobid >= 4001 && jobid <= 4361 || jobid == 4294967294;
+	return jobid >= 0 && jobid < 45 || jobid >= 4001 && jobid <= 4361 || jobid == 0xfffffffe;
 }
 function isDoram(jobid) {
 	return jobid >= 4217 && jobid <= 4220 || jobid === 4308 || jobid === 4315;
+}
+/**
+* 3rd classes and their riding/baby/2nd-costume variants (CSession::IsTreeGroupTwo).
+*
+* @param {number} jobid
+* @return {boolean}
+*/
+function isThirdJob(jobid) {
+	return jobid >= JobConst_default.RUNE_KNIGHT && jobid <= JobConst_default.MECHANIC2_B || jobid >= JobConst_default.RUNE_KNIGHT_2ND && jobid <= JobConst_default.ROYAL_GUARD2_2ND || THIRD_JOB_MOUNTS.has(jobid);
+}
+/**
+* 4th classes and 4th expanded/Doram classes (CSession::IsTreeGroupThree).
+*
+* @param {number} jobid
+* @return {boolean}
+*/
+function isFourthJob(jobid) {
+	return jobid >= JobConst_default.DRAGON_KNIGHT && jobid <= JobConst_default.IMPERIAL_GUARD2 || jobid >= JobConst_default.SKY_EMPEROR && jobid <= JobConst_default.SKY_EMPEROR2 || jobid === JobConst_default.ALITEA || jobid === JobConst_default.ALITEA_RIDING;
+}
+/**
+* Super Novice Expanded (2nd) variants (CSession::IsSuperNovice2Job).
+*
+* @param {number} jobid
+* @return {boolean}
+*/
+function isSuperNovice2(jobid) {
+	return jobid === JobConst_default.SUPERNOVICE2 || jobid === JobConst_default.SUPERNOVICE2_B || jobid === JobConst_default.PORING_SNOVICE2 || jobid === JobConst_default.PORING_SNOVICE2_B;
+}
+/**
+* Expanded upper jobs (Kagerou/Oboro, Rebellion, Star Emperor, Soul Reaper, etc.;
+* CSession::IsExpandedJob excluding 4th jobs which take priority).
+*
+* @param {number} jobid
+* @return {boolean}
+*/
+function isExpandedUpperJob(jobid) {
+	return EXPANDED_UPPER_JOBS.has(jobid);
+}
+/**
+* Homunculus S (new homunculus tier, CSession::IsNewMercenaryJob).
+*
+* @param {number} jobid
+* @return {boolean}
+*/
+function isHomunculusS(jobid) {
+	return jobid >= 6048 && jobid <= 6052;
 }
 function isBaby(jobid) {
 	return BabyTable_default.indexOf(jobid) > -1;
@@ -323435,9 +329055,65 @@ function getJobClass(job) {
 		default: return "Base_Class";
 	}
 }
+var THIRD_JOB_MOUNTS, EXPANDED_UPPER_JOBS;
 var init_JobClassification = __esmMin((() => {
 	init_JobConst();
 	init_BabyTable();
+	THIRD_JOB_MOUNTS = /* @__PURE__ */ new Set([
+		JobConst_default.PIG_GENETIC,
+		JobConst_default.SHEEP_SURA,
+		JobConst_default.SHEEP_ARCB,
+		JobConst_default.FOX_SORCERER,
+		JobConst_default.FOX_WARLOCK,
+		JobConst_default.DOG_G_CROSS,
+		JobConst_default.DOG_CHASER,
+		JobConst_default.OSTRICH_MINSTREL,
+		JobConst_default.OSTRICH_WANDER,
+		JobConst_default.FOX_WARLOCK_B,
+		JobConst_default.SHEEP_ARCB_B,
+		JobConst_default.DOG_G_CROSS_B,
+		JobConst_default.FOX_SORCERER_B,
+		JobConst_default.OSTRICH_MINSTREL_B,
+		JobConst_default.OSTRICH_WANDER_B,
+		JobConst_default.SHEEP_SURA_B,
+		JobConst_default.PIG_GENETIC_B,
+		JobConst_default.DOG_CHASER_B,
+		JobConst_default.PIG_MECHANIC,
+		JobConst_default.OSTRICH_RANGER,
+		JobConst_default.LION_ROYAL_GUARD,
+		JobConst_default.LION_RUNE_KNIGHT,
+		JobConst_default.PIG_MECHANIC_B,
+		JobConst_default.OSTRICH_RANGER_B,
+		JobConst_default.LION_ROYAL_GUARD_B,
+		JobConst_default.LION_RUNE_KNIGHT_B
+	]);
+	EXPANDED_UPPER_JOBS = /* @__PURE__ */ new Set([
+		JobConst_default.KAGEROU,
+		JobConst_default.OBORO,
+		JobConst_default.FROG_KAGEROU,
+		JobConst_default.FROG_OBORO,
+		JobConst_default.REBELLION,
+		JobConst_default.PECO_REBELLION,
+		JobConst_default.KAGEROU_B,
+		JobConst_default.OBORO_B,
+		JobConst_default.REBELLION_B,
+		JobConst_default.FROG_KAGEROU_B,
+		JobConst_default.FROG_OBORO_B,
+		JobConst_default.PECO_REBELLION_B,
+		JobConst_default.STAR_EMPEROR,
+		JobConst_default.SOUL_REAPER,
+		JobConst_default.STAR_EMPEROR_B,
+		JobConst_default.SOUL_REAPER_B,
+		JobConst_default.STAR_EMPEROR2,
+		JobConst_default.STAR_EMPEROR2_B,
+		JobConst_default.HAETAE_STAR_EMPEROR,
+		JobConst_default.HAETAE_SOUL_REAPER,
+		JobConst_default.HAETAE_STAR_EMPEROR_B,
+		JobConst_default.HAETAE_SOUL_REAPER_B,
+		JobConst_default.KARNOS,
+		JobConst_default.KARNOS_B,
+		JobConst_default.KARNOS_RIDING
+	]);
 }));
 // src/DB/Jobs/JobGroups.js
 function createJobGroups() {
@@ -323820,7 +329496,6 @@ function formatMsgToHtml(msg) {
 	if (hasOpenSpan) msg += "</span>";
 	return msg;
 }
-var init_Formatting = __esmMin((() => {}));
 // src/DB/DBManager.js
 var DBManager_exports = /* @__PURE__ */ __exportAll({ default: () => DB });
 var initialJobGroups, DB, EquipmentRules, NavigationSystem, ActorResourcePaths, PetDatabase, signBoards, systemDatabase, itemDatabase, mapDatabase, ownerNames, emblemLoader, bootstrap;
@@ -323832,7 +329507,7 @@ var init_DBManager = __esmMin((() => {
 	init_SkillDescriptions();
 	init_HatEffectLoader();
 	init_ItemLink();
-	init_Formatting();
+	init_ExternalSettings();
 	initialJobGroups = createJobGroups();
 	DB = class DB {
 		/**
@@ -323895,6 +329570,21 @@ var init_DBManager = __esmMin((() => {
 		}
 		static isDoram(jobid) {
 			return isDoram.call(this, jobid);
+		}
+		static isThirdJob(jobid) {
+			return isThirdJob.call(this, jobid);
+		}
+		static isFourthJob(jobid) {
+			return isFourthJob.call(this, jobid);
+		}
+		static isSuperNovice2(jobid) {
+			return isSuperNovice2.call(this, jobid);
+		}
+		static isExpandedUpperJob(jobid) {
+			return isExpandedUpperJob.call(this, jobid);
+		}
+		static isHomunculusS(jobid) {
+			return isHomunculusS.call(this, jobid);
 		}
 		/**
 		* Is character id a baby ?
@@ -324623,11 +330313,12 @@ var init_DBManager = __esmMin((() => {
 		* @param {integer} job (mob id)
 		* @param {integer} action
 		* @param {integer} hungry state
+		* @param {integer} [sex=0] player sex (0 or 1)
 		* @return {integer} message data
 		*
 		* @author MrUnzO
 		*/
-		static getPetTalkNumber(job, act, hungry) {
+		static getPetTalkNumber(job, act, hungry, sex) {
 			return PetDatabase.getPetTalkNumber(...arguments);
 		}
 		/**
@@ -324885,6 +330576,14 @@ var init_DBManager = __esmMin((() => {
 		*/
 		static getCashShopBannerTable() {
 			return systemDatabase.SystemDatabase.getCashShopBannerTable(...arguments);
+		}
+		/**
+		* Get loaded ExternalSettings accessor (MaxLevelTable, Level99AuraTable, MaxLevelAuraTable).
+		*
+		* @returns {typeof ExternalSettings}
+		*/
+		static getExternalSettings() {
+			return ExternalSettings;
 		}
 	};
 	initialJobGroups = null;
@@ -328296,7 +333995,7 @@ function walkTo(from_x, from_y, to_x, to_y, range, moveStartTime, moveEndTime, i
 	const hasCurrentPos = isFinite(curX) && isFinite(curY) && (curX !== 0 || curY !== 0);
 	const curCellX = Math.round(curX);
 	const curCellY = Math.round(curY);
-	const distFromStart = hasCurrentPos ? Math.hypot(curCellX - from_x, curCellY - from_y) : Infinity;
+	const distFromStart = hasCurrentPos ? Math.hypot(curCellX - from_x, curCellY - from_y) : 1e400;
 	if (distFromStart > 16 || !hasCurrentPos) {
 		this.position[0] = from_x;
 		this.position[1] = from_y;
@@ -328837,10 +334536,10 @@ function render$6(modelView, projection) {
 	this.animations.process();
 	this.walkProcess();
 	this.entitiesWalkProcess();
-	this.boundingRect.x1 = Infinity;
-	this.boundingRect.y1 = -Infinity;
-	this.boundingRect.x2 = -Infinity;
-	this.boundingRect.y2 = Infinity;
+	this.boundingRect.x1 = 1e400;
+	this.boundingRect.y1 = -1e400;
+	this.boundingRect.x2 = -1e400;
+	this.boundingRect.y2 = 1e400;
 	if (this.effectColor[3]) {
 		this.renderEntity();
 		this.attachments.render(Date.now());
@@ -329298,7 +334997,7 @@ var init_EntityRender = __esmMin((() => {
 				}
 				return;
 			}
-			if (rect.x1 === Infinity || rect.x2 === -Infinity || rect.y1 === -Infinity || rect.y2 === Infinity) {
+			if (rect.x1 === 1e400 || rect.x2 === -1e400 || rect.y1 === -1e400 || rect.y2 === 1e400) {
 				rect.x1 = -25;
 				rect.x2 = 25;
 				rect.y1 = 45;
@@ -330373,67 +336072,236 @@ var init_EntityAnimations = __esmMin((() => {
 	};
 }));
 // src/Renderer/Entity/EntityAura.js
+function isAuraOwnerEntity(entity) {
+	if (!entity || !entity.constructor) return false;
+	const EntityCtor = entity.constructor;
+	return entity.objecttype === EntityCtor.TYPE_PC || entity.objecttype === EntityCtor.TYPE_HOM;
+}
+function positiveOr(value, fallback) {
+	return value > 0 ? value : fallback;
+}
+function hasFiniteNumber(value) {
+	return typeof value === "number" && Number.isFinite(value);
+}
+function resolveLevel99Pair(overridePrefix) {
+	let first = positiveOr(ExternalSettings.getLevel99Aura("Default99LvAura"), EffectConst_default.EF_LEVEL99);
+	let second = positiveOr(ExternalSettings.getLevel99Aura("Default99LvAura_sub"), EffectConst_default.EF_LEVEL99_ORB1);
+	if (overridePrefix) {
+		const overrideFirst = ExternalSettings.getLevel99Aura(overridePrefix);
+		const overrideSecond = ExternalSettings.getLevel99Aura(`${overridePrefix}_sub`);
+		if (overrideFirst > 0) first = overrideFirst;
+		if (overrideSecond > 0) second = overrideSecond;
+	}
+	return {
+		first,
+		second
+	};
+}
+function resolveLegacyAuraPair(job) {
+	if (isBaby(job)) return resolveLevel99Pair("Baby99LvAura");
+	if (job > 4e3 || isSuperNovice1(job)) return resolveLevel99Pair("SecondHigh99LvAura");
+	return resolveLevel99Pair(null);
+}
+function resolveTierOrLegacy(level, job, tierOverride, officialCap, legacyDefaultLv, getTierPair) {
+	const hasOverride = hasFiniteNumber(tierOverride);
+	const cap = hasOverride ? tierOverride : officialCap;
+	if (level === cap) return getTierPair(cap);
+	if (!hasOverride && hasFiniteNumber(legacyDefaultLv) && level >= legacyDefaultLv) return resolveLegacyAuraPair(job);
+	return null;
+}
+function isSuperNovice1(job) {
+	return job === JobConst_default.SUPERNOVICE || job === JobConst_default.SUPERNOVICE_B || job === JobConst_default.PORING_SNOVICE || job === JobConst_default.PORING_SNOVICE_B;
+}
+function arraysEqual(a, b) {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+/**
+* Resolve the official (first, second) level aura effect IDs for an entity,
+* matching CGameActor::UpdateMaxLevelAura and GameObject.cpp (AM_MAKE_LEVEL*).
+*
+* @param {object} entity
+* @param {object} [serverAuraConfig]
+* @return {{ first: number, second: number } | null}
+*/
+function resolveEntityAuraPair(entity, serverAuraConfig) {
+	if (!entity) return null;
+	const EntityCtor = entity.constructor;
+	const isPC = entity.objecttype === EntityCtor.TYPE_PC;
+	const isHomun = entity.objecttype === EntityCtor.TYPE_HOM;
+	if (!isPC && !isHomun) return null;
+	if (entity._monster_transform || entity._active_monster_transform) return null;
+	const job = entity._job;
+	const level = entity.clevel | 0;
+	const serverCfg = serverAuraConfig || {};
+	const legacyDefaultLv = hasFiniteNumber(serverCfg.defaultLv) ? serverCfg.defaultLv : null;
+	if (isThirdJob(job)) return resolveTierOrLegacy(level, job, serverCfg.thirdLv, ExternalSettings.getMaxLevel("BaseLevel3rd"), legacyDefaultLv, (cap) => {
+		const [firstKey, firstFallback, secondKey, secondFallback] = cap === 150 ? [
+			"Default150LvAura",
+			EffectConst_default.EF_LEVEL150,
+			"Default150LvAura_sub",
+			EffectConst_default.EF_LEVEL150_SUB
+		] : [
+			"Default185LvAura",
+			EffectConst_default.EF_LEVEL185,
+			"Default185LvAura_sub",
+			EffectConst_default.EF_LEVEL185_SUB
+		];
+		return {
+			first: positiveOr(ExternalSettings.getMaxLevelAura(firstKey), firstFallback),
+			second: positiveOr(ExternalSettings.getMaxLevelAura(secondKey), secondFallback)
+		};
+	});
+	if (isFourthJob(job)) return resolveTierOrLegacy(level, job, serverCfg.fourthLv, ExternalSettings.getMaxLevel("BaseLevel4th"), legacyDefaultLv, () => ({
+		first: positiveOr(ExternalSettings.getMaxLevelAura("MaxLevelEffect4th"), EffectConst_default.EF_LEVEL4TH),
+		second: positiveOr(ExternalSettings.getMaxLevelAura("MaxLevelEffect4th_sub"), EffectConst_default.EF_LEVEL4TH_SUB)
+	}));
+	if (isSuperNovice2(job)) return resolveTierOrLegacy(level, job, serverCfg.extend2Lv, ExternalSettings.getMaxLevel("BaseLevelExtend2"), legacyDefaultLv, () => ({
+		first: positiveOr(ExternalSettings.getMaxLevelAura("Default160LvAura"), EffectConst_default.EF_LEVEL160),
+		second: positiveOr(ExternalSettings.getMaxLevelAura("Default160LvAura_sub"), EffectConst_default.EF_LEVEL160_SUB)
+	}));
+	if (isExpandedUpperJob(job)) return resolveTierOrLegacy(level, job, serverCfg.upperJobLv, ExternalSettings.getMaxLevel("BaseLevelUpperJob"), legacyDefaultLv, () => ({
+		first: positiveOr(ExternalSettings.getMaxLevelAura("UpperJobMaxLvAura"), EffectConst_default.EF_LEVEL185),
+		second: positiveOr(ExternalSettings.getMaxLevelAura("UpperJobMaxLvAura_sub"), EffectConst_default.EF_LEVEL185_SUB)
+	}));
+	if (isHomun || isHomunculus(job)) {
+		const hasOverride = hasFiniteNumber(serverCfg.homunLv);
+		if (level === (hasOverride ? serverCfg.homunLv : ExternalSettings.getMaxLevel("BaseLevelHomun"))) return {
+			first: positiveOr(ExternalSettings.getMaxLevelAura("HomunMaxLvAura"), EffectConst_default.EF_LEVEL150),
+			second: positiveOr(ExternalSettings.getMaxLevelAura("HomunMaxLvAura_sub"), EffectConst_default.EF_LEVEL150_SUB)
+		};
+		const meetsLegacy = !hasOverride && hasFiniteNumber(legacyDefaultLv) && level >= legacyDefaultLv;
+		const meetsBase99 = !hasFiniteNumber(legacyDefaultLv) && !isHomunculusS(job) && level === ExternalSettings.getMaxLevel("BaseLevel");
+		if (meetsLegacy || meetsBase99) return resolveLevel99Pair("Homun99LvAura");
+		return null;
+	}
+	if (isDoram(job)) return resolveTierOrLegacy(level, job, serverCfg.doramLv, ExternalSettings.getMaxLevel("BaseLevelDoram"), legacyDefaultLv, () => ({
+		first: positiveOr(ExternalSettings.getMaxLevelAura("Default160LvAura"), EffectConst_default.EF_LEVEL160),
+		second: positiveOr(ExternalSettings.getMaxLevelAura("Default160LvAura_sub"), EffectConst_default.EF_LEVEL160_SUB)
+	}));
+	if (!(hasFiniteNumber(legacyDefaultLv) ? level >= legacyDefaultLv : level === ExternalSettings.getMaxLevel("BaseLevel"))) return null;
+	return resolveLegacyAuraPair(job);
+}
+/**
+* Resolve desired active effect IDs for an entity given aura preference level.
+*
+* @param {object} entity
+* @param {number} auraMode 0 = off, 1 = simplified, 2 = full
+* @param {object} [serverAuraConfig]
+* @return {number[]}
+*/
+function resolveDesiredAuraEffects(entity, auraMode, serverAuraConfig) {
+	if (!(auraMode > 0)) return [];
+	const pair = resolveEntityAuraPair(entity, serverAuraConfig);
+	if (!pair) return [];
+	return (auraMode >= 2 ? [pair.first, pair.second] : [pair.second]).filter((id) => id > 0);
+}
 /**
 * Export
 */
 function init$3() {
 	this.aura = new Aura(this);
 }
-var _auraSettings, normalEffects, simpleEffects, Aura;
+var ALL_AURA_EFFECT_IDS, Aura;
 var init_EntityAura = __esmMin((() => {
 	init_EffectConst();
+	init_ExternalSettings();
+	init_JobClassification();
+	init_JobConst();
 	init_Map();
 	init_Configs();
-	_auraSettings = { defaultLv: 99 };
-	normalEffects = [
+	init_EntityManager();
+	ALL_AURA_EFFECT_IDS = [
 		EffectConst_default.EF_LEVEL99,
 		EffectConst_default.EF_LEVEL99_2,
-		EffectConst_default.EF_LEVEL99_3
+		EffectConst_default.EF_LEVEL99_3,
+		EffectConst_default.EF_LEVEL99_4,
+		EffectConst_default.EF_LEVEL99_5,
+		EffectConst_default.EF_LEVEL99_6,
+		EffectConst_default.EF_LEVEL99_150,
+		EffectConst_default.EF_LEVEL99_ORB1,
+		EffectConst_default.EF_LEVEL99_ORB2,
+		EffectConst_default.EF_LEVEL150,
+		EffectConst_default.EF_LEVEL150_SUB,
+		EffectConst_default.EF_LEVEL160,
+		EffectConst_default.EF_LEVEL160_SUB,
+		EffectConst_default.EF_LEVEL185,
+		EffectConst_default.EF_LEVEL185_SUB,
+		EffectConst_default.EF_LEVEL4TH,
+		EffectConst_default.EF_LEVEL4TH_SUB
 	];
-	simpleEffects = [EffectConst_default.EF_LEVEL99_3];
 	Aura = class {
 		constructor(entity) {
 			this.isLoaded = false;
 			this.entity = entity;
 			this.lastAuraState = 0;
+			this.activeEffects = [];
+			this._effectManager = null;
+			this._removing = false;
 		}
 		/**
-		* Show aura
+		* Show or update aura for the attached entity.
 		*/
 		load(effectManager) {
-			const server = Configs.getServer();
-			/** @type {TAuraSettings} - merge server aura config with default settings */
-			const settings = server != null ? Object.assign({}, _auraSettings, server.aura) : Object.assign({}, _auraSettings);
-			if (Map_default.aura > 0 && this.entity.clevel >= settings.defaultLv) {
-				if (this.entity.isVisible()) {
-					if (this.lastAuraState !== Map_default.aura && this.isLoaded) this.remove(effectManager);
-					if (!this.isLoaded) {
-						const effects = Map_default.aura < 2 ? simpleEffects : normalEffects;
-						for (let effectIndex = 0; effectIndex < effects.length; effectIndex++) effectManager.spam({
-							ownerAID: this.entity.GID,
-							position: this.entity.position,
-							effectId: effects[effectIndex]
-						});
-						this.isLoaded = true;
-						this.lastAuraState = Map_default.aura;
-					}
-				} else this.remove(effectManager);
-			} else if (this.isLoaded) {
+			if (!effectManager) return;
+			if (!isAuraOwnerEntity(this.entity)) {
+				if (this.isLoaded || this.activeEffects.length > 0) this.remove(effectManager);
+				return;
+			}
+			this._effectManager = effectManager;
+			const gid = this.entity.GID;
+			const liveEntity = EntityManager.get(gid);
+			const isDeadPc = this.entity.objecttype === this.entity.constructor.TYPE_PC && this.entity.action === this.entity.ACTION.DIE && this.entity.remove_tick === 0;
+			if (gid < 0 || this.entity.remove_tick > 0 || (liveEntity ? liveEntity !== this.entity : !isDeadPc)) {
+				this.remove(effectManager);
+				return;
+			}
+			if (!Map_default.effect || Map_default.aura <= 0 || !this.entity.isVisible()) {
 				this.remove(effectManager);
 				this.lastAuraState = Map_default.aura;
+				return;
 			}
+			const server = Configs.getServer();
+			const desired = resolveDesiredAuraEffects(this.entity, Map_default.aura, server ? server.aura : null);
+			if (desired.length === 0) {
+				if (this.isLoaded || this.activeEffects.length > 0) this.remove(effectManager);
+				this.lastAuraState = Map_default.aura;
+				return;
+			}
+			if (this.isLoaded && this.lastAuraState === Map_default.aura && arraysEqual(this.activeEffects, desired) && (typeof effectManager.has !== "function" || desired.every((id) => effectManager.has(gid, id)))) return;
+			this.remove(effectManager);
+			for (let i = 0; i < desired.length; i++) effectManager.spam({
+				ownerAID: gid,
+				ownerEntity: this.entity,
+				position: this.entity.position,
+				effectId: desired[i]
+			});
+			this.activeEffects = desired.slice();
+			this.isLoaded = true;
+			this.lastAuraState = Map_default.aura;
 		}
 		/**
 		* Hide aura
 		*/
 		remove(effectManager) {
-			effectManager.remove(null, this.entity.GID, normalEffects);
-			this.free();
+			if (this._removing) return;
+			this._removing = true;
+			try {
+				const manager = effectManager || this._effectManager;
+				const entity = this.entity;
+				const toRemove = this.activeEffects.length > 0 ? this.activeEffects.slice() : isAuraOwnerEntity(entity) ? ALL_AURA_EFFECT_IDS : [];
+				this.free();
+				if (manager && entity && entity.GID >= 0 && toRemove.length > 0) manager.remove(null, entity.GID, toRemove);
+			} finally {
+				this._removing = false;
+			}
 		}
 		/**
-		* Hide aura
+		* Reset local aura state
 		*/
 		free() {
+			this.activeEffects.length = 0;
 			this.isLoaded = false;
 		}
 	};
@@ -330866,7 +336734,7 @@ var init_Entity$1 = __esmMin((() => {
 			this.room.clean();
 			this.attachments.remove("lockon");
 			this.animations.free();
-			this.aura.free();
+			this.aura.remove();
 			this.dropEffect.free();
 			this.remove_tick = 0;
 			this.remove_delay = 0;
@@ -331533,7 +337401,7 @@ function intersect() {
 */
 function getClosestEntity(sourceEntity, type) {
 	let closestEntity = false;
-	let distance = Infinity;
+	let distance = 1e400;
 	const srcX = sourceEntity.position[0];
 	const srcY = sourceEntity.position[1];
 	const view_range = GraphicsSettings.performanceMode ? GraphicsSettings.viewArea : 20;
@@ -331544,7 +337412,7 @@ function getClosestEntity(sourceEntity, type) {
 			const dy = entity.position[1] - srcY;
 			const distSq = dx * dx + dy * dy;
 			if (distSq > viewRangeSq) return;
-			let dst = Infinity;
+			let dst = 1e400;
 			if (closestEntity) {
 				if (distSq < distance * distance) {
 					dst = getPathDistance(sourceEntity, entity);
@@ -331572,7 +337440,7 @@ function getClosestEntity(sourceEntity, type) {
 */
 function getLowestHpEntity(sourceEntity, type) {
 	let lowestHpEntity = null;
-	let lowestHp = Infinity;
+	let lowestHp = 1e400;
 	const srcX = sourceEntity.position[0];
 	const srcY = sourceEntity.position[1];
 	const view_range = GraphicsSettings.performanceMode ? GraphicsSettings.viewArea : 20;
@@ -333641,7 +339509,7 @@ var init_StatusIcons$2 = __esmMin((() => {
 // src/UI/Components/StatusIcons/StatusIcons.css?raw
 var StatusIcons_default$1;
 var init_StatusIcons$1 = __esmMin((() => {
-	StatusIcons_default$1 = ":host {\r\n	top: 166px;\r\n	right: 20px;\r\n	overflow: visible;\r\n}\r\n\r\n#StatusIcons {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state {\r\n	position: absolute;\r\n}\r\n\r\n#StatusIcons .state .description {\r\n	display: none;\r\n	z-index: 51;\r\n	position: absolute;\r\n	right: 33px;\r\n	top: 0px;\r\n	padding: 0px 5px 0px 5px;\r\n	background-color: rgba(0, 0, 0, 0.5);\r\n	border: 1px solid #c6c6c6;\r\n	border-radius: 3px;\r\n	color: white;\r\n	text-shadow: 1px 1px black;\r\n	white-space: nowrap;\r\n	line-height: 16px;\r\n}\r\n\r\n#StatusIcons .state:hover .description {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state canvas {\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n";
+	StatusIcons_default$1 = ":host {\r\n	top: 166px;\r\n	right: 20px;\r\n	overflow: visible;\r\n}\r\n\r\n#StatusIcons {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state {\r\n	position: absolute;\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n\r\n#StatusIcons .state .pie {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 32px;\r\n	height: 32px;\r\n	pointer-events: none;\r\n	contain: strict;\r\n}\r\n\r\n#StatusIcons .state .description {\r\n	display: none;\r\n	z-index: 51;\r\n	position: absolute;\r\n	right: 33px;\r\n	top: 0px;\r\n	padding: 0px 5px 0px 5px;\r\n	background-color: rgba(0, 0, 0, 0.5);\r\n	border: 1px solid #c6c6c6;\r\n	border-radius: 3px;\r\n	color: white;\r\n	text-shadow: 1px 1px black;\r\n	white-space: nowrap;\r\n	line-height: 16px;\r\n}\r\n\r\n#StatusIcons .state:hover .description {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state canvas {\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n";
 }));
 // src/UI/Components/StatusIcons/StatusIcons.js
 function loadStatusIcon(index) {
@@ -333708,8 +339576,15 @@ function resetElementsPosition() {
 */
 function removeElementIndex(index) {
 	if (!(index in _status)) return;
-	const element = _status[index].element;
+	const item = _status[index];
+	const element = item.element;
 	if (element && element.parentNode) element.parentNode.removeChild(element);
+	if (_hoveredStatus === item) _hoveredStatus = null;
+	const listIdx = _statusList.indexOf(item);
+	if (listIdx !== -1) {
+		_statusList.splice(listIdx, 1);
+		if (_cursor > listIdx) _cursor--;
+	}
 	ScreenEffectManager.cleanStatusEffect(index);
 	delete _status[index];
 }
@@ -333724,10 +339599,23 @@ function createElement(index) {
 	const canvas = document.createElement("canvas");
 	canvas.width = 32;
 	canvas.height = 32;
+	const pie = document.createElement("div");
+	pie.className = "pie";
+	pie.style.display = "none";
 	state.appendChild(canvas);
-	_status[index] = {};
-	_status[index].element = state;
-	_status[index].ctx = canvas.getContext("2d");
+	state.appendChild(pie);
+	const item = {};
+	_status[index] = item;
+	_statusList.push(item);
+	item.element = state;
+	item.ctx = canvas.getContext("2d");
+	item.pie = pie;
+	item._iconDrawn = false;
+	item._lastCheck = 0;
+	item._lastStep = -1;
+	item._lastColor = null;
+	item._lastText = null;
+	item._hovered = false;
 	if (StatusInfo[index].descript) {
 		const info = document.createElement("div");
 		info.className = "description";
@@ -333744,6 +339632,17 @@ function createElement(index) {
 		if (time.length) {
 			_status[index].time = time[0];
 			_status[index].timeTick = 0;
+			state.addEventListener("mouseenter", () => {
+				if (_status[index]) {
+					_status[index]._hovered = true;
+					_hoveredStatus = _status[index];
+					updateStatusTime(_status[index], Renderer.tick);
+				}
+			});
+			state.addEventListener("mouseleave", () => {
+				if (_status[index]) _status[index]._hovered = false;
+				if (_hoveredStatus === _status[index]) _hoveredStatus = null;
+			});
 		}
 		state.appendChild(info);
 	}
@@ -333766,14 +339665,36 @@ function addElement$4(element) {
 	if (container) container.appendChild(element);
 }
 /**
+* Update the tooltip remaining-time text for a hovered status icon.
+*
+* @param {object} status
+* @param {number} now
+*/
+function updateStatusTime(status, now) {
+	if (!status.time) return;
+	const end = Math.max(now, status.end);
+	const tick = (end - now) / 1e3 | 0;
+	const seconds = tick % 60;
+	const minutes = tick / 60 | 0;
+	const text = now >= end || status.end === 1e400 ? "" : (minutes ? `${minutes} ${DB.getMessage(1807, "minute")} ` : "") + `${seconds} ${DB.getMessage(1808, "second")}`;
+	if (text !== status._lastText) {
+		status._lastText = text;
+		status.time.textContent = text;
+	}
+}
+/**
 * Rendering a status icon
 *
 * @param {object} status
-* @param {number} tick
+* @param {number} now
 */
 function renderStatus(status, now) {
 	if (!status.img) return;
-	const ctx = status.ctx;
+	if (!status._iconDrawn) {
+		status._iconDrawn = true;
+		status.ctx.clearRect(0, 0, 32, 32);
+		status.ctx.drawImage(status.img, 0, 0);
+	}
 	const start = status.start;
 	let end = status.end;
 	let color, perc;
@@ -333783,38 +339704,43 @@ function renderStatus(status, now) {
 		perc = 1 - (end - now) / 6e4;
 	} else {
 		color = "rgba(255,255,255,0.65)";
-		perc = (now - start) / (end - 6e4 - start);
+		perc = end === 1e400 ? 0 : (now - start) / (end - 6e4 - start);
 	}
-	ctx.clearRect(0, 0, 32, 32);
-	ctx.drawImage(status.img, 0, 0);
-	ctx.fillStyle = color;
-	ctx.beginPath();
-	ctx.arc(16, 16, 24, 1.5 * Math.PI, (1.5 + perc * 2) % 2 * Math.PI);
-	ctx.lineTo(16, 16);
-	ctx.fill();
-	if (status.time && status.timeTick + 1e3 < now) {
-		status.timeTick = now;
-		const tick = (end - now) / 1e3 | 0;
-		const seconds = tick % 60;
-		const minutes = tick / 60 | 0;
-		status.time.textContent = now >= end || end === Infinity ? "" : (minutes ? `${minutes} ${DB.getMessage(1807, "minute")} ` : "") + `${seconds} ${DB.getMessage(1808, "second")}`;
+	const step = Math.round(Math.max(0, Math.min(1, perc)) * 64);
+	if (step !== status._lastStep || color !== status._lastColor) {
+		status._lastStep = step;
+		status._lastColor = color;
+		if (step <= 0) status.pie.style.display = "none";
+		else {
+			const deg = Math.round(step / 64 * 360);
+			status.pie.style.display = "";
+			status.pie.style.background = `conic-gradient(${color} ${deg}deg, transparent 0)`;
+		}
 	}
 }
 /**
-* Rendering status icons progressbar
+* Rendering status icons progressbar (staggered across frames for 100+ buffs)
 *
 * @param {number} tick
 */
 function rendering$1(tick) {
-	const indexes = Object.keys(_status);
-	const count = indexes.length;
-	const time_now = Date.now();
-	if (time_now - _last_updated_time > _render_time) {
-		_last_updated_time = time_now;
-		for (let i = 0; i < count; ++i) renderStatus(_status[indexes[i]], tick);
+	if (_hoveredStatus && _hoveredStatus.time && _hoveredStatus.timeTick + 1e3 < tick) {
+		_hoveredStatus.timeTick = tick;
+		updateStatusTime(_hoveredStatus, tick);
+	}
+	const len = _statusList.length;
+	if (!len) return;
+	const count = Math.min(len, MAX_PER_FRAME);
+	for (let i = 0; i < count; ++i) {
+		if (_cursor >= len) _cursor = 0;
+		const status = _statusList[_cursor++];
+		if (tick - status._lastCheck >= _render_time) {
+			status._lastCheck = tick;
+			renderStatus(status, tick);
+		}
 	}
 }
-var StatusIcons, _status, _last_updated_time, _render_time, TKM_ICON_OVERRIDE, StatusIcons_default;
+var StatusIcons, _status, _statusList, _cursor, _hoveredStatus, _render_time, MAX_PER_FRAME, TKM_ICON_OVERRIDE, StatusIcons_default;
 var init_StatusIcons = __esmMin((() => {
 	init_StatusInfo();
 	init_StatusConst();
@@ -333839,8 +339765,11 @@ var init_StatusIcons = __esmMin((() => {
 	*/
 	StatusIcons.needFocus = false;
 	_status = {};
-	_last_updated_time = Date.now();
+	_statusList = [];
+	_cursor = 0;
+	_hoveredStatus = null;
 	_render_time = 500;
+	MAX_PER_FRAME = 10;
 	TKM_ICON_OVERRIDE = {
 		[StatusConst_default.ASPERSIO]: "i_p_SAINT.tga",
 		[StatusConst_default.PROPERTYFIRE]: "i_p_FIRE.tga",
@@ -333869,6 +339798,9 @@ var init_StatusIcons = __esmMin((() => {
 		const container = StatusIcons.getRoot().querySelector("#StatusIcons");
 		if (container) container.innerHTML = "";
 		_status = {};
+		_statusList.length = 0;
+		_cursor = 0;
+		_hoveredStatus = null;
 		ScreenEffectManager.clean();
 	};
 	/**
@@ -333888,12 +339820,17 @@ var init_StatusIcons = __esmMin((() => {
 		if (!(index in _status)) createElement(index);
 		_status[index].start = Renderer.tick;
 		_status[index].end = Renderer.tick + life;
-		if (life === 9999) _status[index].end = Infinity;
+		if (life === 9999) _status[index].end = 1e400;
+		_status[index]._lastStep = -1;
+		_status[index]._lastColor = null;
+		_status[index]._lastText = null;
 		if (_status[index].img) {
 			if (TKM_ICON_OVERRIDE[index]) {
 				const wantVariant = SessionStorage_default.Entity && DB.isTaeKwon(SessionStorage_default.Entity._job) && TKM_ICON_OVERRIDE[index] || null;
-				if (_status[index].tkmVariant !== wantVariant) _status[index].img = null;
-				else return;
+				if (_status[index].tkmVariant !== wantVariant) {
+					_status[index].img = null;
+					_status[index]._iconDrawn = false;
+				} else return;
 			} else return;
 		}
 		loadStatusIcon(index);
@@ -340400,8 +346337,7 @@ function checkReformCriteria() {
 	availableMatList.innerHTML = "";
 	let availableMats = 0;
 	for (const reform of ReformInfo) {
-		const baseItemId = reform.BaseItemId;
-		const items = GetInventoryItemsById$2(baseItemId);
+		const items = GetInventoryItemsById$2(reform.BaseItemId);
 		for (const item of items) {
 			if (item.RefiningLevel < reform.NeedRefineMin || item.RefiningLevel > reform.NeedRefineMax) continue;
 			if (item.Options.filter((option) => option.index !== 0).length < reform.NeedOptionNumMin) continue;
@@ -341157,9 +347093,7 @@ function updateAvailableMatList$1(itemId, itemIndex, countChange, increase) {
 		if (item) {
 			const inventory_count = item.type === ItemType_default.WEAPON || item.type === ItemType_default.ARMOR ? 1 : item.count;
 			const sourceItem = LaphineUIState.sourceItems.find((si) => si.id === itemId);
-			const source_needcount = sourceItem.count;
-			const source_iconname = sourceItem.name;
-			onAddMaterialItem$1(item, inventory_count, source_needcount, source_iconname);
+			onAddMaterialItem$1(item, inventory_count, sourceItem.count, sourceItem.name);
 		}
 	}
 }
@@ -341578,8 +347512,7 @@ function populateAvailableUpgMatList() {
 			if (isValid) {
 				const it = DB.getItemInfo(targetItem.id);
 				if (!it) return;
-				const icon_name = it.identifiedResourceName;
-				onAddMaterialItem(inventoryItem, icon_name);
+				onAddMaterialItem(inventoryItem, it.identifiedResourceName);
 			}
 		});
 	});
@@ -341728,8 +347661,7 @@ function updateAvailableMatList(itemId, itemIndex, remove) {
 			if (targetItem) {
 				const it = DB.getItemInfo(targetItem.id);
 				if (!it) return;
-				const icon_name = it.identifiedResourceName;
-				onAddMaterialItem(item, icon_name);
+				onAddMaterialItem(item, it.identifiedResourceName);
 			}
 		}
 	}
@@ -344119,6 +350051,876 @@ var init_StatusProperty = __esmMin((() => {
 		VAR_SP_UCRT: 252
 	};
 }));
+// src/UI/Components/SlotMachine/SlotMachine.html?raw
+var SlotMachine_default$2;
+var init_SlotMachine$2 = __esmMin((() => {
+	SlotMachine_default$2 = "<div id=\"SlotMachine\">\r\n	<canvas width=\"270\" height=\"260\"></canvas>\r\n</div>\r\n";
+}));
+// src/UI/Components/SlotMachine/SlotMachine.css?raw
+var SlotMachine_default$1;
+var init_SlotMachine$1 = __esmMin((() => {
+	SlotMachine_default$1 = ":host {\r\n	width: 270px;\r\n	height: 260px;\r\n}\r\n\r\n#SlotMachine {\r\n	position: absolute;\r\n	width: 270px;\r\n	height: 260px;\r\n}\r\n\r\n#SlotMachine canvas {\r\n	display: block;\r\n	width: 270px;\r\n	height: 260px;\r\n}\r\n";
+}));
+// src/UI/Components/SlotMachine/SlotMachine.js
+var SlotMachine, _entity, rendering, SlotMachine_default;
+var init_SlotMachine = __esmMin((() => {
+	init_GUIComponent();
+	init_UIManager();
+	init_Client();
+	init_Events();
+	init_Renderer();
+	init_Entity$1();
+	init_SpriteRenderer();
+	init_SlotMachine$2();
+	init_SlotMachine$1();
+	SlotMachine = new GUIComponent("SlotMachine", SlotMachine_default$1);
+	SlotMachine.render = () => SlotMachine_default$2;
+	/**
+	* @var {Sprite,Action} objects
+	*/
+	SlotMachine._sprite = null;
+	SlotMachine._action = null;
+	/**
+	* @var {boolean} sprite and action ready to render
+	*/
+	SlotMachine._loaded = false;
+	/**
+	* @var {number} type
+	*/
+	SlotMachine._type = 0;
+	/**
+	* @var {boolean} result
+	*/
+	SlotMachine._result = false;
+	/**
+	* @var {CanvasRenderingContext2D}
+	*/
+	SlotMachine._ctx = null;
+	_entity = new Entity();
+	/**
+	* @var {number} start tick
+	*/
+	SlotMachine._start = 0;
+	/**
+	* Initialize UI
+	*/
+	SlotMachine.init = function init() {
+		const canvas = this.getRoot().querySelector("canvas");
+		SlotMachine._ctx = canvas.getContext("2d");
+		this._host.style.zIndex = "500";
+		Client.loadFiles(["data/sprite/slotmachine.spr", "data/sprite/slotmachine.act"], (spr, act) => {
+			SlotMachine._sprite = spr;
+			SlotMachine._action = act;
+			SlotMachine._type = 0;
+			SlotMachine._loaded = true;
+			SlotMachine._start = Renderer.tick;
+			if (this._host.parentNode) Renderer.render(rendering);
+		});
+		canvas.addEventListener("mousedown", (event) => {
+			if (SlotMachine._loaded && SlotMachine._type === 0) {
+				SlotMachine.onTry();
+				event.stopImmediatePropagation();
+				event.preventDefault();
+			}
+		});
+	};
+	/**
+	* Once append to body
+	*/
+	SlotMachine.onAppend = function onAppend() {
+		SlotMachine._type = 0;
+		SlotMachine._start = Renderer.tick;
+		this._host.style.top = `${Renderer.height / 2 - 130}px`;
+		this._host.style.left = `${Renderer.width / 2 - 135}px`;
+		if (SlotMachine._sprite && SlotMachine._action) Renderer.render(rendering);
+	};
+	/**
+	* Once removed from body
+	*/
+	SlotMachine.onRemove = function onRemove() {
+		Renderer.stop(rendering);
+	};
+	/**
+	* Set the result
+	*
+	* @param {boolean} result
+	*/
+	SlotMachine.setResult = function setResult(result) {
+		SlotMachine._type = 1;
+		SlotMachine._result = result;
+		SlotMachine._start = Renderer.tick;
+	};
+	rendering = (() => {
+		const position = new Uint16Array([0, 0]);
+		return () => {
+			let action, anim;
+			switch (SlotMachine._type) {
+				case 0:
+					action = SlotMachine._action.actions[0];
+					anim = Math.floor((Renderer.tick - SlotMachine._start) / action.delay * 2);
+					break;
+				case 1: {
+					action = SlotMachine._action.actions[1];
+					const max = action.animations.length + (SlotMachine._result ? 7 : 3);
+					anim = Renderer.tick - SlotMachine._start;
+					anim = Math.floor(anim / action.delay);
+					anim = Math.min(anim, max);
+					if (anim === max) {
+						SlotMachine._type = SlotMachine._result ? 2 : 3;
+						SlotMachine._start = Renderer.tick;
+					}
+					break;
+				}
+				case 2:
+				case 3: {
+					action = SlotMachine._action.actions[SlotMachine._type];
+					const max = action.animations.length;
+					anim = Renderer.tick - SlotMachine._start;
+					anim = Math.floor(anim / action.delay);
+					if (anim >= max) {
+						Renderer.stop(rendering);
+						Events.setTimeout(() => {
+							SlotMachine.remove();
+						}, 500);
+					}
+					break;
+				}
+			}
+			const animation = action.animations[anim % action.animations.length];
+			SpriteRenderer.bind2DContext(SlotMachine._ctx, 140, 165);
+			SlotMachine._ctx.clearRect(0, 0, SlotMachine._ctx.canvas.width, SlotMachine._ctx.canvas.height);
+			for (let i = 0, count = animation.layers.length; i < count; ++i) _entity.renderLayer(animation.layers[i], SlotMachine._sprite, SlotMachine._sprite, 1, position, false);
+		};
+	})();
+	/**
+	* Functions defined in Engine/MapEngine/Pet.js
+	*/
+	SlotMachine.onTry = function onTry() {};
+	SlotMachine.mouseMode = GUIComponent.MouseMode.STOP;
+	SlotMachine_default = UIManager.addComponent(SlotMachine);
+}));
+// src/UI/Components/ItemSelection/ItemSelection.html?raw
+var ItemSelection_default$2;
+var init_ItemSelection$2 = __esmMin((() => {
+	ItemSelection_default$2 = "<div id=\"ItemSelection\">\r\n	<div class=\"head\">\r\n		<ui-image src=\"basic_interface/titlebar_mid.bmp\"></ui-image>\r\n		<span class=\"text\"></span>\r\n	</div>\r\n	<div class=\"bottom\">\r\n		<ui-image src=\"login_interface/win_service.bmp\"></ui-image>\r\n		<ui-button class=\"btn cancel\" bg=\"btn_cancel.bmp\" hover=\"btn_cancel_a.bmp\" down=\"btn_cancel_b.bmp\"></ui-button>\r\n		<ui-button class=\"btn ok\" bg=\"btn_ok.bmp\" hover=\"btn_ok_a.bmp\" down=\"btn_ok_b.bmp\"></ui-button>\r\n	</div>\r\n	<div class=\"content\">\r\n		<div class=\"list\"></div>\r\n	</div>\r\n</div>\r\n";
+}));
+// src/UI/Components/ItemSelection/ItemSelection.css?raw
+var ItemSelection_default$1;
+var init_ItemSelection$1 = __esmMin((() => {
+	ItemSelection_default$1 = ":host {\r\n	width: 200px;\r\n	top: 0px;\r\n	left: 0px;\r\n}\r\n\r\n#ItemSelection {\r\n	position: absolute;\r\n	width: 200px;\r\n}\r\n#ItemSelection .head {\r\n	position: absolute;\r\n	width: 100%;\r\n	height: 22px;\r\n	top: 0px;\r\n	left: 0px;\r\n	background-repeat: repeat-x;\r\n	background-color: white;\r\n}\r\n#ItemSelection .head .text {\r\n	position: relative;\r\n	top: 2px;\r\n	left: 5px;\r\n	white-space: nowrap;\r\n}\r\n#ItemSelection .bottom {\r\n	position: relative;\r\n	height: 120px;\r\n	top: 80px;\r\n	left: 0px;\r\n}\r\n\r\n#ItemSelection .content {\r\n	position: absolute;\r\n	top: 22px;\r\n	left: 0px;\r\n	background-color: white;\r\n	width: 100%;\r\n}\r\n#ItemSelection .list {\r\n	background-color: #f7f7f7;\r\n	height: 130px;\r\n	overflow-y: auto;\r\n	margin-left: 10px;\r\n	margin-right: 10px;\r\n}\r\n#ItemSelection .list .item {\r\n	display: block;\r\n	height: 28px;\r\n	margin: 4px 4px 4px 4px;\r\n	position: relative;\r\n}\r\n#ItemSelection .list .item .icon {\r\n	width: 24px;\r\n	height: 24px;\r\n	border: none;\r\n	background-color: transparent;\r\n	background-repeat: no-repeat;\r\n}\r\n#ItemSelection .list .item .name {\r\n	position: absolute;\r\n	top: 7px;\r\n	left: 30px;\r\n	width: 90px;\r\n	white-space: nowrap;\r\n}\r\n\r\n#ItemSelection ui-button.btn {\r\n	position: absolute;\r\n	bottom: 4px;\r\n	width: 42px;\r\n	height: 20px;\r\n}\r\n#ItemSelection .ok {\r\n	right: 50px;\r\n}\r\n#ItemSelection .cancel {\r\n	right: 5px;\r\n}\r\n";
+}));
+// src/UI/Components/ItemSelection/ItemSelection.js
+/**
+* Sanitize HTML, allowing only whitelisted tags (font, i, b)
+*/
+function _sanitizeHtml$6(str) {
+	const whitelist = [
+		"font",
+		"i",
+		"b"
+	];
+	const div = document.createElement("div");
+	div.innerHTML = str;
+	div.querySelectorAll("*").forEach((el) => {
+		if (!whitelist.includes(el.tagName.toLowerCase())) el.replaceWith(...el.childNodes);
+	});
+	return div.innerHTML;
+}
+/**
+* Add an element to the list
+*
+* @param {string} image url
+* @param {number} index in list
+* @param {string} element name
+*/
+function addElement$3(url, index, name) {
+	const root = ItemSelection.getRoot();
+	const listEl = root.querySelector(".list");
+	const div = document.createElement("div");
+	div.className = "item";
+	div.setAttribute("data-index", index);
+	div.innerHTML = `<div class="icon"></div><span class="name">${_sanitizeHtml$6(name)}</span>`;
+	listEl.appendChild(div);
+	Client.loadFile(url, (data) => {
+		const icon = root.querySelector(`div[data-index="${index}"] .icon`);
+		if (icon) icon.style.backgroundImage = `url(${data})`;
+	});
+}
+var ItemSelection, ItemSelection_default;
+var init_ItemSelection = __esmMin((() => {
+	init_DBManager();
+	init_SkillInfo();
+	init_Client();
+	init_Renderer();
+	init_UIManager();
+	init_GUIComponent();
+	init_Inventory();
+	init_Elements();
+	init_ItemSelection$2();
+	init_ItemSelection$1();
+	ItemSelection = new GUIComponent("ItemSelection", ItemSelection_default$1);
+	ItemSelection.render = () => ItemSelection_default$2;
+	/**
+	* Initialize UI
+	*/
+	ItemSelection.init = function init() {
+		const root = ItemSelection.getRoot();
+		this.list = root.querySelector(".list");
+		this.index = 0;
+		this.draggable(root.querySelector(".head"));
+		root.querySelector("ui-button.ok").addEventListener("click", () => {
+			ItemSelection.selectIndex();
+		});
+		root.querySelector("ui-button.cancel").addEventListener("click", () => {
+			ItemSelection.index = -1;
+			ItemSelection.selectIndex();
+		});
+		root.querySelector("#ItemSelection").addEventListener("dblclick", (e) => {
+			if (e.target.closest(".item")) ItemSelection.selectIndex();
+		});
+		root.querySelector("#ItemSelection").addEventListener("mousedown", (e) => {
+			const item = e.target.closest(".item");
+			if (item) ItemSelection.setIndex(Math.floor(item.getAttribute("data-index")));
+		});
+	};
+	/**
+	* Once append to body
+	*/
+	ItemSelection.onAppend = function onAppend() {
+		this._host.style.top = `${(Renderer.height - 200) / 2}px`;
+		this._host.style.left = `${(Renderer.width - 200) / 2}px`;
+	};
+	/**
+	* Add elements to the list
+	*
+	* @param {Array} list object to display
+	*/
+	ItemSelection.setList = function setList(list, isSkill) {
+		const listEl = ItemSelection.getRoot().querySelector(".list");
+		listEl.innerHTML = "";
+		for (let i = 0, count = list.length; i < count; ++i) if (isSkill) {
+			if (list[i] > 0 && list[i] in SkillInfo) {
+				const item = SkillInfo[list[i]];
+				const file = item.Name;
+				const name = item.SkillName;
+				addElement$3(DB.INTERFACE_PATH + "item/" + file + ".bmp", list[i], name);
+			}
+		} else {
+			const item = InventoryController.getItemByIndex(list[i]);
+			if (item) {
+				const it = DB.getItemInfo(item.ITID);
+				if (it) {
+					const file = item.IsIdentified ? it.identifiedResourceName : it.unidentifiedResourceName;
+					const name = DB.getItemName(item, {
+						showItemGrade: false,
+						showItemSlots: false,
+						showItemOptions: false
+					});
+					addElement$3(DB.INTERFACE_PATH + "item/" + file + ".bmp", list[i], name);
+				}
+			}
+		}
+		this.setIndex(list[0]);
+	};
+	/**
+	* Change selection
+	*
+	* @param {number} id in list
+	*/
+	ItemSelection.setIndex = function setIndex(id) {
+		const root = ItemSelection.getRoot();
+		const prev = root.querySelector(`div[data-index="${this.index}"]`);
+		if (prev) prev.style.backgroundColor = "transparent";
+		const next = root.querySelector(`div[data-index="${id}"]`);
+		if (next) next.style.backgroundColor = "#cde0ff";
+		this.index = id;
+	};
+	/**
+	* Select a server, callback
+	*/
+	ItemSelection.selectIndex = function selectIndex() {
+		this.onIndexSelected(this.index);
+		this.remove();
+	};
+	/**
+	* Free variables once removed from HTML
+	*/
+	ItemSelection.onRemove = function onRemove() {
+		this.index = 0;
+	};
+	/**
+	* Set new window name
+	*
+	* @param {string} title
+	*/
+	ItemSelection.setTitle = function setTitle(title) {
+		const text = ItemSelection.getRoot().querySelector(".head .text");
+		if (text) text.textContent = title;
+	};
+	/**
+	* Functions to define
+	*/
+	ItemSelection.onIndexSelected = function onIndexSelected() {};
+	ItemSelection_default = UIManager.addComponent(ItemSelection);
+}));
+// src/UI/Components/PetEvolution/PetEvolution.html?raw
+var PetEvolution_default$2;
+var init_PetEvolution$2 = __esmMin((() => {
+	PetEvolution_default$2 = "<div id=\"PetEvolution\">\r\n	<div class=\"titlebar\" data-background=\"basic_interface/titlebar_mid.bmp\">\r\n		<div class=\"left\">\r\n			<span class=\"text\" data-text=\"2567\">Pet Evolution</span>\r\n		</div>\r\n		<div class=\"right\">\r\n			<button\r\n				class=\"base close\"\r\n				data-background=\"basic_interface/sys_close_off.bmp\"\r\n				data-hover=\"basic_interface/sys_close_on.bmp\"\r\n			></button>\r\n		</div>\r\n		<div class=\"clear\"></div>\r\n	</div>\r\n	<div class=\"content\">\r\n		<div class=\"pet_illust_holder\">\r\n			<div class=\"base_pet_illust\"></div>\r\n			<div class=\"next\">▶</div>\r\n			<div class=\"target_pet_illust\"></div>\r\n		</div>\r\n		<div class=\"pet_eggID_holder\">\r\n			<div class=\"base_petEggId\"></div>\r\n			<div class=\"target_petEggId\"></div>\r\n		</div>\r\n		<div class=\"evo_requirements\"></div>\r\n		<div class=\"footer\">\r\n			<button\r\n				class=\"evolve\"\r\n				data-background=\"btn_ok.bmp\"\r\n				data-hover=\"btn_ok_a.bmp\"\r\n				data-down=\"btn_ok_b.bmp\"\r\n			></button>\r\n			<button\r\n				class=\"big_cancel\"\r\n				data-background=\"btn_cancel.bmp\"\r\n				data-hover=\"btn_cancel_a.bmp\"\r\n				data-down=\"btn_cancel_b.bmp\"\r\n			></button>\r\n		</div>\r\n	</div>\r\n</div>\r\n";
+}));
+// src/UI/Components/PetEvolution/PetEvolution.css?raw
+var PetEvolution_default$1;
+var init_PetEvolution$1 = __esmMin((() => {
+	PetEvolution_default$1 = ":host {\r\n	width: 280px;\r\n	height: 380px;\r\n	top: 200px;\r\n	left: 200px;\r\n}\r\n\r\n#PetEvolution {\r\n	position: absolute;\r\n	width: 280px;\r\n	height: 380px;\r\n	background-color: white;\r\n	border-radius: 5px;\r\n}\r\n\r\n#PetEvolution .titlebar {\r\n	width: 100%;\r\n	height: 17px;\r\n	background-color: white;\r\n	background-repeat: repeat-x;\r\n	border-radius: 3px 3px 0px 0px;\r\n}\r\n#PetEvolution .titlebar .base {\r\n	width: 11px;\r\n	height: 11px;\r\n	border: none;\r\n	background-color: transparent;\r\n	background-repeat: no-repeat;\r\n	vertical-align: middle;\r\n}\r\n#PetEvolution .titlebar .text {\r\n	text-shadow: 1px 1px white;\r\n	vertical-align: -2px;\r\n	white-space: nowrap;\r\n	display: inline-block;\r\n	width: 80px;\r\n	height: 13px;\r\n	font-size: 11px;\r\n	font-weight: bold;\r\n}\r\n\r\n#PetEvolution .titlebar .left {\r\n	margin-left: 3px;\r\n	float: left;\r\n}\r\n#PetEvolution .titlebar .right {\r\n	float: right;\r\n	margin-right: 3px;\r\n}\r\n#PetEvolution .titlebar .clear {\r\n	clear: both;\r\n}\r\n\r\n#PetEvolution .content {\r\n	background-repeat: no-repeat;\r\n	position: relative;\r\n	width: 100%;\r\n	height: calc(100% - 17px);\r\n}\r\n\r\n#PetEvolution .pet_illust_holder {\r\n	display: flex;\r\n	align-items: center;\r\n	justify-content: center;\r\n	width: 100%;\r\n	height: 100px;\r\n	margin-top: 10px;\r\n}\r\n\r\n#PetEvolution .base_pet_illust,\r\n#PetEvolution .target_pet_illust {\r\n	width: 100px;\r\n	height: 100px;\r\n	background-size: contain;\r\n	background-repeat: no-repeat;\r\n	background-position: center;\r\n}\r\n\r\n#PetEvolution .next {\r\n	font-size: 18px;\r\n	margin: 0 10px;\r\n	color: #333;\r\n}\r\n\r\n#PetEvolution .pet_eggID_holder {\r\n	display: flex;\r\n	justify-content: space-around;\r\n	width: 100%;\r\n	padding: 5px 0;\r\n	text-align: center;\r\n}\r\n\r\n#PetEvolution .base_petEggId,\r\n#PetEvolution .target_petEggId {\r\n	cursor: pointer;\r\n	color: blue;\r\n	text-decoration: underline;\r\n	font-size: 11px;\r\n}\r\n\r\n#PetEvolution .pet_eggID_holder > div:nth-child(2) {\r\n	margin-left: 20px;\r\n}\r\n\r\n#PetEvolution .evo_requirements {\r\n	padding: 5px 15px;\r\n	font-size: 11px;\r\n	overflow-y: auto;\r\n	max-height: 140px;\r\n}\r\n\r\n#PetEvolution .evo_item_name {\r\n	color: blue;\r\n	text-decoration: underline;\r\n}\r\n\r\n#PetEvolution .footer {\r\n	position: absolute;\r\n	bottom: 10px;\r\n	width: 100%;\r\n	display: flex;\r\n	justify-content: center;\r\n	gap: 10px;\r\n}\r\n\r\n#PetEvolution .evolve,\r\n#PetEvolution .big_cancel {\r\n	width: 42px;\r\n	height: 20px;\r\n	border: 0;\r\n	background-repeat: no-repeat;\r\n	background-color: transparent;\r\n}\r\n";
+}));
+// src/UI/Components/PetEvolution/PetEvolution.js
+/**
+* Send a request to evolve the pet.
+* If the player has enough materials, send a PACKET.CZ.PET_EVOLUTION packet.
+* If the player does not have enough materials, display an error message.
+*/
+function onRequestEvolve() {
+	if (PetEvolution.hasEnoughMaterials() === true) {
+		const pkt = new PACKET.CZ.PET_EVOLUTION();
+		pkt.evolutionPetEggITID = targetEvoPetEggId;
+		Network.sendPacket(pkt);
+	} else ChatBox_default.addText(DB.getMessage(2574), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+}
+/**
+* Closing window
+*/
+function onClose$3() {
+	if (PetEvolution._host) PetEvolution._host.style.display = "none";
+	currentMaterials = [];
+	targetEvoPetEggId = 0;
+}
+/**
+* Get item info (open description window)
+*/
+function onItemInfo$4(event) {
+	event.stopImmediatePropagation();
+	const ITID = parseInt(event.currentTarget.getAttribute("data-index"), 10);
+	const item = DB.getItemInfo(ITID);
+	if (!item) return;
+	item.ITID = ITID;
+	item.IsIdentified = 1;
+	if (ItemInfo_default.uid === item.ITID) {
+		ItemInfo_default.remove();
+		return;
+	}
+	ItemInfo_default.append();
+	ItemInfo_default.uid = item.ITID;
+	ItemInfo_default.setItem(item);
+}
+/**
+* Handle the result of a pet evolution request
+* @param {PACKET.ZC.PET_EVOLUTION} pkt
+*/
+function onPetEvolveResult(pkt) {
+	if (pkt) switch (pkt.result) {
+		case 0:
+			ChatBox_default.addText(DB.getMessage(2571), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+			break;
+		case 1:
+			ChatBox_default.addText(DB.getMessage(2572), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+			break;
+		case 2:
+			ChatBox_default.addText(DB.getMessage(2573), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+			break;
+		case 3:
+		case 4:
+			ChatBox_default.addText(DB.getMessage(2575), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+			break;
+		case 5:
+			ChatBox_default.addText(DB.getMessage(2576), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+			break;
+		case 6: if (PetEvolution._host) PetEvolution._host.style.display = "none";
+	}
+}
+var PetEvolution, currentMaterials, targetEvoPetEggId, _preferences$6, PetEvolution_default;
+var init_PetEvolution = __esmMin((() => {
+	init_DBManager();
+	init_Client();
+	init_Preferences$1();
+	init_Renderer();
+	init_NetworkManager();
+	init_PacketStructure();
+	init_UIManager();
+	init_GUIComponent();
+	init_ChatBox();
+	init_Inventory();
+	init_ItemInfo();
+	init_PetEvolution$2();
+	init_PetEvolution$1();
+	PetEvolution = new GUIComponent("PetEvolution", PetEvolution_default$1);
+	PetEvolution.render = () => PetEvolution_default$2;
+	currentMaterials = [];
+	targetEvoPetEggId = 0;
+	_preferences$6 = Preferences.get("PetEvolution", {
+		x: 200,
+		y: 200,
+		show: true
+	}, 1);
+	/**
+	* Initialize component
+	*/
+	PetEvolution.init = function init() {
+		this.draggable(".titlebar");
+		const root = PetEvolution.getRoot();
+		const closeBtn = root.querySelector(".close");
+		if (closeBtn) {
+			closeBtn.addEventListener("mousedown", (e) => e.stopImmediatePropagation());
+			closeBtn.addEventListener("click", () => {
+				onClose$3();
+			});
+		}
+		const cancelBtn = root.querySelector(".big_cancel");
+		if (cancelBtn) cancelBtn.addEventListener("click", () => {
+			onClose$3();
+		});
+		const evolveBtn = root.querySelector(".evolve");
+		if (evolveBtn) evolveBtn.addEventListener("click", () => {
+			onRequestEvolve();
+		});
+	};
+	PetEvolution.onAppend = function onAppend() {
+		const rect = this._host.getBoundingClientRect();
+		const hostHeight = rect.height || 380;
+		const hostWidth = rect.width || 280;
+		this._host.style.top = `${Math.min(Math.max(0, _preferences$6.y), Renderer.height - hostHeight)}px`;
+		this._host.style.left = `${Math.min(Math.max(0, _preferences$6.x), Renderer.width - hostWidth)}px`;
+	};
+	/**
+	* Once remove from body, save user preferences
+	*/
+	PetEvolution.onRemove = function onRemove() {
+		_preferences$6.show = this._host.style.display !== "none";
+		_preferences$6.y = parseInt(this._host.style.top, 10);
+		_preferences$6.x = parseInt(this._host.style.left, 10);
+		_preferences$6.save();
+		currentMaterials = [];
+		targetEvoPetEggId = 0;
+	};
+	/**
+	* Update UI
+	*
+	* @param {object} pet evolution info
+	*/
+	PetEvolution.SetInfo = function SetInfo(baseJobID) {
+		const root = PetEvolution.getRoot();
+		const baseData = DB.getPetByJobID(baseJobID);
+		if (!baseData) {
+			console.warn("Pet Base Data data not found");
+			return;
+		}
+		const evoData = DB.getPetByEggID(Number(Object.keys(baseData.Evolution)[0]));
+		if (!evoData) {
+			console.warn("Evo Data data not found");
+			return;
+		}
+		Client.loadFile("data/texture/userinterface/illust/" + baseData.PetIllust, function(url) {
+			const el = root.querySelector(".base_pet_illust");
+			if (el) el.style.backgroundImage = `url(${url})`;
+		});
+		Client.loadFile("data/texture/userinterface/illust/" + evoData.PetIllust, function(url) {
+			const el = root.querySelector(".target_pet_illust");
+			if (el) el.style.backgroundImage = `url(${url})`;
+		});
+		targetEvoPetEggId = evoData.PetEggID;
+		const basePetEggEl = root.querySelector(".base_petEggId");
+		if (basePetEggEl) {
+			basePetEggEl.textContent = baseData.PetString;
+			basePetEggEl.setAttribute("data-index", baseData.PetEggID);
+			basePetEggEl.addEventListener("click", onItemInfo$4);
+		}
+		const targetPetEggEl = root.querySelector(".target_petEggId");
+		if (targetPetEggEl) {
+			targetPetEggEl.textContent = evoData.PetString;
+			targetPetEggEl.setAttribute("data-index", evoData.PetEggID);
+			targetPetEggEl.addEventListener("click", onItemInfo$4);
+		}
+		const reqBox = root.querySelector(".evo_requirements");
+		if (!reqBox) return;
+		reqBox.innerHTML = "";
+		const targetEggID = Number(Object.keys(baseData.Evolution)[0]);
+		const materials = baseData.Evolution[targetEggID];
+		currentMaterials = materials;
+		const title = document.createElement("div");
+		title.className = "evo_requirements_title";
+		title.textContent = DB.getMessage(2569);
+		reqBox.appendChild(title);
+		const spacer = document.createElement("div");
+		spacer.className = "evo_requirement_spacer";
+		spacer.style.height = "20px";
+		reqBox.appendChild(spacer);
+		materials.forEach((mat) => {
+			const item = DB.getItemInfo(mat.MaterialID);
+			const itemName = item ? item.identifiedDisplayName || item.Name : `Item ${mat.MaterialID}`;
+			const row = document.createElement("div");
+			row.className = "evo_requirement_row";
+			const nameSpan = document.createElement("span");
+			nameSpan.className = "evo_item_name";
+			nameSpan.textContent = itemName;
+			nameSpan.setAttribute("data-index", mat.MaterialID);
+			nameSpan.style.cursor = "pointer";
+			nameSpan.addEventListener("click", onItemInfo$4);
+			const amountSpan = document.createElement("span");
+			amountSpan.className = "evo_item_amount";
+			amountSpan.textContent = ` - ${mat.Amount} ea`;
+			row.appendChild(nameSpan);
+			row.appendChild(amountSpan);
+			reqBox.appendChild(row);
+		});
+		const spacer2 = document.createElement("div");
+		spacer2.className = "evo_requirement_spacer2";
+		spacer2.style.height = "35px";
+		reqBox.appendChild(spacer2);
+		const title2 = document.createElement("div");
+		title2.className = "evo_requirements_title2";
+		title2.textContent = DB.getMessage(2570);
+		reqBox.appendChild(title2);
+	};
+	/**
+	* Check if player has enough materials for evolution
+	*
+	* @return {boolean} True if player has enough materials, false otherwise
+	*/
+	PetEvolution.hasEnoughMaterials = function() {
+		if (!currentMaterials) return false;
+		for (const mat of currentMaterials) {
+			const item = InventoryController.getItemById(mat.MaterialID);
+			if ((item ? item.count : 0) < mat.Amount) return false;
+		}
+		return true;
+	};
+	/**
+	* Packet Hooks to functions
+	*/
+	Network.hookPacket(PACKET.ZC.PET_EVOLUTION_RESULT, onPetEvolveResult);
+	PetEvolution_default = UIManager.addComponent(PetEvolution);
+}));
+// src/Engine/MapEngine/Pet.js
+/**
+* Server ask to select a monster
+*
+* @param {object} pkt - PACKET.ZC.START_CAPTURE
+*/
+function onStartCapture(pkt) {
+	const fakeSkill = {
+		SKID: -10,
+		level: 0
+	};
+	SkillTargetSelection_default.append();
+	SkillTargetSelection_default.set(fakeSkill, SkillTargetSelection_default.TYPE.PET, "Capture Monster");
+	SkillTargetSelection_default.onPetSelected = function onPetSelected(gid) {
+		SlotMachine_default.append();
+		SlotMachine_default.onTry = function onTry() {
+			const _pkt = new PACKET.CZ.TRYCAPTURE_MONSTER();
+			_pkt.targetAID = gid;
+			Network.sendPacket(_pkt);
+		};
+	};
+}
+/**
+* Received capture result from server
+*
+* @param {object} pkt - PACKET.ZC.TRYCAPTURE_MONSTER
+*/
+function onCaptureResult(pkt) {
+	SlotMachine_default.setResult(pkt.result);
+}
+/**
+* Get pet list from server
+*
+* @param {object} pkt - PACKET.ZC.PETEGG_LIST
+*/
+function onPetList(pkt) {
+	if (!pkt.eggList.length) return;
+	ItemSelection_default.append();
+	ItemSelection_default.setList(pkt.eggList);
+	ItemSelection_default.setTitle(DB.getMessage(599));
+	ItemSelection_default.onIndexSelected = function(index) {
+		if (index > -1) {
+			const _pkt = new PACKET.CZ.SELECT_PETEGG();
+			_pkt.index = index;
+			Network.sendPacket(_pkt);
+		}
+	};
+}
+/**
+* Get own pet information from server
+*
+* @param {object} pkt - PACKET.ZC.PROPERTY_PET
+*/
+function onPetInformation(pkt) {
+	PetInformations_default.append();
+	PetInformations_default.setInformations(pkt);
+	if (SessionStorage_default.petId) {
+		SessionStorage_default.pet.name = pkt.szName;
+		const entity = EntityManager.get(SessionStorage_default.petId);
+		if (entity) {
+			const oldHungry = SessionStorage_default.pet.hungry || pkt.nFullness;
+			SessionStorage_default.pet.job = pkt.job;
+			SessionStorage_default.pet.clevel = pkt.nLevel;
+			SessionStorage_default.pet.friendly = pkt.nRelationship;
+			SessionStorage_default.pet.oldHungry = oldHungry;
+			SessionStorage_default.pet.hungry = pkt.nFullness;
+			entity.display.name = pkt.szName;
+			entity.life.intimacy = pkt.nRelationship;
+			entity.life.hp = pkt.nFullness;
+			entity.life.hp_max = 100;
+			entity.life.update();
+		}
+	}
+}
+/**
+* Send pet talk and emotion packets for an action
+*
+* @param {number} action - PetMessageConst action
+* @param {number} [hungerValue] - Override hunger value (defaults to Session.pet.hungry)
+*/
+function sendPetAct(action, hungerValue = SessionStorage_default.pet.hungry) {
+	const friendly = DB.getPetFriendlyState(SessionStorage_default.pet.friendly);
+	const hunger = DB.getPetHungryState(hungerValue);
+	const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, action, hunger, SessionStorage_default.Sex);
+	const emotion = DB.getPetEmotion(hunger, friendly, action);
+	if (emotion !== false) {
+		const emotionPkt = new PACKET.CZ.PET_ACT();
+		emotionPkt.data = emotion * 10 + 2;
+		Network.sendPacket(emotionPkt);
+	}
+	if (talk) {
+		const talkPkt = new PACKET.CZ.PET_ACT();
+		talkPkt.data = talk;
+		Network.sendPacket(talkPkt);
+	}
+}
+/**
+* Result from feeding your pet
+*
+* @param {object} pkt - PACKET.ZC.FEED_PET
+*/
+function onFeedResult$1(pkt) {
+	if (!pkt.cRet) {
+		ChatBox_default.addText(DB.getMessage(591).replace("%s", DB.getItemInfo(pkt.ITID).identifiedDisplayName), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+		return;
+	}
+	sendPetAct(PetMessageConst_default.PM_FEEDING, SessionStorage_default.pet.oldHungry);
+}
+/**
+* Pet talk (don't know where to put this) (MrUnzO)
+*
+*/
+function petTalk(GID, msg) {
+	const entity = EntityManager.get(GID);
+	const name = getPetName(entity);
+	if (!name) return;
+	ChatBox_default.addText(`${name} : ${msg}`, ChatBox_default.TYPE.PUBLIC, ChatBox_default.FILTER.PUBLIC_CHAT);
+	entity.dialog.set(msg);
+}
+/**
+* Name to print in front of a pet's talk, empty while it is still unknown
+*
+* @see docs/reference/pet/talk-name.md
+* @param {object} entity
+* @return {string}
+*/
+function getPetName(entity) {
+	if (entity.display.name) return entity.display.name;
+	if (entity.GID === SessionStorage_default.petId && SessionStorage_default.pet.name) return SessionStorage_default.pet.name;
+	const now = Date.now();
+	if (entity.display.load === entity.display.TYPE.NONE || now - (_nameRequestTick[entity.GID] || 0) >= NAME_REQUEST_DELAY) {
+		_nameRequestTick[entity.GID] = now;
+		entity.display.load = entity.display.TYPE.LOADING;
+		let pkt;
+		if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQNAME2();
+		else pkt = new PACKET.CZ.REQNAME();
+		pkt.AID = entity.GID;
+		Network.sendPacket(pkt);
+	}
+	return "";
+}
+/**
+* Update pet information
+*
+* @param {object} pkt - PACKET.ZC.CHANGESTATE_PET
+*/
+function onPetInformationUpdate(pkt) {
+	const entity = EntityManager.get(pkt.GID);
+	let path;
+	if (!entity) return;
+	switch (pkt.type) {
+		case 0:
+			SessionStorage_default.petId = pkt.GID;
+			SessionStorage_default.pet.GID = pkt.GID;
+			SessionStorage_default.pet.job = entity._job;
+			break;
+		case 1:
+			PetInformations_default.setIntimacy(pkt.data);
+			SessionStorage_default.pet.friendly = pkt.data;
+			break;
+		case 2: {
+			PetInformations_default.setHunger(pkt.data);
+			entity.life.hp = pkt.data;
+			entity.life.hp_max = 100;
+			entity.life.update();
+			const oldHungry = SessionStorage_default.pet.hungry;
+			SessionStorage_default.pet.oldHungry = oldHungry;
+			SessionStorage_default.pet.hungry = pkt.data;
+			break;
+		}
+		case 3:
+			if (pkt.data) path = DB.getPetEquipPath(pkt.data);
+			if (!path && entity.files.body.spr) path = entity.files.body.spr.replace(/\.spr$/i, ".act");
+			if (path) Client.loadFile(path, function() {
+				entity.files.body.act = path;
+			});
+			break;
+		case 4: {
+			const action = [
+				entity.ACTION.PERF1,
+				entity.ACTION.PERF2,
+				entity.ACTION.PERF3,
+				entity.ACTION.SPECIAL
+			];
+			entity.setAction({
+				action: action[(pkt.data - 1 + action.length) % action.length],
+				frame: 0,
+				repeat: false,
+				play: true,
+				next: {
+					action: entity.ACTION.IDLE,
+					frame: 0,
+					repeat: true,
+					play: true,
+					next: false
+				}
+			});
+			break;
+		}
+	}
+}
+/**
+* Perform a pet action
+*
+* @see docs/reference/pet/talk-wire-format.md
+* @param {object} pkt - PACKET.ZC.PET_ACT
+*/
+function onPetAction(pkt) {
+	const entity = EntityManager.get(pkt.GID);
+	if (!entity) return;
+	const kind = pkt.data % 10;
+	const value = Math.floor(pkt.data / 10);
+	if (kind === 2) {
+		const emotionId = value;
+		if (Emotions_default.indexes[emotionId] !== void 0) entity.attachments.add({
+			frame: Emotions_default.indexes[emotionId],
+			file: "emotion",
+			play: true,
+			head: true,
+			repeat: false,
+			depth: 5
+		});
+	} else {
+		const text = DB.getPetTalk(pkt.data);
+		if (text) petTalk(pkt.GID, text);
+	}
+}
+/**
+* Initialize
+*/
+function NPCEngine$2() {
+	Network.hookPacket(PACKET.ZC.START_CAPTURE, onStartCapture);
+	Network.hookPacket(PACKET.ZC.TRYCAPTURE_MONSTER, onCaptureResult);
+	Network.hookPacket(PACKET.ZC.PETEGG_LIST, onPetList);
+	Network.hookPacket(PACKET.ZC.PROPERTY_PET, onPetInformation);
+	Network.hookPacket(PACKET.ZC.FEED_PET, onFeedResult$1);
+	Network.hookPacket(PACKET.ZC.CHANGESTATE_PET, onPetInformationUpdate);
+	Network.hookPacket(PACKET.ZC.PET_ACT, onPetAction);
+}
+var _nameRequestTick, NAME_REQUEST_DELAY;
+var init_Pet = __esmMin((() => {
+	init_DBManager();
+	init_NetworkManager();
+	init_PacketStructure();
+	init_PacketVerManager();
+	init_Client();
+	init_SessionStorage();
+	init_EntityManager();
+	init_UIManager();
+	init_SlotMachine();
+	init_SkillTargetSelection();
+	init_ItemSelection();
+	init_ChatBox();
+	init_PetInformations();
+	init_Emotions();
+	init_PetMessageConst();
+	init_PetEvolution();
+	_nameRequestTick = {};
+	NAME_REQUEST_DELAY = 2500;
+	/**
+	* Client request to feed QPet.
+	*/
+	PetInformations_default.reqPetFeed = function reqPetFeed() {
+		UIManager.showPromptBox(DB.getMessage(601), "ok", "cancel", () => {
+			const pkt = new PACKET.CZ.COMMAND_PET();
+			pkt.cSub = 1;
+			Network.sendPacket(pkt);
+		});
+	};
+	/**
+	* Client request to do a performance
+	*/
+	PetInformations_default.reqPetAction = function reqPetAction() {
+		const pkt = new PACKET.CZ.COMMAND_PET();
+		pkt.cSub = 2;
+		Network.sendPacket(pkt);
+	};
+	/**
+	* Qpet -> Egg
+	*/
+	PetInformations_default.reqBackToEgg = function reqBackToEgg() {
+		const pkt = new PACKET.CZ.COMMAND_PET();
+		pkt.cSub = 3;
+		Network.sendPacket(pkt);
+		PetInformations_default.remove();
+	};
+	/**
+	* UnEquip pet accessory
+	*/
+	PetInformations_default.reqUnEquipPet = function reqUnEquipPet() {
+		const pkt = new PACKET.CZ.COMMAND_PET();
+		pkt.cSub = 4;
+		Network.sendPacket(pkt);
+	};
+	/**
+	* Rename QPet
+	*
+	* @param {string} new pet name
+	*/
+	PetInformations_default.reqNameEdit = function reqNameEdit(name) {
+		const pkt = new PACKET.CZ.RENAME_PET();
+		pkt.szName = name;
+		Network.sendPacket(pkt);
+	};
+	/**
+	* Request a pet evolution
+	* @param {number} baseJobID - The Job ID of the base pet
+	* @throws {Error} If the pet's friendly level is less than 1000
+	*/
+	PetInformations_default.reqEvolution = function reqEvolution(baseJobID) {
+		if (SessionStorage_default.pet.friendly < 1e3) {
+			ChatBox_default.addText(DB.getMessage(2576), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+			return;
+		} else {
+			PetEvolution_default.prepare();
+			PetEvolution_default.SetInfo(baseJobID);
+			PetEvolution_default.append();
+			PetEvolution_default.ui.show();
+			if (PetInformations_default.ui) PetInformations_default.ui.hide();
+		}
+	};
+}));
 // src/Utils/colors.js
 /**
 * Convert a uint32 color value from BGR format to RGB format.
@@ -344286,23 +351088,9 @@ function onParameterChange$1(pkt) {
 				BasicInfoController.update("hp", SessionStorage_default.Entity.life.hp, SessionStorage_default.Entity.life.hp_max);
 				if (SessionStorage_default.hasParty) controller.updateMemberLife(SessionStorage_default.AID, SessionStorage_default.Entity.life.canvas, SessionStorage_default.Entity.life.hp, SessionStorage_default.Entity.life.hp_max);
 			}
-			if (SessionStorage_default.Entity.life.hp <= 25 / 100 * SessionStorage_default.Entity.life.hp_max) {
-				if (SessionStorage_default.pet.friendly > 900 && (SessionStorage_default.pet.lastTalk || 0) + 1e4 < Date.now()) {
-					const hunger = DB.getPetHungryState(SessionStorage_default.pet.oldHungry);
-					const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, PetMessageConst_default.PM_DANGER, hunger);
-					const _pkt = new PACKET.CZ.PET_ACT();
-					_pkt.data = talk;
-					Network.sendPacket(_pkt);
-					SessionStorage_default.pet.lastTalk = Date.now();
-				}
-			}
-			if (SessionStorage_default.Entity.life.hp <= 1) {
-				if (SessionStorage_default.pet.friendly > 900) {
-					const hunger = DB.getPetHungryState(SessionStorage_default.pet.oldHungry);
-					const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, PetMessageConst_default.PM_DEAD, hunger);
-					const _pkt = new PACKET.CZ.PET_ACT();
-					_pkt.data = talk;
-					Network.sendPacket(_pkt);
+			if (SessionStorage_default.Entity.life.hp <= .25 * SessionStorage_default.Entity.life.hp_max) {
+				if (SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId) && (SessionStorage_default.pet.lastTalk || 0) + 5e3 < Date.now() && Math.random() * 100 < 50) {
+					sendPetAct(PetMessageConst_default.PM_DANGER);
 					SessionStorage_default.pet.lastTalk = Date.now();
 				}
 			}
@@ -344334,12 +351122,8 @@ function onParameterChange$1(pkt) {
 			BasicInfoController.update("blvl", amount);
 			EquipmentController.onLevelUp();
 			ChangeCart_default.onLevelUp(amount);
-			if (SessionStorage_default.pet.friendly > 900) {
-				const hunger = DB.getPetHungryState(SessionStorage_default.pet.oldHungry);
-				const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, PetMessageConst_default.PM_LEVELUP, hunger);
-				const _pkt = new PACKET.CZ.PET_ACT();
-				_pkt.data = talk;
-				Network.sendPacket(_pkt);
+			if (SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId)) {
+				sendPetAct(PetMessageConst_default.PM_LEVELUP);
 				SessionStorage_default.pet.lastTalk = Date.now();
 			}
 			break;
@@ -344536,7 +351320,7 @@ function onParameterChange$1(pkt) {
 function onGlobalAnnounce(pkt) {
 	let color;
 	if (pkt.fontColor) color = "rgb(" + [
-		(pkt.fontColor & 16711680) >> 16,
+		(pkt.fontColor & 0xff0000) >> 16,
 		(pkt.fontColor & 65280) >> 8,
 		pkt.fontColor & 255
 	].join(",") + ")";
@@ -344785,6 +351569,7 @@ var init_Main = __esmMin((() => {
 	init_ChangeCart();
 	init_PartyFriends();
 	init_PetMessageConst();
+	init_Pet();
 	init_colors();
 	init_BasicInfo();
 	init_SkillList();
@@ -345139,7 +351924,7 @@ function onMinimapMarker(pkt) {
 			Controller$5.addNpcMark(pkt.id, pkt.xPos, pkt.yPos, pkt.color, 15e3);
 			break;
 		case 1:
-			Controller$5.addNpcMark(pkt.id, pkt.xPos, pkt.yPos, pkt.color, Infinity);
+			Controller$5.addNpcMark(pkt.id, pkt.xPos, pkt.yPos, pkt.color, 1e400);
 			break;
 		case 2: Controller$5.removeNpcMark(pkt.id);
 	}
@@ -345155,7 +351940,7 @@ function onProgressBar(pkt) {
 		Network.sendPacket(_pkt);
 	};
 	const rgb = "rgb(" + [
-		(pkt.color & 16711680) >> 16,
+		(pkt.color & 0xff0000) >> 16,
 		(pkt.color & 65280) >> 8,
 		pkt.color & 255
 	].join(",") + ")";
@@ -345195,7 +351980,7 @@ function onBGM(pkt) {
 /**
 * Initialize
 */
-function NPCEngine$2() {
+function NPCEngine$1() {
 	Network.hookPacket(PACKET.ZC.SAY_DIALOG, onMessage);
 	Network.hookPacket(PACKET.ZC.WAIT_DIALOG, onNextAppear);
 	Network.hookPacket(PACKET.ZC.CLOSE_DIALOG, onCloseAppear);
@@ -345895,6 +352680,12 @@ var init_StatusEffects = __esmMin((() => {
 	init_EffectManager();
 }));
 // src/Engine/MapEngine/Entity.js
+function maybeTriggerPetHuntingTalk(srcEntity) {
+	if (SessionStorage_default.Entity && srcEntity.GID === SessionStorage_default.Entity.GID && SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId) && (SessionStorage_default.pet.lastTalk || 0) + 6e4 < Date.now() && Math.random() * 100 < 25) {
+		sendPetAct(PetMessageConst_default.PM_HUNTING);
+		SessionStorage_default.pet.lastTalk = Date.now();
+	}
+}
 /**
 * Spam an entity on the map
 * Generic packet handler
@@ -346073,6 +352864,7 @@ function onEntityVanish(pkt) {
 					entity.wug = null;
 				}
 			case Entity.VT.OUTOFSIGHT:
+				entity.aura.remove(EffectManager);
 				EffectManager.remove(null, pkt.GID, null);
 				if (entity.falcon) {
 					EntityManager.removeGID(entity.falcon.GID);
@@ -346088,7 +352880,13 @@ function onEntityVanish(pkt) {
 				if (entity.objecttype !== Entity.TYPE_PC) entity.aura.remove(EffectManager);
 				if (pkt.type === Entity.VT.DEAD) EntityManager.removeLife(pkt.GID);
 		}
-		if (pkt.GID === SessionStorage_default.Entity.GID && pkt.type === 1) Escape_default.showDeathMenu(haveSiegfriedItem());
+		if (SessionStorage_default.Entity && pkt.GID === SessionStorage_default.Entity.GID && pkt.type === Entity.VT.DEAD) {
+			Escape_default.showDeathMenu(haveSiegfriedItem());
+			if (SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId)) {
+				sendPetAct(PetMessageConst_default.PM_DEAD);
+				SessionStorage_default.pet.lastTalk = Date.now();
+			}
+		}
 		const deathDelay = pkt.type === Entity.VT.DEAD && entity.objecttype !== Entity.TYPE_PC && entity._deathSyncTick > Renderer.tick ? entity._deathSyncTick - Renderer.tick + C_DEATH_SYNC_OFFSET : 0;
 		EntityManager.removeGID(pkt.GID);
 		const playDeath = () => {
@@ -346393,16 +353191,7 @@ function onEntityAction(pkt) {
 					next: false
 				}
 			});
-			if (SessionStorage_default.Entity && srcEntity.GID === SessionStorage_default.Entity.GID && SessionStorage_default.pet && SessionStorage_default.pet.friendly > 900 && (SessionStorage_default.pet.lastTalk || 0) + 1e4 < Date.now()) {
-				if (parseInt(Math.random() * 10) < 3) {
-					const hunger = DB.getPetHungryState(SessionStorage_default.pet.oldHungry);
-					const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, PetMessageConst_default.PM_HUNTING, hunger);
-					const talkPkt = new PACKET.CZ.PET_ACT();
-					talkPkt.data = talk;
-					Network.sendPacket(talkPkt);
-					SessionStorage_default.pet.lastTalk = Date.now();
-				}
-			}
+			maybeTriggerPetHuntingTalk(srcEntity);
 			break;
 		}
 		case 1:
@@ -346478,7 +353267,7 @@ function onEntityTalkColor(pkt) {
 	const color = "rgb(" + [
 		pkt.color & 255,
 		(pkt.color & 65280) >> 8,
-		(pkt.color & 16711680) >> 16
+		(pkt.color & 0xff0000) >> 16
 	].join(",") + ")";
 	pkt.msg = pkt.msg.replace(/\: \|\d{2}/, ": ");
 	const entity = EntityManager.get(pkt.accountID);
@@ -346588,10 +353377,10 @@ function onEntityQuestNotifyEffect(pkt) {
 	}
 	switch (pkt.color + 1) {
 		case 1:
-			color = 16776960;
+			color = 0xffff00;
 			break;
 		case 2:
-			color = 16753920;
+			color = 0xffa500;
 			break;
 		case 3:
 			color = 57706;
@@ -346601,7 +353390,7 @@ function onEntityQuestNotifyEffect(pkt) {
 			break;
 		default: return;
 	}
-	Controller$5.addNpcMark(pkt.npcID, pkt.xPos, pkt.yPos, color, Infinity);
+	Controller$5.addNpcMark(pkt.npcID, pkt.xPos, pkt.yPos, color, 1e400);
 }
 /**
 * Updating entity direction
@@ -346652,6 +353441,7 @@ function onEntityViewChange(pkt) {
 					}
 					BasicInfoController.update("job", pkt.value);
 				}
+				entity.aura.load(EffectManager);
 			}
 			break;
 		case 1:
@@ -346833,16 +353623,7 @@ function onEntityUseSkillToAttack(pkt) {
 			} else if (DB.isDoram(srcEntity.job)) srcEntity.setAction(SkillAction["DEFAULT_DORAM"](srcEntity, Renderer.tick, pkt));
 			else if (DB.isMonk(srcEntity.job)) srcEntity.setAction(SkillAction["DEFAULT_MONK"](srcEntity, Renderer.tick, pkt));
 			else srcEntity.setAction(SkillAction["DEFAULT"](srcEntity, Renderer.tick, pkt));
-			if (srcEntity.GID === SessionStorage_default.Entity.GID && SessionStorage_default.pet.friendly > 900 && (SessionStorage_default.pet.lastTalk || 0) + 1e4 < Date.now()) {
-				if (parseInt(Math.random() * 10) < 3) {
-					const hunger = DB.getPetHungryState(SessionStorage_default.pet.oldHungry);
-					const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, PetMessageConst_default.PM_HUNTING, hunger);
-					const talkPkt = new PACKET.CZ.PET_ACT();
-					talkPkt.data = talk;
-					Network.sendPacket(talkPkt);
-					SessionStorage_default.pet.lastTalk = Date.now();
-				}
-			}
+			maybeTriggerPetHuntingTalk(srcEntity);
 		}
 		if (srcEntity.falcon) {
 			if (pkt.SKID == SkillConst_default.HT_BLITZBEAT || pkt.SKID == SkillConst_default.SN_FALCONASSAULT) {
@@ -347253,6 +354034,7 @@ function onEntityStatusChange(pkt) {
 			if (pkt.state == 1) entity.Camouflage = pkt.val[0];
 			else entity.Camouflage = 0;
 			entity.effectState = entity.effectState;
+			entity.aura.load(EffectManager);
 			break;
 		case StatusConst_default.SUMMON1:
 			if (pkt.state == 1) entity.Summon1 = pkt.val[0];
@@ -347283,11 +354065,13 @@ function onEntityStatusChange(pkt) {
 			if (pkt.state == 1) entity.Stealthfield = pkt.val[0];
 			else entity.Stealthfield = 0;
 			entity.effectState = entity.effectState;
+			entity.aura.load(EffectManager);
 			break;
 		case StatusConst_default.SHADOWFORM:
 			if (pkt.state == 1) entity.Shadowform = pkt.val[0];
 			else entity.Shadowform = 0;
 			entity.effectState = entity.effectState;
+			entity.aura.load(EffectManager);
 			break;
 		case StatusConst_default.TRICKDEAD:
 			if (pkt.state == 1) entity.setAction({
@@ -347308,10 +354092,12 @@ function onEntityStatusChange(pkt) {
 		case StatusConst_default.MONSTER_TRANSFORM:
 			if (pkt.state == 1 || pkt.val && pkt.val[0] == 1) entity.monster_transform = pkt.val ? pkt.val[0] : 0;
 			else entity.monster_transform = null;
+			entity.aura.load(EffectManager);
 			break;
 		case StatusConst_default.ACTIVE_MONSTER_TRANSFORM:
 			if (pkt.state == 1 || pkt.val && pkt.val[0] == 1) entity.active_monster_transform = pkt.val ? pkt.val[0] : 0;
 			else entity.active_monster_transform = null;
+			entity.aura.load(EffectManager);
 			break;
 		case StatusConst_default.WEREWOLF:
 			if (pkt.state == 1 || pkt.val && pkt.val[0] == 1) entity.job_transform = JobConst_default.WEREWOLF;
@@ -347404,7 +354190,16 @@ function onEntityStatusChange(pkt) {
 			updateEntityStyle(entity);
 		});
 	}
-	updateStatusEffects(pkt.AID, pkt.index, Object.prototype.hasOwnProperty.call(pkt, "state") ? pkt.state : 1);
+	const isStatusActive = Object.prototype.hasOwnProperty.call(pkt, "state") ? pkt.state : 1;
+	const merTalk = MER_TALK_STATUS[pkt.index];
+	if (merTalk && isStatusActive) {
+		entity.dialog.set(merTalk);
+		EffectManager.spam({
+			effectId: EffectConst_default.EF_AGIUP,
+			ownerAID: entity.GID
+		});
+	}
+	updateStatusEffects(pkt.AID, pkt.index, isStatusActive);
 	processBlockStatus(entity, pkt);
 	if (entity === SessionStorage_default.Entity) StatusIcons_default.update(pkt.index, pkt.state, pkt.RemainMS);
 }
@@ -347610,7 +354405,7 @@ function onNotifyExp(pkt) {
 */
 function onMarkMvp(pkt) {
 	Controller$5.removeNpcMark("mvp");
-	if (pkt.infoType == 1) Controller$5.addNpcMark("mvp", pkt.xPos, pkt.yPos, 16711680, Infinity);
+	if (pkt.infoType == 1) Controller$5.addNpcMark("mvp", pkt.xPos, pkt.yPos, 0xff0000, 1e400);
 	if (pkt.infoType == 0) ChatBox_default.addText("Boss monster not found.", ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
 }
 /**
@@ -347850,7 +354645,7 @@ function EntityEngine() {
 	Network.hookPacket(PACKET.ZC.ACK_CHANGE_TITLE, onTitleChangeAck);
 	Network.hookPacket(PACKET.ZC.HAT_EFFECT, onHatEffects);
 }
-var SkillNameDisplayExclude, SkillBlueCombo, C_MULTIHIT_DELAY, C_DEATH_SYNC_OFFSET, AVG_ATTACK_SPEED, AVG_ATTACKED_SPEED, MAX_ATTACKMT, clanEmblems;
+var MER_TALK_STATUS, SkillNameDisplayExclude, SkillBlueCombo, C_MULTIHIT_DELAY, C_DEATH_SYNC_OFFSET, AVG_ATTACK_SPEED, AVG_ATTACKED_SPEED, MAX_ATTACKMT, clanEmblems;
 var init_Entity = __esmMin((() => {
 	init_DBManager();
 	init_SkillConst();
@@ -347897,7 +354692,15 @@ var init_Entity = __esmMin((() => {
 	init_CartItems();
 	init_ScreenEffectManager();
 	init_StatusEffects();
+	init_Pet();
 	init_ArrowFlight();
+	MER_TALK_STATUS = {
+		[StatusConst_default.MER_FLEE]: "FLEE UP!",
+		[StatusConst_default.MER_ATK]: "ATK UP!",
+		[StatusConst_default.MER_HIT]: "DEX UP!",
+		[StatusConst_default.MER_HP]: "HP UP!",
+		[StatusConst_default.MER_SP]: "SP UP!"
+	};
 	SkillNameDisplayExclude = [
 		SkillConst_default.TF_HIDING,
 		SkillConst_default.AS_CLOAKING,
@@ -348010,7 +354813,7 @@ var init_ItemObtain$1 = __esmMin((() => {
 /**
 * Sanitize HTML, allowing only whitelisted tags (font, i, b)
 */
-function _sanitizeHtml$6(str) {
+function _sanitizeHtml$5(str) {
 	const whitelist = [
 		"font",
 		"i",
@@ -348086,7 +354889,7 @@ var init_ItemObtain = __esmMin((() => {
 		const resource = item.IsIdentified ? it.identifiedResourceName : it.unidentifiedResourceName;
 		this.placeOnTop();
 		const content = root.querySelector(".content");
-		if (content) content.innerHTML = `<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" class="item-${item.ITID}" width="24" height="24" /> ` + _sanitizeHtml$6(`${display} ${DB.getMessage(696).replace("%d", item.count || 1)}`);
+		if (content) content.innerHTML = `<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" class="item-${item.ITID}" width="24" height="24" /> ` + _sanitizeHtml$5(`${display} ${DB.getMessage(696).replace("%d", item.count || 1)}`);
 		const el = root.querySelector("#ItemObtain");
 		this._host.style.left = `${Renderer.width - (el ? el.offsetWidth : 0) >> 1}px`;
 		Client.loadFile(DB.INTERFACE_PATH + "item/" + resource + ".bmp", (url) => {
@@ -348097,170 +354900,6 @@ var init_ItemObtain = __esmMin((() => {
 		_timer = Events.setTimeout(this.timeEnd.bind(this), _life);
 	};
 	ItemObtain_default = UIManager.addComponent(ItemObtain);
-}));
-// src/UI/Components/ItemSelection/ItemSelection.html?raw
-var ItemSelection_default$2;
-var init_ItemSelection$2 = __esmMin((() => {
-	ItemSelection_default$2 = "<div id=\"ItemSelection\">\r\n	<div class=\"head\">\r\n		<ui-image src=\"basic_interface/titlebar_mid.bmp\"></ui-image>\r\n		<span class=\"text\"></span>\r\n	</div>\r\n	<div class=\"bottom\">\r\n		<ui-image src=\"login_interface/win_service.bmp\"></ui-image>\r\n		<ui-button class=\"btn cancel\" bg=\"btn_cancel.bmp\" hover=\"btn_cancel_a.bmp\" down=\"btn_cancel_b.bmp\"></ui-button>\r\n		<ui-button class=\"btn ok\" bg=\"btn_ok.bmp\" hover=\"btn_ok_a.bmp\" down=\"btn_ok_b.bmp\"></ui-button>\r\n	</div>\r\n	<div class=\"content\">\r\n		<div class=\"list\"></div>\r\n	</div>\r\n</div>\r\n";
-}));
-// src/UI/Components/ItemSelection/ItemSelection.css?raw
-var ItemSelection_default$1;
-var init_ItemSelection$1 = __esmMin((() => {
-	ItemSelection_default$1 = ":host {\r\n	width: 200px;\r\n	top: 0px;\r\n	left: 0px;\r\n}\r\n\r\n#ItemSelection {\r\n	position: absolute;\r\n	width: 200px;\r\n}\r\n#ItemSelection .head {\r\n	position: absolute;\r\n	width: 100%;\r\n	height: 22px;\r\n	top: 0px;\r\n	left: 0px;\r\n	background-repeat: repeat-x;\r\n	background-color: white;\r\n}\r\n#ItemSelection .head .text {\r\n	position: relative;\r\n	top: 2px;\r\n	left: 5px;\r\n	white-space: nowrap;\r\n}\r\n#ItemSelection .bottom {\r\n	position: relative;\r\n	height: 120px;\r\n	top: 80px;\r\n	left: 0px;\r\n}\r\n\r\n#ItemSelection .content {\r\n	position: absolute;\r\n	top: 22px;\r\n	left: 0px;\r\n	background-color: white;\r\n	width: 100%;\r\n}\r\n#ItemSelection .list {\r\n	background-color: #f7f7f7;\r\n	height: 130px;\r\n	overflow-y: auto;\r\n	margin-left: 10px;\r\n	margin-right: 10px;\r\n}\r\n#ItemSelection .list .item {\r\n	display: block;\r\n	height: 28px;\r\n	margin: 4px 4px 4px 4px;\r\n	position: relative;\r\n}\r\n#ItemSelection .list .item .icon {\r\n	width: 24px;\r\n	height: 24px;\r\n	border: none;\r\n	background-color: transparent;\r\n	background-repeat: no-repeat;\r\n}\r\n#ItemSelection .list .item .name {\r\n	position: absolute;\r\n	top: 7px;\r\n	left: 30px;\r\n	width: 90px;\r\n	white-space: nowrap;\r\n}\r\n\r\n#ItemSelection ui-button.btn {\r\n	position: absolute;\r\n	bottom: 4px;\r\n	width: 42px;\r\n	height: 20px;\r\n}\r\n#ItemSelection .ok {\r\n	right: 50px;\r\n}\r\n#ItemSelection .cancel {\r\n	right: 5px;\r\n}\r\n";
-}));
-// src/UI/Components/ItemSelection/ItemSelection.js
-/**
-* Sanitize HTML, allowing only whitelisted tags (font, i, b)
-*/
-function _sanitizeHtml$5(str) {
-	const whitelist = [
-		"font",
-		"i",
-		"b"
-	];
-	const div = document.createElement("div");
-	div.innerHTML = str;
-	div.querySelectorAll("*").forEach((el) => {
-		if (!whitelist.includes(el.tagName.toLowerCase())) el.replaceWith(...el.childNodes);
-	});
-	return div.innerHTML;
-}
-/**
-* Add an element to the list
-*
-* @param {string} image url
-* @param {number} index in list
-* @param {string} element name
-*/
-function addElement$3(url, index, name) {
-	const root = ItemSelection.getRoot();
-	const listEl = root.querySelector(".list");
-	const div = document.createElement("div");
-	div.className = "item";
-	div.setAttribute("data-index", index);
-	div.innerHTML = `<div class="icon"></div><span class="name">${_sanitizeHtml$5(name)}</span>`;
-	listEl.appendChild(div);
-	Client.loadFile(url, (data) => {
-		const icon = root.querySelector(`div[data-index="${index}"] .icon`);
-		if (icon) icon.style.backgroundImage = `url(${data})`;
-	});
-}
-var ItemSelection, ItemSelection_default;
-var init_ItemSelection = __esmMin((() => {
-	init_DBManager();
-	init_SkillInfo();
-	init_Client();
-	init_Renderer();
-	init_UIManager();
-	init_GUIComponent();
-	init_Inventory();
-	init_Elements();
-	init_ItemSelection$2();
-	init_ItemSelection$1();
-	ItemSelection = new GUIComponent("ItemSelection", ItemSelection_default$1);
-	ItemSelection.render = () => ItemSelection_default$2;
-	/**
-	* Initialize UI
-	*/
-	ItemSelection.init = function init() {
-		const root = ItemSelection.getRoot();
-		this.list = root.querySelector(".list");
-		this.index = 0;
-		this.draggable(root.querySelector(".head"));
-		root.querySelector("ui-button.ok").addEventListener("click", () => {
-			ItemSelection.selectIndex();
-		});
-		root.querySelector("ui-button.cancel").addEventListener("click", () => {
-			ItemSelection.index = -1;
-			ItemSelection.selectIndex();
-		});
-		root.querySelector("#ItemSelection").addEventListener("dblclick", (e) => {
-			if (e.target.closest(".item")) ItemSelection.selectIndex();
-		});
-		root.querySelector("#ItemSelection").addEventListener("mousedown", (e) => {
-			const item = e.target.closest(".item");
-			if (item) ItemSelection.setIndex(Math.floor(item.getAttribute("data-index")));
-		});
-	};
-	/**
-	* Once append to body
-	*/
-	ItemSelection.onAppend = function onAppend() {
-		this._host.style.top = `${(Renderer.height - 200) / 2}px`;
-		this._host.style.left = `${(Renderer.width - 200) / 2}px`;
-	};
-	/**
-	* Add elements to the list
-	*
-	* @param {Array} list object to display
-	*/
-	ItemSelection.setList = function setList(list, isSkill) {
-		const listEl = ItemSelection.getRoot().querySelector(".list");
-		listEl.innerHTML = "";
-		for (let i = 0, count = list.length; i < count; ++i) if (isSkill) {
-			if (list[i] > 0 && list[i] in SkillInfo) {
-				const item = SkillInfo[list[i]];
-				const file = item.Name;
-				const name = item.SkillName;
-				addElement$3(DB.INTERFACE_PATH + "item/" + file + ".bmp", list[i], name);
-			}
-		} else {
-			const item = InventoryController.getItemByIndex(list[i]);
-			if (item) {
-				const it = DB.getItemInfo(item.ITID);
-				if (it) {
-					const file = item.IsIdentified ? it.identifiedResourceName : it.unidentifiedResourceName;
-					const name = DB.getItemName(item, {
-						showItemGrade: false,
-						showItemSlots: false,
-						showItemOptions: false
-					});
-					addElement$3(DB.INTERFACE_PATH + "item/" + file + ".bmp", list[i], name);
-				}
-			}
-		}
-		this.setIndex(list[0]);
-	};
-	/**
-	* Change selection
-	*
-	* @param {number} id in list
-	*/
-	ItemSelection.setIndex = function setIndex(id) {
-		const root = ItemSelection.getRoot();
-		const prev = root.querySelector(`div[data-index="${this.index}"]`);
-		if (prev) prev.style.backgroundColor = "transparent";
-		const next = root.querySelector(`div[data-index="${id}"]`);
-		if (next) next.style.backgroundColor = "#cde0ff";
-		this.index = id;
-	};
-	/**
-	* Select a server, callback
-	*/
-	ItemSelection.selectIndex = function selectIndex() {
-		this.onIndexSelected(this.index);
-		this.remove();
-	};
-	/**
-	* Free variables once removed from HTML
-	*/
-	ItemSelection.onRemove = function onRemove() {
-		this.index = 0;
-	};
-	/**
-	* Set new window name
-	*
-	* @param {string} title
-	*/
-	ItemSelection.setTitle = function setTitle(title) {
-		const text = ItemSelection.getRoot().querySelector(".head .text");
-		if (text) text.textContent = title;
-	};
-	/**
-	* Functions to define
-	*/
-	ItemSelection.onIndexSelected = function onIndexSelected() {};
-	ItemSelection_default = UIManager.addComponent(ItemSelection);
 }));
 // src/UI/Components/MakeItemSelection/MakeItemSelection.html?raw
 var MakeItemSelection_default$2;
@@ -348573,7 +355212,7 @@ function onSendMaterial(event) {
 	event.stopImmediatePropagation();
 	ConvertItems_default.validItemSend(true);
 }
-function onClose$3(event) {
+function onClose$2(event) {
 	event.stopImmediatePropagation();
 	ConvertItems_default.validItemSend(false);
 }
@@ -348596,7 +355235,7 @@ var init_MakeModelMessage = __esmMin((() => {
 		this._host.style.top = `${(Renderer.height - 200) / 2}px`;
 		this._host.style.left = `${(Renderer.width - 200) / 2}px`;
 		root.querySelector("ui-button.ok").addEventListener("click", onSendMaterial);
-		root.querySelector("ui-button.cancel").addEventListener("click", onClose$3);
+		root.querySelector("ui-button.cancel").addEventListener("click", onClose$2);
 		this.draggable(root.querySelector(".titlebar"));
 	};
 	MakeModelMessage_default = UIManager.addComponent(MakeModelMessage);
@@ -348632,7 +355271,7 @@ function onMessageModel(event) {
 	event.stopImmediatePropagation();
 	MakeModelMessage_default.append();
 }
-function onClose$2(event) {
+function onClose$1(event) {
 	event.stopImmediatePropagation();
 	ConvertItems.validItemSend(false);
 }
@@ -348697,7 +355336,7 @@ function onItemDragStart$1(event) {
 /**
 * Display item description
 */
-function onItemInfo$4(event) {
+function onItemInfo$3(event) {
 	event.stopImmediatePropagation();
 	const i = getItemIndexById$1(parseInt(this.getAttribute("data-index"), 10));
 	if (i === -1) return false;
@@ -348789,7 +355428,7 @@ function onItemOver$2() {
 	if (item.IsIdentified) overlay.classList.remove("grey");
 	else overlay.classList.add("grey");
 }
-var _preferences$6, ConvertItems, ConvertItems_default;
+var _preferences$5, ConvertItems, ConvertItems_default;
 var init_ConvertItems = __esmMin((() => {
 	init_DBManager();
 	init_ItemInfo();
@@ -348805,7 +355444,7 @@ var init_ConvertItems = __esmMin((() => {
 	init_Elements();
 	init_ConvertItems$2();
 	init_ConvertItems$1();
-	_preferences$6 = Preferences.get("ConvertItems", {
+	_preferences$5 = Preferences.get("ConvertItems", {
 		x: 200,
 		y: 500,
 		height: 8
@@ -348827,8 +355466,8 @@ var init_ConvertItems = __esmMin((() => {
 		this.draggable(root.querySelector(".head"));
 		root.querySelector(".footer .extend").addEventListener("mousedown", onResize$2);
 		root.querySelector("ui-button.trade").addEventListener("click", onMessageModel);
-		root.querySelector("ui-button.cancel").addEventListener("click", onClose$2);
-		resizeHeight$1(_preferences$6.height);
+		root.querySelector("ui-button.cancel").addEventListener("click", onClose$1);
+		resizeHeight$1(_preferences$5.height);
 		const mainEl = root.querySelector("#ConvertItems");
 		mainEl.addEventListener("drop", onDrop$2);
 		mainEl.addEventListener("dragover", stopPropagation$2);
@@ -348850,7 +355489,7 @@ var init_ConvertItems = __esmMin((() => {
 		});
 		content.addEventListener("contextmenu", (e) => {
 			const item = e.target.closest(".item");
-			if (item) onItemInfo$4.call(item, e);
+			if (item) onItemInfo$3.call(item, e);
 		});
 		this.draggable(root.querySelector(".titlebar"));
 	};
@@ -349060,8 +355699,8 @@ function onItemDragStart(event) {
 */
 function onToggleSelectAmount$1() {
 	const root = ItemListWindowSelection.getRoot();
-	_preferences$5.select_all = !_preferences$5.select_all;
-	Client.loadFile(DB.INTERFACE_PATH + "checkbox_" + (_preferences$5.select_all ? 1 : 0) + ".bmp", (data) => {
+	_preferences$4.select_all = !_preferences$4.select_all;
+	Client.loadFile(DB.INTERFACE_PATH + "checkbox_" + (_preferences$4.select_all ? 1 : 0) + ".bmp", (data) => {
 		const btn = root.querySelector(".selectall");
 		if (btn) btn.style.backgroundImage = `url(${data})`;
 	});
@@ -349069,7 +355708,7 @@ function onToggleSelectAmount$1() {
 /**
 * Display item description
 */
-function onItemInfo$3(event) {
+function onItemInfo$2(event) {
 	event.stopImmediatePropagation();
 	const i = getItemIndexById(parseInt(this.getAttribute("data-index"), 10));
 	if (i === -1) return false;
@@ -349161,7 +355800,7 @@ function onItemOver$1() {
 	if (item.IsIdentified) overlay.classList.remove("grey");
 	else overlay.classList.add("grey");
 }
-var _preferences$5, ItemListWindowSelection, ItemListWindowSelection_default;
+var _preferences$4, ItemListWindowSelection, ItemListWindowSelection_default;
 var init_ItemListWindowSelection = __esmMin((() => {
 	init_DBManager();
 	init_ItemInfo();
@@ -349177,7 +355816,7 @@ var init_ItemListWindowSelection = __esmMin((() => {
 	init_Elements();
 	init_ItemListWindowSelection$2();
 	init_ItemListWindowSelection$1();
-	_preferences$5 = Preferences.get("ItemListWindowSelection", {
+	_preferences$4 = Preferences.get("ItemListWindowSelection", {
 		x: 200,
 		y: 500,
 		height: 8,
@@ -349200,7 +355839,7 @@ var init_ItemListWindowSelection = __esmMin((() => {
 		this.draggable(root.querySelector(".head"));
 		root.querySelector(".footer .extend").addEventListener("mousedown", onResize$1);
 		root.querySelector(".event_selectall").addEventListener("mousedown", onToggleSelectAmount$1);
-		resizeHeight(_preferences$5.height);
+		resizeHeight(_preferences$4.height);
 		const mainEl = root.querySelector("#ItemListWindowSelection");
 		mainEl.addEventListener("drop", onDrop$1);
 		mainEl.addEventListener("dragover", stopPropagation$1);
@@ -349222,7 +355861,7 @@ var init_ItemListWindowSelection = __esmMin((() => {
 		});
 		content.addEventListener("contextmenu", (e) => {
 			const item = e.target.closest(".item");
-			if (item) onItemInfo$3.call(item, e);
+			if (item) onItemInfo$2.call(item, e);
 		});
 		this.draggable(root.querySelector(".titlebar"));
 		this.setList(InventoryController.list);
@@ -349344,7 +355983,7 @@ var init_ItemListWindowSelection = __esmMin((() => {
 		return null;
 	};
 	ItemListWindowSelection.getSelectAll = function getSelectAll() {
-		return _preferences$5.select_all;
+		return _preferences$4.select_all;
 	};
 	ItemListWindowSelection.onItemListWindowSelected = function onItemListWindowSelected() {};
 	ItemListWindowSelection_default = UIManager.addComponent(ItemListWindowSelection);
@@ -349979,7 +356618,7 @@ function addItemSub(itemMail) {
 			});
 			content.addEventListener("contextmenu", (event) => {
 				const el = event.target.closest(".item");
-				if (el) onItemInfo$2.call(el, event);
+				if (el) onItemInfo$1.call(el, event);
 			});
 		}
 	}
@@ -350004,8 +356643,8 @@ function addItemSub(itemMail) {
 			if (box) box.style.display = "none";
 		});
 	}
-	_preferences$4.item_add_email = itemMail;
-	_preferences$4.save();
+	_preferences$3.item_add_email = itemMail;
+	_preferences$3.save();
 	if (inforEl) inforEl.addEventListener("click", (event) => {
 		event.stopImmediatePropagation();
 		if (!validItemMoneyExists()) {
@@ -350030,7 +356669,7 @@ function onItemOut(event) {
 function onItemOver(event) {
 	const root = _root$1();
 	event.stopImmediatePropagation();
-	const item = _preferences$4.item_add_email;
+	const item = _preferences$3.item_add_email;
 	if (!item) return;
 	const overlay = root.querySelector(".container_item .overlay");
 	if (overlay) {
@@ -350043,9 +356682,9 @@ function onItemOver(event) {
 /**
 * Get item info (open description window)
 */
-function onItemInfo$2(event) {
+function onItemInfo$1(event) {
 	event.stopImmediatePropagation();
-	const item = _preferences$4.item_add_email;
+	const item = _preferences$3.item_add_email;
 	if (!item) return;
 	if (ItemInfo_default.uid === item.ITID) {
 		ItemInfo_default.remove();
@@ -350072,10 +356711,10 @@ function deleteMail(event) {
 	} else ChatBox_default.addText(DB.getMessage(1105), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
 }
 function validItemMoneyExists() {
-	let validItem = _preferences$4.item_add_email.count === 0 && _preferences$4.item_add_email.ITID === 0;
-	validItem = _preferences$4.item_add_email.ITID === void 0 ? true : validItem;
-	let validMoney = _preferences$4.item_add_email.Money === 0;
-	validMoney = _preferences$4.item_add_email.Money === void 0 ? true : validMoney;
+	let validItem = _preferences$3.item_add_email.count === 0 && _preferences$3.item_add_email.ITID === 0;
+	validItem = _preferences$3.item_add_email.ITID === void 0 ? true : validItem;
+	let validMoney = _preferences$3.item_add_email.Money === 0;
+	validMoney = _preferences$3.item_add_email.Money === void 0 ? true : validMoney;
 	return validItem && validMoney;
 }
 function returnMail(event) {
@@ -350109,7 +356748,7 @@ function removeValueItemZeny() {
 	const zenyInput = root.querySelector(".input_zeny_amt");
 	if (zenyInput) zenyInput.value = "";
 }
-var ReadMail, _preferences$4, ReadMail_default;
+var ReadMail, _preferences$3, ReadMail_default;
 var init_ReadMail = __esmMin((() => {
 	init_DBManager();
 	init_Preferences$1();
@@ -350129,7 +356768,7 @@ var init_ReadMail = __esmMin((() => {
 	* Store ReadMail items
 	*/
 	ReadMail.list = [];
-	_preferences$4 = Preferences.get("ReadMail", {
+	_preferences$3 = Preferences.get("ReadMail", {
 		x: 0,
 		y: 172,
 		width: 7,
@@ -350176,15 +356815,15 @@ var init_ReadMail = __esmMin((() => {
 	*/
 	ReadMail.onRemove = function OnRemove() {
 		this.list.length = 0;
-		_preferences$4.show = this._host.style.display !== "none";
-		_preferences$4.reduce = false;
-		_preferences$4.y = parseInt(this._host.style.top, 10) || 0;
-		_preferences$4.x = parseInt(this._host.style.left, 10) || 0;
-		_preferences$4.magnet_top = this.magnet.TOP;
-		_preferences$4.magnet_bottom = this.magnet.BOTTOM;
-		_preferences$4.magnet_left = this.magnet.LEFT;
-		_preferences$4.magnet_right = this.magnet.RIGHT;
-		_preferences$4.save();
+		_preferences$3.show = this._host.style.display !== "none";
+		_preferences$3.reduce = false;
+		_preferences$3.y = parseInt(this._host.style.top, 10) || 0;
+		_preferences$3.x = parseInt(this._host.style.left, 10) || 0;
+		_preferences$3.magnet_top = this.magnet.TOP;
+		_preferences$3.magnet_bottom = this.magnet.BOTTOM;
+		_preferences$3.magnet_left = this.magnet.LEFT;
+		_preferences$3.magnet_right = this.magnet.RIGHT;
+		_preferences$3.save();
 	};
 	ReadMail.openEmail = function openEmail(inforMail) {
 		ReadMail.remove();
@@ -350206,8 +356845,8 @@ var init_ReadMail = __esmMin((() => {
 	};
 	ReadMail.resetItemZeny = function resetItemZeny() {
 		const root = _root$1();
-		_preferences$4.item_add_email = {};
-		_preferences$4.save();
+		_preferences$3.item_add_email = {};
+		_preferences$3.save();
 		removeValueItemZeny();
 		const infoBox = root.querySelector(".zeny_item_infor_box");
 		if (infoBox) infoBox.remove();
@@ -351240,9 +357879,9 @@ function onEffect(pkt) {
 				SakuraWeatherEffect.stop(pkt.AID, Renderer.tick);
 				return;
 			}
-		} else if (pkt.effectID === EffectConst_default.EF_CLOUD || pkt.effectID === EffectConst_default.EF_CLOUD2) {
+		} else if (CloudWeatherEffect.supportsEffect(pkt.effectID)) {
 			if (pkt.numdata <= 0) {
-				CloudWeatherEffect.stop(pkt.AID, Renderer.tick);
+				CloudWeatherEffect.stop(pkt.AID, Renderer.tick, pkt.effectID);
 				return;
 			}
 		}
@@ -352130,701 +358769,6 @@ var init_ChatRoom = __esmMin((() => {
 		Network.sendPacket(pkt);
 	};
 }));
-// src/UI/Components/SlotMachine/SlotMachine.html?raw
-var SlotMachine_default$2;
-var init_SlotMachine$2 = __esmMin((() => {
-	SlotMachine_default$2 = "<div id=\"SlotMachine\">\r\n	<canvas width=\"270\" height=\"260\"></canvas>\r\n</div>\r\n";
-}));
-// src/UI/Components/SlotMachine/SlotMachine.css?raw
-var SlotMachine_default$1;
-var init_SlotMachine$1 = __esmMin((() => {
-	SlotMachine_default$1 = ":host {\r\n	width: 270px;\r\n	height: 260px;\r\n}\r\n\r\n#SlotMachine {\r\n	position: absolute;\r\n	width: 270px;\r\n	height: 260px;\r\n}\r\n\r\n#SlotMachine canvas {\r\n	display: block;\r\n	width: 270px;\r\n	height: 260px;\r\n}\r\n";
-}));
-// src/UI/Components/SlotMachine/SlotMachine.js
-var SlotMachine, _entity, rendering, SlotMachine_default;
-var init_SlotMachine = __esmMin((() => {
-	init_GUIComponent();
-	init_UIManager();
-	init_Client();
-	init_Events();
-	init_Renderer();
-	init_Entity$1();
-	init_SpriteRenderer();
-	init_SlotMachine$2();
-	init_SlotMachine$1();
-	SlotMachine = new GUIComponent("SlotMachine", SlotMachine_default$1);
-	SlotMachine.render = () => SlotMachine_default$2;
-	/**
-	* @var {Sprite,Action} objects
-	*/
-	SlotMachine._sprite = null;
-	SlotMachine._action = null;
-	/**
-	* @var {boolean} sprite and action ready to render
-	*/
-	SlotMachine._loaded = false;
-	/**
-	* @var {number} type
-	*/
-	SlotMachine._type = 0;
-	/**
-	* @var {boolean} result
-	*/
-	SlotMachine._result = false;
-	/**
-	* @var {CanvasRenderingContext2D}
-	*/
-	SlotMachine._ctx = null;
-	_entity = new Entity();
-	/**
-	* @var {number} start tick
-	*/
-	SlotMachine._start = 0;
-	/**
-	* Initialize UI
-	*/
-	SlotMachine.init = function init() {
-		const canvas = this.getRoot().querySelector("canvas");
-		SlotMachine._ctx = canvas.getContext("2d");
-		this._host.style.zIndex = "500";
-		Client.loadFiles(["data/sprite/slotmachine.spr", "data/sprite/slotmachine.act"], (spr, act) => {
-			SlotMachine._sprite = spr;
-			SlotMachine._action = act;
-			SlotMachine._type = 0;
-			SlotMachine._loaded = true;
-			SlotMachine._start = Renderer.tick;
-			if (this._host.parentNode) Renderer.render(rendering);
-		});
-		canvas.addEventListener("mousedown", (event) => {
-			if (SlotMachine._loaded && SlotMachine._type === 0) {
-				SlotMachine.onTry();
-				event.stopImmediatePropagation();
-				event.preventDefault();
-			}
-		});
-	};
-	/**
-	* Once append to body
-	*/
-	SlotMachine.onAppend = function onAppend() {
-		SlotMachine._type = 0;
-		SlotMachine._start = Renderer.tick;
-		this._host.style.top = `${Renderer.height / 2 - 130}px`;
-		this._host.style.left = `${Renderer.width / 2 - 135}px`;
-		if (SlotMachine._sprite && SlotMachine._action) Renderer.render(rendering);
-	};
-	/**
-	* Once removed from body
-	*/
-	SlotMachine.onRemove = function onRemove() {
-		Renderer.stop(rendering);
-	};
-	/**
-	* Set the result
-	*
-	* @param {boolean} result
-	*/
-	SlotMachine.setResult = function setResult(result) {
-		SlotMachine._type = 1;
-		SlotMachine._result = result;
-		SlotMachine._start = Renderer.tick;
-	};
-	rendering = (() => {
-		const position = new Uint16Array([0, 0]);
-		return () => {
-			let action, anim;
-			switch (SlotMachine._type) {
-				case 0:
-					action = SlotMachine._action.actions[0];
-					anim = Math.floor((Renderer.tick - SlotMachine._start) / action.delay * 2);
-					break;
-				case 1: {
-					action = SlotMachine._action.actions[1];
-					const max = action.animations.length + (SlotMachine._result ? 7 : 3);
-					anim = Renderer.tick - SlotMachine._start;
-					anim = Math.floor(anim / action.delay);
-					anim = Math.min(anim, max);
-					if (anim === max) {
-						SlotMachine._type = SlotMachine._result ? 2 : 3;
-						SlotMachine._start = Renderer.tick;
-					}
-					break;
-				}
-				case 2:
-				case 3: {
-					action = SlotMachine._action.actions[SlotMachine._type];
-					const max = action.animations.length;
-					anim = Renderer.tick - SlotMachine._start;
-					anim = Math.floor(anim / action.delay);
-					if (anim >= max) {
-						Renderer.stop(rendering);
-						Events.setTimeout(() => {
-							SlotMachine.remove();
-						}, 500);
-					}
-					break;
-				}
-			}
-			const animation = action.animations[anim % action.animations.length];
-			SpriteRenderer.bind2DContext(SlotMachine._ctx, 140, 165);
-			SlotMachine._ctx.clearRect(0, 0, SlotMachine._ctx.canvas.width, SlotMachine._ctx.canvas.height);
-			for (let i = 0, count = animation.layers.length; i < count; ++i) _entity.renderLayer(animation.layers[i], SlotMachine._sprite, SlotMachine._sprite, 1, position, false);
-		};
-	})();
-	/**
-	* Functions defined in Engine/MapEngine/Pet.js
-	*/
-	SlotMachine.onTry = function onTry() {};
-	SlotMachine.mouseMode = GUIComponent.MouseMode.STOP;
-	SlotMachine_default = UIManager.addComponent(SlotMachine);
-}));
-// src/UI/Components/PetEvolution/PetEvolution.html?raw
-var PetEvolution_default$2;
-var init_PetEvolution$2 = __esmMin((() => {
-	PetEvolution_default$2 = "<div id=\"PetEvolution\">\r\n	<div class=\"titlebar\" data-background=\"basic_interface/titlebar_mid.bmp\">\r\n		<div class=\"left\">\r\n			<span class=\"text\" data-text=\"2567\">Pet Evolution</span>\r\n		</div>\r\n		<div class=\"right\">\r\n			<button\r\n				class=\"base close\"\r\n				data-background=\"basic_interface/sys_close_off.bmp\"\r\n				data-hover=\"basic_interface/sys_close_on.bmp\"\r\n			></button>\r\n		</div>\r\n		<div class=\"clear\"></div>\r\n	</div>\r\n	<div class=\"content\">\r\n		<div class=\"pet_illust_holder\">\r\n			<div class=\"base_pet_illust\"></div>\r\n			<div class=\"next\">▶</div>\r\n			<div class=\"target_pet_illust\"></div>\r\n		</div>\r\n		<div class=\"pet_eggID_holder\">\r\n			<div class=\"base_petEggId\"></div>\r\n			<div class=\"target_petEggId\"></div>\r\n		</div>\r\n		<div class=\"evo_requirements\"></div>\r\n		<div class=\"footer\">\r\n			<button\r\n				class=\"evolve\"\r\n				data-background=\"btn_ok.bmp\"\r\n				data-hover=\"btn_ok_a.bmp\"\r\n				data-down=\"btn_ok_b.bmp\"\r\n			></button>\r\n			<button\r\n				class=\"big_cancel\"\r\n				data-background=\"btn_cancel.bmp\"\r\n				data-hover=\"btn_cancel_a.bmp\"\r\n				data-down=\"btn_cancel_b.bmp\"\r\n			></button>\r\n		</div>\r\n	</div>\r\n</div>\r\n";
-}));
-// src/UI/Components/PetEvolution/PetEvolution.css?raw
-var PetEvolution_default$1;
-var init_PetEvolution$1 = __esmMin((() => {
-	PetEvolution_default$1 = ":host {\r\n	width: 280px;\r\n	height: 380px;\r\n	top: 200px;\r\n	left: 200px;\r\n}\r\n\r\n#PetEvolution {\r\n	position: absolute;\r\n	width: 280px;\r\n	height: 380px;\r\n	background-color: white;\r\n	border-radius: 5px;\r\n}\r\n\r\n#PetEvolution .titlebar {\r\n	width: 100%;\r\n	height: 17px;\r\n	background-color: white;\r\n	background-repeat: repeat-x;\r\n	border-radius: 3px 3px 0px 0px;\r\n}\r\n#PetEvolution .titlebar .base {\r\n	width: 11px;\r\n	height: 11px;\r\n	border: none;\r\n	background-color: transparent;\r\n	background-repeat: no-repeat;\r\n	vertical-align: middle;\r\n}\r\n#PetEvolution .titlebar .text {\r\n	text-shadow: 1px 1px white;\r\n	vertical-align: -2px;\r\n	white-space: nowrap;\r\n	display: inline-block;\r\n	width: 80px;\r\n	height: 13px;\r\n	font-size: 11px;\r\n	font-weight: bold;\r\n}\r\n\r\n#PetEvolution .titlebar .left {\r\n	margin-left: 3px;\r\n	float: left;\r\n}\r\n#PetEvolution .titlebar .right {\r\n	float: right;\r\n	margin-right: 3px;\r\n}\r\n#PetEvolution .titlebar .clear {\r\n	clear: both;\r\n}\r\n\r\n#PetEvolution .content {\r\n	background-repeat: no-repeat;\r\n	position: relative;\r\n	width: 100%;\r\n	height: calc(100% - 17px);\r\n}\r\n\r\n#PetEvolution .pet_illust_holder {\r\n	display: flex;\r\n	align-items: center;\r\n	justify-content: center;\r\n	width: 100%;\r\n	height: 100px;\r\n	margin-top: 10px;\r\n}\r\n\r\n#PetEvolution .base_pet_illust,\r\n#PetEvolution .target_pet_illust {\r\n	width: 100px;\r\n	height: 100px;\r\n	background-size: contain;\r\n	background-repeat: no-repeat;\r\n	background-position: center;\r\n}\r\n\r\n#PetEvolution .next {\r\n	font-size: 18px;\r\n	margin: 0 10px;\r\n	color: #333;\r\n}\r\n\r\n#PetEvolution .pet_eggID_holder {\r\n	display: flex;\r\n	justify-content: space-around;\r\n	width: 100%;\r\n	padding: 5px 0;\r\n	text-align: center;\r\n}\r\n\r\n#PetEvolution .base_petEggId,\r\n#PetEvolution .target_petEggId {\r\n	cursor: pointer;\r\n	color: blue;\r\n	text-decoration: underline;\r\n	font-size: 11px;\r\n}\r\n\r\n#PetEvolution .pet_eggID_holder > div:nth-child(2) {\r\n	margin-left: 20px;\r\n}\r\n\r\n#PetEvolution .evo_requirements {\r\n	padding: 5px 15px;\r\n	font-size: 11px;\r\n	overflow-y: auto;\r\n	max-height: 140px;\r\n}\r\n\r\n#PetEvolution .evo_item_name {\r\n	color: blue;\r\n	text-decoration: underline;\r\n}\r\n\r\n#PetEvolution .footer {\r\n	position: absolute;\r\n	bottom: 10px;\r\n	width: 100%;\r\n	display: flex;\r\n	justify-content: center;\r\n	gap: 10px;\r\n}\r\n\r\n#PetEvolution .evolve,\r\n#PetEvolution .big_cancel {\r\n	width: 42px;\r\n	height: 20px;\r\n	border: 0;\r\n	background-repeat: no-repeat;\r\n	background-color: transparent;\r\n}\r\n";
-}));
-// src/UI/Components/PetEvolution/PetEvolution.js
-/**
-* Send a request to evolve the pet.
-* If the player has enough materials, send a PACKET.CZ.PET_EVOLUTION packet.
-* If the player does not have enough materials, display an error message.
-*/
-function onRequestEvolve() {
-	if (PetEvolution.hasEnoughMaterials() === true) {
-		const pkt = new PACKET.CZ.PET_EVOLUTION();
-		pkt.evolutionPetEggITID = targetEvoPetEggId;
-		Network.sendPacket(pkt);
-	} else ChatBox_default.addText(DB.getMessage(2574), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-}
-/**
-* Closing window
-*/
-function onClose$1() {
-	if (PetEvolution._host) PetEvolution._host.style.display = "none";
-	currentMaterials = [];
-	targetEvoPetEggId = 0;
-}
-/**
-* Get item info (open description window)
-*/
-function onItemInfo$1(event) {
-	event.stopImmediatePropagation();
-	const ITID = parseInt(event.currentTarget.getAttribute("data-index"), 10);
-	const item = DB.getItemInfo(ITID);
-	if (!item) return;
-	item.ITID = ITID;
-	item.IsIdentified = 1;
-	if (ItemInfo_default.uid === item.ITID) {
-		ItemInfo_default.remove();
-		return;
-	}
-	ItemInfo_default.append();
-	ItemInfo_default.uid = item.ITID;
-	ItemInfo_default.setItem(item);
-}
-/**
-* Handle the result of a pet evolution request
-* @param {PACKET.ZC.PET_EVOLUTION} pkt
-*/
-function onPetEvolveResult(pkt) {
-	if (pkt) switch (pkt.result) {
-		case 0:
-			ChatBox_default.addText(DB.getMessage(2571), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-			break;
-		case 1:
-			ChatBox_default.addText(DB.getMessage(2572), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-			break;
-		case 2:
-			ChatBox_default.addText(DB.getMessage(2573), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-			break;
-		case 3:
-		case 4:
-			ChatBox_default.addText(DB.getMessage(2575), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-			break;
-		case 5:
-			ChatBox_default.addText(DB.getMessage(2576), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-			break;
-		case 6: if (PetEvolution._host) PetEvolution._host.style.display = "none";
-	}
-}
-var PetEvolution, currentMaterials, targetEvoPetEggId, _preferences$3, PetEvolution_default;
-var init_PetEvolution = __esmMin((() => {
-	init_DBManager();
-	init_Client();
-	init_Preferences$1();
-	init_Renderer();
-	init_NetworkManager();
-	init_PacketStructure();
-	init_UIManager();
-	init_GUIComponent();
-	init_ChatBox();
-	init_Inventory();
-	init_ItemInfo();
-	init_PetEvolution$2();
-	init_PetEvolution$1();
-	PetEvolution = new GUIComponent("PetEvolution", PetEvolution_default$1);
-	PetEvolution.render = () => PetEvolution_default$2;
-	currentMaterials = [];
-	targetEvoPetEggId = 0;
-	_preferences$3 = Preferences.get("PetEvolution", {
-		x: 200,
-		y: 200,
-		show: true
-	}, 1);
-	/**
-	* Initialize component
-	*/
-	PetEvolution.init = function init() {
-		this.draggable(".titlebar");
-		const root = PetEvolution.getRoot();
-		const closeBtn = root.querySelector(".close");
-		if (closeBtn) {
-			closeBtn.addEventListener("mousedown", (e) => e.stopImmediatePropagation());
-			closeBtn.addEventListener("click", () => {
-				onClose$1();
-			});
-		}
-		const cancelBtn = root.querySelector(".big_cancel");
-		if (cancelBtn) cancelBtn.addEventListener("click", () => {
-			onClose$1();
-		});
-		const evolveBtn = root.querySelector(".evolve");
-		if (evolveBtn) evolveBtn.addEventListener("click", () => {
-			onRequestEvolve();
-		});
-	};
-	PetEvolution.onAppend = function onAppend() {
-		const rect = this._host.getBoundingClientRect();
-		const hostHeight = rect.height || 380;
-		const hostWidth = rect.width || 280;
-		this._host.style.top = `${Math.min(Math.max(0, _preferences$3.y), Renderer.height - hostHeight)}px`;
-		this._host.style.left = `${Math.min(Math.max(0, _preferences$3.x), Renderer.width - hostWidth)}px`;
-	};
-	/**
-	* Once remove from body, save user preferences
-	*/
-	PetEvolution.onRemove = function onRemove() {
-		_preferences$3.show = this._host.style.display !== "none";
-		_preferences$3.y = parseInt(this._host.style.top, 10);
-		_preferences$3.x = parseInt(this._host.style.left, 10);
-		_preferences$3.save();
-		currentMaterials = [];
-		targetEvoPetEggId = 0;
-	};
-	/**
-	* Update UI
-	*
-	* @param {object} pet evolution info
-	*/
-	PetEvolution.SetInfo = function SetInfo(baseJobID) {
-		const root = PetEvolution.getRoot();
-		const baseData = DB.getPetByJobID(baseJobID);
-		if (!baseData) {
-			console.warn("Pet Base Data data not found");
-			return;
-		}
-		const evoData = DB.getPetByEggID(Number(Object.keys(baseData.Evolution)[0]));
-		if (!evoData) {
-			console.warn("Evo Data data not found");
-			return;
-		}
-		Client.loadFile("data/texture/userinterface/illust/" + baseData.PetIllust, function(url) {
-			const el = root.querySelector(".base_pet_illust");
-			if (el) el.style.backgroundImage = `url(${url})`;
-		});
-		Client.loadFile("data/texture/userinterface/illust/" + evoData.PetIllust, function(url) {
-			const el = root.querySelector(".target_pet_illust");
-			if (el) el.style.backgroundImage = `url(${url})`;
-		});
-		targetEvoPetEggId = evoData.PetEggID;
-		const basePetEggEl = root.querySelector(".base_petEggId");
-		if (basePetEggEl) {
-			basePetEggEl.textContent = baseData.PetString;
-			basePetEggEl.setAttribute("data-index", baseData.PetEggID);
-			basePetEggEl.addEventListener("click", onItemInfo$1);
-		}
-		const targetPetEggEl = root.querySelector(".target_petEggId");
-		if (targetPetEggEl) {
-			targetPetEggEl.textContent = evoData.PetString;
-			targetPetEggEl.setAttribute("data-index", evoData.PetEggID);
-			targetPetEggEl.addEventListener("click", onItemInfo$1);
-		}
-		const reqBox = root.querySelector(".evo_requirements");
-		if (!reqBox) return;
-		reqBox.innerHTML = "";
-		const targetEggID = Number(Object.keys(baseData.Evolution)[0]);
-		const materials = baseData.Evolution[targetEggID];
-		currentMaterials = materials;
-		const title = document.createElement("div");
-		title.className = "evo_requirements_title";
-		title.textContent = DB.getMessage(2569);
-		reqBox.appendChild(title);
-		const spacer = document.createElement("div");
-		spacer.className = "evo_requirement_spacer";
-		spacer.style.height = "20px";
-		reqBox.appendChild(spacer);
-		materials.forEach((mat) => {
-			const item = DB.getItemInfo(mat.MaterialID);
-			const itemName = item ? item.identifiedDisplayName || item.Name : `Item ${mat.MaterialID}`;
-			const row = document.createElement("div");
-			row.className = "evo_requirement_row";
-			const nameSpan = document.createElement("span");
-			nameSpan.className = "evo_item_name";
-			nameSpan.textContent = itemName;
-			nameSpan.setAttribute("data-index", mat.MaterialID);
-			nameSpan.style.cursor = "pointer";
-			nameSpan.addEventListener("click", onItemInfo$1);
-			const amountSpan = document.createElement("span");
-			amountSpan.className = "evo_item_amount";
-			amountSpan.textContent = ` - ${mat.Amount} ea`;
-			row.appendChild(nameSpan);
-			row.appendChild(amountSpan);
-			reqBox.appendChild(row);
-		});
-		const spacer2 = document.createElement("div");
-		spacer2.className = "evo_requirement_spacer2";
-		spacer2.style.height = "35px";
-		reqBox.appendChild(spacer2);
-		const title2 = document.createElement("div");
-		title2.className = "evo_requirements_title2";
-		title2.textContent = DB.getMessage(2570);
-		reqBox.appendChild(title2);
-	};
-	/**
-	* Check if player has enough materials for evolution
-	*
-	* @return {boolean} True if player has enough materials, false otherwise
-	*/
-	PetEvolution.hasEnoughMaterials = function() {
-		if (!currentMaterials) return false;
-		for (const mat of currentMaterials) {
-			const item = InventoryController.getItemById(mat.MaterialID);
-			if ((item ? item.count : 0) < mat.Amount) return false;
-		}
-		return true;
-	};
-	/**
-	* Packet Hooks to functions
-	*/
-	Network.hookPacket(PACKET.ZC.PET_EVOLUTION_RESULT, onPetEvolveResult);
-	PetEvolution_default = UIManager.addComponent(PetEvolution);
-}));
-// src/Engine/MapEngine/Pet.js
-/**
-* Server ask to select a monster
-*
-* @param {object} pkt - PACKET.ZC.START_CAPTURE
-*/
-function onStartCapture(pkt) {
-	const fakeSkill = {
-		SKID: -10,
-		level: 0
-	};
-	SkillTargetSelection_default.append();
-	SkillTargetSelection_default.set(fakeSkill, SkillTargetSelection_default.TYPE.PET, "Capture Monster");
-	SkillTargetSelection_default.onPetSelected = function onPetSelected(gid) {
-		SlotMachine_default.append();
-		SlotMachine_default.onTry = function onTry() {
-			const _pkt = new PACKET.CZ.TRYCAPTURE_MONSTER();
-			_pkt.targetAID = gid;
-			Network.sendPacket(_pkt);
-		};
-	};
-}
-/**
-* Received capture result from server
-*
-* @param {object} pkt - PACKET.ZC.TRYCAPTURE_MONSTER
-*/
-function onCaptureResult(pkt) {
-	SlotMachine_default.setResult(pkt.result);
-}
-/**
-* Get pet list from server
-*
-* @param {object} pkt - PACKET.ZC.PETEGG_LIST
-*/
-function onPetList(pkt) {
-	if (!pkt.eggList.length) return;
-	ItemSelection_default.append();
-	ItemSelection_default.setList(pkt.eggList);
-	ItemSelection_default.setTitle(DB.getMessage(599));
-	ItemSelection_default.onIndexSelected = function(index) {
-		if (index > -1) {
-			const _pkt = new PACKET.CZ.SELECT_PETEGG();
-			_pkt.index = index;
-			Network.sendPacket(_pkt);
-		}
-	};
-}
-/**
-* Get own pet information from server
-*
-* @param {object} pkt - PACKET.ZC.PROPERTY_PET
-*/
-function onPetInformation(pkt) {
-	PetInformations_default.append();
-	PetInformations_default.setInformations(pkt);
-	if (SessionStorage_default.petId) {
-		SessionStorage_default.pet.name = pkt.szName;
-		const entity = EntityManager.get(SessionStorage_default.petId);
-		if (entity) {
-			const oldHungry = SessionStorage_default.pet.hungry || pkt.nFullness;
-			SessionStorage_default.pet.job = pkt.job;
-			SessionStorage_default.pet.clevel = pkt.nLevel;
-			SessionStorage_default.pet.friendly = pkt.nRelationship;
-			SessionStorage_default.pet.oldHungry = oldHungry;
-			SessionStorage_default.pet.hungry = pkt.nFullness;
-			entity.display.name = pkt.szName;
-			entity.life.intimacy = pkt.nRelationship;
-			entity.life.hp = pkt.nFullness;
-			entity.life.hp_max = 100;
-			entity.life.update();
-		}
-	}
-}
-/**
-* Result from feeding your pet
-*
-* @param {object} pkt - PACKET.ZC.FEED_PET
-*/
-function onFeedResult$1(pkt) {
-	if (!pkt.cRet) {
-		ChatBox_default.addText(DB.getMessage(591).replace("%s", DB.getItemInfo(pkt.ITID).identifiedDisplayName), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-		return;
-	} else {
-		const friendly = DB.getPetFriendlyState(SessionStorage_default.pet.friendly);
-		const hunger = DB.getPetHungryState(SessionStorage_default.pet.oldHungry);
-		const talk = DB.getPetTalkNumber(SessionStorage_default.pet.job, PetMessageConst_default.PM_FEEDING, hunger, SessionStorage_default.Sex);
-		const emotion = DB.getPetEmotion(hunger, friendly, PetMessageConst_default.PM_FEEDING);
-		if (emotion > 0) {
-			const _pkt = new PACKET.CZ.PET_ACT();
-			_pkt.data = emotion + "2";
-			Network.sendPacket(_pkt);
-		}
-		if (SessionStorage_default.pet.friendly > 900) {
-			const _pkt = new PACKET.CZ.PET_ACT();
-			_pkt.data = talk;
-			Network.sendPacket(_pkt);
-		}
-	}
-}
-/**
-* Pet talk (don't know where to put this) (MrUnzO)
-*
-*/
-function petTalk(GID, msg) {
-	const entity = EntityManager.get(GID);
-	const name = getPetName(entity);
-	if (!name) return;
-	ChatBox_default.addText(`${name} : ${msg}`, ChatBox_default.TYPE.PUBLIC, ChatBox_default.FILTER.PUBLIC_CHAT);
-	entity.dialog.set(msg);
-}
-/**
-* Name to print in front of a pet's talk, empty while it is still unknown
-*
-* @see docs/reference/pet/talk-name.md
-* @param {object} entity
-* @return {string}
-*/
-function getPetName(entity) {
-	if (entity.display.name) return entity.display.name;
-	if (entity.GID === SessionStorage_default.petId && SessionStorage_default.pet.name) return SessionStorage_default.pet.name;
-	const now = Date.now();
-	if (entity.display.load === entity.display.TYPE.NONE || now - (_nameRequestTick[entity.GID] || 0) >= NAME_REQUEST_DELAY) {
-		_nameRequestTick[entity.GID] = now;
-		entity.display.load = entity.display.TYPE.LOADING;
-		let pkt;
-		if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQNAME2();
-		else pkt = new PACKET.CZ.REQNAME();
-		pkt.AID = entity.GID;
-		Network.sendPacket(pkt);
-	}
-	return "";
-}
-/**
-* Update pet information
-*
-* @param {object} pkt - PACKET.ZC.CHANGESTATE_PET
-*/
-function onPetInformationUpdate(pkt) {
-	const entity = EntityManager.get(pkt.GID);
-	let path;
-	if (!entity) return;
-	switch (pkt.type) {
-		case 0:
-			SessionStorage_default.petId = pkt.GID;
-			SessionStorage_default.pet.GID = pkt.GID;
-			SessionStorage_default.pet.job = entity._job;
-			break;
-		case 1:
-			PetInformations_default.setIntimacy(pkt.data);
-			SessionStorage_default.pet.friendly = pkt.data;
-			break;
-		case 2: {
-			PetInformations_default.setHunger(pkt.data);
-			entity.life.hp = pkt.data;
-			entity.life.hp_max = 100;
-			entity.life.update();
-			const oldHungry = SessionStorage_default.pet.hungry;
-			SessionStorage_default.pet.oldHungry = oldHungry;
-			SessionStorage_default.pet.hungry = pkt.data;
-			break;
-		}
-		case 3:
-			if (pkt.data) path = DB.getPetEquipPath(pkt.data);
-			if (!path && entity.files.body.spr) path = entity.files.body.spr.replace(/\.spr$/i, ".act");
-			if (path) Client.loadFile(path, function() {
-				entity.files.body.act = path;
-			});
-			break;
-		case 4: {
-			const action = [
-				entity.ACTION.PERF1,
-				entity.ACTION.PERF2,
-				entity.ACTION.PERF3,
-				entity.ACTION.SPECIAL
-			];
-			entity.setAction({
-				action: action[(pkt.data - 1 + action.length) % action.length],
-				frame: 0,
-				repeat: false,
-				play: true,
-				next: {
-					action: entity.ACTION.IDLE,
-					frame: 0,
-					repeat: true,
-					play: true,
-					next: false
-				}
-			});
-			break;
-		}
-	}
-}
-/**
-* Perform a pet action
-*
-* @param {object} pkt - PACKET.ZC.PET_ACT
-*/
-function onPetAction(pkt) {
-	const entity = EntityManager.get(pkt.GID);
-	if (!entity) return;
-	if (pkt.data < 5e3) {
-		const emotionId = parseInt(pkt.data / 10);
-		entity.attachments.add({
-			frame: Emotions_default.indexes[emotionId],
-			file: "emotion",
-			play: true,
-			head: true,
-			repeat: false,
-			depth: 5
-		});
-	} else {
-		const text = DB.getPetTalk(pkt.data);
-		if (text) petTalk(pkt.GID, text);
-	}
-}
-/**
-* Initialize
-*/
-function NPCEngine$1() {
-	Network.hookPacket(PACKET.ZC.START_CAPTURE, onStartCapture);
-	Network.hookPacket(PACKET.ZC.TRYCAPTURE_MONSTER, onCaptureResult);
-	Network.hookPacket(PACKET.ZC.PETEGG_LIST, onPetList);
-	Network.hookPacket(PACKET.ZC.PROPERTY_PET, onPetInformation);
-	Network.hookPacket(PACKET.ZC.FEED_PET, onFeedResult$1);
-	Network.hookPacket(PACKET.ZC.CHANGESTATE_PET, onPetInformationUpdate);
-	Network.hookPacket(PACKET.ZC.PET_ACT, onPetAction);
-}
-var _nameRequestTick, NAME_REQUEST_DELAY;
-var init_Pet = __esmMin((() => {
-	init_DBManager();
-	init_NetworkManager();
-	init_PacketStructure();
-	init_PacketVerManager();
-	init_Client();
-	init_SessionStorage();
-	init_EntityManager();
-	init_UIManager();
-	init_SlotMachine();
-	init_SkillTargetSelection();
-	init_ItemSelection();
-	init_ChatBox();
-	init_PetInformations();
-	init_Emotions();
-	init_PetMessageConst();
-	init_PetEvolution();
-	_nameRequestTick = {};
-	NAME_REQUEST_DELAY = 2500;
-	/**
-	* Client request to feed QPet.
-	*/
-	PetInformations_default.reqPetFeed = function reqPetFeed() {
-		UIManager.showPromptBox(DB.getMessage(601), "ok", "cancel", () => {
-			const pkt = new PACKET.CZ.COMMAND_PET();
-			pkt.cSub = 1;
-			Network.sendPacket(pkt);
-		});
-	};
-	/**
-	* Client request to do a performance
-	*/
-	PetInformations_default.reqPetAction = function reqPetAction() {
-		const pkt = new PACKET.CZ.COMMAND_PET();
-		pkt.cSub = 2;
-		Network.sendPacket(pkt);
-	};
-	/**
-	* Qpet -> Egg
-	*/
-	PetInformations_default.reqBackToEgg = function reqBackToEgg() {
-		const pkt = new PACKET.CZ.COMMAND_PET();
-		pkt.cSub = 3;
-		Network.sendPacket(pkt);
-		PetInformations_default.remove();
-	};
-	/**
-	* UnEquip pet accessory
-	*/
-	PetInformations_default.reqUnEquipPet = function reqUnEquipPet() {
-		const pkt = new PACKET.CZ.COMMAND_PET();
-		pkt.cSub = 4;
-		Network.sendPacket(pkt);
-	};
-	/**
-	* Rename QPet
-	*
-	* @param {string} new pet name
-	*/
-	PetInformations_default.reqNameEdit = function reqNameEdit(name) {
-		const pkt = new PACKET.CZ.RENAME_PET();
-		pkt.szName = name;
-		Network.sendPacket(pkt);
-	};
-	/**
-	* Request a pet evolution
-	* @param {number} baseJobID - The Job ID of the base pet
-	* @throws {Error} If the pet's friendly level is less than 1000
-	*/
-	PetInformations_default.reqEvolution = function reqEvolution(baseJobID) {
-		if (SessionStorage_default.pet.friendly < 1e3) {
-			ChatBox_default.addText(DB.getMessage(2576), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
-			return;
-		} else {
-			PetEvolution_default.prepare();
-			PetEvolution_default.SetInfo(baseJobID);
-			PetEvolution_default.append();
-			PetEvolution_default.ui.show();
-			if (PetInformations_default.ui) PetInformations_default.ui.hide();
-		}
-	};
-}));
 // src/Engine/MapEngine/Homun.js
 /**
 * Get own homunculus information from server
@@ -352909,6 +358853,7 @@ function onHomunParameterChange(pkt) {
 			break;
 		case StatusProperty_default.CLEVEL:
 			entity.clevel = pkt.value;
+			entity.aura.load(EffectManager);
 			break;
 		case StatusProperty_default.MAXEXP:
 			HomunInformations_default.base_exp_next = pkt.value;
@@ -352977,6 +358922,7 @@ var init_Homun = __esmMin((() => {
 	init_PacketStructure();
 	init_SessionStorage();
 	init_EntityManager();
+	init_EffectManager();
 	init_UIManager();
 	init_ChatBox();
 	init_HomunInformations();
@@ -353872,7 +359818,7 @@ var init_NpcStore = __esmMin((() => {
 			case NpcStore.Type.CASH_SHOP:
 				for (i = 0, count = items.length; i < count; ++i) {
 					if (!("index" in items[i])) items[i].index = i;
-					items[i].count = items[i].count || Infinity;
+					items[i].count = items[i].count || 1e400;
 					items[i].IsIdentified = true;
 					out = Object.assign({}, items[i]);
 					out.count = 0;
@@ -353884,7 +359830,7 @@ var init_NpcStore = __esmMin((() => {
 			case NpcStore.Type.BUYING_STORE:
 				for (i = 0, count = items.length; i < count; ++i) {
 					if (!("index" in items[i])) items[i].index = i;
-					items[i].count = items[i].count || Infinity;
+					items[i].count = items[i].count || 1e400;
 					items[i].IsIdentified = true;
 					out = Object.assign({}, items[i]);
 					out.count = 0;
@@ -353908,7 +359854,7 @@ var init_NpcStore = __esmMin((() => {
 			case NpcStore.Type.BARTER_MARKET_EXTENDED:
 				for (i = 0, count = items.length; i < count; ++i) {
 					if (!("index" in items[i])) items[i].index = i;
-					items[i].count = items[i].count || Infinity;
+					items[i].count = items[i].count || 1e400;
 					items[i].IsIdentified = true;
 					out = Object.assign({}, items[i]);
 					out.count = 0;
@@ -356336,7 +362282,7 @@ function onMapChange(pkt) {
 			const realCartNum = DB.isSuperNovice(SessionStorage_default.Entity._job) ? 0 : SessionStorage_default.CartNum || SessionStorage_default.Entity.CartNum || 1;
 			SessionStorage_default.Entity.setCart(true, realCartNum);
 		}
-		SessionStorage_default.Entity.aura.free();
+		SessionStorage_default.Entity.aura.remove(EffectManager);
 		SessionStorage_default.Entity.aura.load(EffectManager);
 		const mapName = MapRenderer.currentMap.replace(".gat", "").toLowerCase();
 		const signboards = DB.getAllSignboardsForMap(mapName);
@@ -357009,7 +362955,7 @@ var init_MapEngine = __esmMin((() => {
 				}
 				MainEngine$11();
 				MapStateEngine();
-				NPCEngine$2();
+				NPCEngine$1();
 				EntityEngine();
 				ItemEngine();
 				MailEngine();
@@ -357019,7 +362965,7 @@ var init_MapEngine = __esmMin((() => {
 				GuildEngine.init();
 				SkillEngine();
 				MainEngine$10();
-				NPCEngine$1();
+				NPCEngine$2();
 				NPCEngine();
 				MercenaryEngine();
 				MainEngine$9();
@@ -360373,35 +366319,35 @@ var init_spark_md5_min = __esmMin((() => {
 			d = (d << 12 | d >>> 20) + a | 0;
 			c += (d & a | ~d & b) + k[2] + 606105819 | 0;
 			c = (c << 17 | c >>> 15) + d | 0;
-			b += (c & d | ~c & a) + k[3] - 1044525330 | 0;
+			b += (c & d | ~c & a) + k[3] - 0x3e423112 | 0;
 			b = (b << 22 | b >>> 10) + c | 0;
-			a += (b & c | ~b & d) + k[4] - 176418897 | 0;
+			a += (b & c | ~b & d) + k[4] - 0xa83f051 | 0;
 			a = (a << 7 | a >>> 25) + b | 0;
-			d += (a & b | ~a & c) + k[5] + 1200080426 | 0;
+			d += (a & b | ~a & c) + k[5] + 0x4787c62a | 0;
 			d = (d << 12 | d >>> 20) + a | 0;
-			c += (d & a | ~d & b) + k[6] - 1473231341 | 0;
+			c += (d & a | ~d & b) + k[6] - 0x57cfb9ed | 0;
 			c = (c << 17 | c >>> 15) + d | 0;
 			b += (c & d | ~c & a) + k[7] - 45705983 | 0;
 			b = (b << 22 | b >>> 10) + c | 0;
-			a += (b & c | ~b & d) + k[8] + 1770035416 | 0;
+			a += (b & c | ~b & d) + k[8] + 0x698098d8 | 0;
 			a = (a << 7 | a >>> 25) + b | 0;
-			d += (a & b | ~a & c) + k[9] - 1958414417 | 0;
+			d += (a & b | ~a & c) + k[9] - 0x74bb0851 | 0;
 			d = (d << 12 | d >>> 20) + a | 0;
 			c += (d & a | ~d & b) + k[10] - 42063 | 0;
 			c = (c << 17 | c >>> 15) + d | 0;
-			b += (c & d | ~c & a) + k[11] - 1990404162 | 0;
+			b += (c & d | ~c & a) + k[11] - 0x76a32842 | 0;
 			b = (b << 22 | b >>> 10) + c | 0;
-			a += (b & c | ~b & d) + k[12] + 1804603682 | 0;
+			a += (b & c | ~b & d) + k[12] + 0x6b901122 | 0;
 			a = (a << 7 | a >>> 25) + b | 0;
 			d += (a & b | ~a & c) + k[13] - 40341101 | 0;
 			d = (d << 12 | d >>> 20) + a | 0;
-			c += (d & a | ~d & b) + k[14] - 1502002290 | 0;
+			c += (d & a | ~d & b) + k[14] - 0x5986bc72 | 0;
 			c = (c << 17 | c >>> 15) + d | 0;
-			b += (c & d | ~c & a) + k[15] + 1236535329 | 0;
+			b += (c & d | ~c & a) + k[15] + 0x49b40821 | 0;
 			b = (b << 22 | b >>> 10) + c | 0;
-			a += (b & d | c & ~d) + k[1] - 165796510 | 0;
+			a += (b & d | c & ~d) + k[1] - 0x9e1da9e | 0;
 			a = (a << 5 | a >>> 27) + b | 0;
-			d += (a & c | b & ~c) + k[6] - 1069501632 | 0;
+			d += (a & c | b & ~c) + k[6] - 0x3fbf4cc0 | 0;
 			d = (d << 9 | d >>> 23) + a | 0;
 			c += (d & b | a & ~b) + k[11] + 643717713 | 0;
 			c = (c << 14 | c >>> 18) + d | 0;
@@ -360417,35 +366363,35 @@ var init_spark_md5_min = __esmMin((() => {
 			b = (b << 20 | b >>> 12) + c | 0;
 			a += (b & d | c & ~d) + k[9] + 568446438 | 0;
 			a = (a << 5 | a >>> 27) + b | 0;
-			d += (a & c | b & ~c) + k[14] - 1019803690 | 0;
+			d += (a & c | b & ~c) + k[14] - 0x3cc8f82a | 0;
 			d = (d << 9 | d >>> 23) + a | 0;
-			c += (d & b | a & ~b) + k[3] - 187363961 | 0;
+			c += (d & b | a & ~b) + k[3] - 0xb2af279 | 0;
 			c = (c << 14 | c >>> 18) + d | 0;
-			b += (c & a | d & ~a) + k[8] + 1163531501 | 0;
+			b += (c & a | d & ~a) + k[8] + 0x455a14ed | 0;
 			b = (b << 20 | b >>> 12) + c | 0;
-			a += (b & d | c & ~d) + k[13] - 1444681467 | 0;
+			a += (b & d | c & ~d) + k[13] - 0x561c16fb | 0;
 			a = (a << 5 | a >>> 27) + b | 0;
 			d += (a & c | b & ~c) + k[2] - 51403784 | 0;
 			d = (d << 9 | d >>> 23) + a | 0;
-			c += (d & b | a & ~b) + k[7] + 1735328473 | 0;
+			c += (d & b | a & ~b) + k[7] + 0x676f02d9 | 0;
 			c = (c << 14 | c >>> 18) + d | 0;
-			b += (c & a | d & ~a) + k[12] - 1926607734 | 0;
+			b += (c & a | d & ~a) + k[12] - 0x72d5b376 | 0;
 			b = (b << 20 | b >>> 12) + c | 0;
 			a += (b ^ c ^ d) + k[5] - 378558 | 0;
 			a = (a << 4 | a >>> 28) + b | 0;
-			d += (a ^ b ^ c) + k[8] - 2022574463 | 0;
+			d += (a ^ b ^ c) + k[8] - 0x788e097f | 0;
 			d = (d << 11 | d >>> 21) + a | 0;
-			c += (d ^ a ^ b) + k[11] + 1839030562 | 0;
+			c += (d ^ a ^ b) + k[11] + 0x6d9d6122 | 0;
 			c = (c << 16 | c >>> 16) + d | 0;
 			b += (c ^ d ^ a) + k[14] - 35309556 | 0;
 			b = (b << 23 | b >>> 9) + c | 0;
-			a += (b ^ c ^ d) + k[1] - 1530992060 | 0;
+			a += (b ^ c ^ d) + k[1] - 0x5b4115bc | 0;
 			a = (a << 4 | a >>> 28) + b | 0;
-			d += (a ^ b ^ c) + k[4] + 1272893353 | 0;
+			d += (a ^ b ^ c) + k[4] + 0x4bdecfa9 | 0;
 			d = (d << 11 | d >>> 21) + a | 0;
-			c += (d ^ a ^ b) + k[7] - 155497632 | 0;
+			c += (d ^ a ^ b) + k[7] - 0x944b4a0 | 0;
 			c = (c << 16 | c >>> 16) + d | 0;
-			b += (c ^ d ^ a) + k[10] - 1094730640 | 0;
+			b += (c ^ d ^ a) + k[10] - 0x41404390 | 0;
 			b = (b << 23 | b >>> 9) + c | 0;
 			a += (b ^ c ^ d) + k[13] + 681279174 | 0;
 			a = (a << 4 | a >>> 28) + b | 0;
@@ -360463,33 +366409,33 @@ var init_spark_md5_min = __esmMin((() => {
 			c = (c << 16 | c >>> 16) + d | 0;
 			b += (c ^ d ^ a) + k[2] - 995338651 | 0;
 			b = (b << 23 | b >>> 9) + c | 0;
-			a += (c ^ (b | ~d)) + k[0] - 198630844 | 0;
+			a += (c ^ (b | ~d)) + k[0] - 0xbd6ddbc | 0;
 			a = (a << 6 | a >>> 26) + b | 0;
-			d += (b ^ (a | ~c)) + k[7] + 1126891415 | 0;
+			d += (b ^ (a | ~c)) + k[7] + 0x432aff97 | 0;
 			d = (d << 10 | d >>> 22) + a | 0;
-			c += (a ^ (d | ~b)) + k[14] - 1416354905 | 0;
+			c += (a ^ (d | ~b)) + k[14] - 0x546bdc59 | 0;
 			c = (c << 15 | c >>> 17) + d | 0;
 			b += (d ^ (c | ~a)) + k[5] - 57434055 | 0;
 			b = (b << 21 | b >>> 11) + c | 0;
-			a += (c ^ (b | ~d)) + k[12] + 1700485571 | 0;
+			a += (c ^ (b | ~d)) + k[12] + 0x655b59c3 | 0;
 			a = (a << 6 | a >>> 26) + b | 0;
-			d += (b ^ (a | ~c)) + k[3] - 1894986606 | 0;
+			d += (b ^ (a | ~c)) + k[3] - 0x70f3336e | 0;
 			d = (d << 10 | d >>> 22) + a | 0;
 			c += (a ^ (d | ~b)) + k[10] - 1051523 | 0;
 			c = (c << 15 | c >>> 17) + d | 0;
-			b += (d ^ (c | ~a)) + k[1] - 2054922799 | 0;
+			b += (d ^ (c | ~a)) + k[1] - 0x7a7ba22f | 0;
 			b = (b << 21 | b >>> 11) + c | 0;
-			a += (c ^ (b | ~d)) + k[8] + 1873313359 | 0;
+			a += (c ^ (b | ~d)) + k[8] + 0x6fa87e4f | 0;
 			a = (a << 6 | a >>> 26) + b | 0;
 			d += (b ^ (a | ~c)) + k[15] - 30611744 | 0;
 			d = (d << 10 | d >>> 22) + a | 0;
-			c += (a ^ (d | ~b)) + k[6] - 1560198380 | 0;
+			c += (a ^ (d | ~b)) + k[6] - 0x5cfebcec | 0;
 			c = (c << 15 | c >>> 17) + d | 0;
-			b += (d ^ (c | ~a)) + k[13] + 1309151649 | 0;
+			b += (d ^ (c | ~a)) + k[13] + 0x4e0811a1 | 0;
 			b = (b << 21 | b >>> 11) + c | 0;
-			a += (c ^ (b | ~d)) + k[4] - 145523070 | 0;
+			a += (c ^ (b | ~d)) + k[4] - 0x8ac817e | 0;
 			a = (a << 6 | a >>> 26) + b | 0;
-			d += (b ^ (a | ~c)) + k[11] - 1120210379 | 0;
+			d += (b ^ (a | ~c)) + k[11] - 0x42c50dcb | 0;
 			d = (d << 10 | d >>> 22) + a | 0;
 			c += (a ^ (d | ~b)) + k[2] + 718787259 | 0;
 			c = (c << 15 | c >>> 17) + d | 0;
@@ -360512,9 +366458,9 @@ var init_spark_md5_min = __esmMin((() => {
 		}
 		function md51(s) {
 			var n = s.length, state = [
-				1732584193,
+				0x67452301,
 				-271733879,
-				-1732584194,
+				-0x67452302,
 				271733878
 			], i = 64, length, tail, tmp, lo, hi;
 			for (; i <= n; i += 64) md5cycle(state, md5blk(s.substring(i - 64, i)));
@@ -360555,9 +366501,9 @@ var init_spark_md5_min = __esmMin((() => {
 		}
 		function md51_array(a) {
 			var n = a.length, state = [
-				1732584193,
+				0x67452301,
 				-271733879,
-				-1732584194,
+				-0x67452302,
 				271733878
 			], i = 64, length, tail, tmp, lo, hi;
 			for (; i <= n; i += 64) md5cycle(state, md5blk_array(a.subarray(i - 64, i)));
@@ -360693,9 +366639,9 @@ var init_spark_md5_min = __esmMin((() => {
 			this._buff = "";
 			this._length = 0;
 			this._hash = [
-				1732584193,
+				0x67452301,
 				-271733879,
-				-1732584194,
+				-0x67452302,
 				271733878
 			];
 			return this;
@@ -360780,9 +366726,9 @@ var init_spark_md5_min = __esmMin((() => {
 			this._buff = /* @__PURE__ */ new Uint8Array(0);
 			this._length = 0;
 			this._hash = [
-				1732584193,
+				0x67452301,
 				-271733879,
-				-1732584194,
+				-0x67452302,
 				271733878
 			];
 			return this;
@@ -364026,8 +369972,8 @@ var init_ReplayParser = __esmMin((() => {
 					aid: petAid,
 					name,
 					szName: name,
-					view: viewRaw === 4294967295 ? -1 : viewRaw,
-					job: viewRaw === 4294967295 ? -1 : viewRaw,
+					view: viewRaw === 0xffffffff ? -1 : viewRaw,
+					job: viewRaw === 0xffffffff ? -1 : viewRaw,
 					level,
 					nLevel: level,
 					hunger,
@@ -367044,7 +372990,7 @@ var init_Intro = __esmMin((() => {
 		FileSystem_default.getSize((used) => {
 			if (!used) return;
 			let msg = "";
-			if (used > 1073741824) msg = (used / 1024 / 1024 / 1024).toFixed(2) + " GiB saved";
+			if (used > 0x40000000) msg = (used / 1024 / 1024 / 1024).toFixed(2) + " GiB saved";
 			else if (used > 1048576) msg = (used / 1024 / 1024).toFixed(2) + " MiB saved";
 			else msg = (used / 1024).toFixed(2) + " KiB saved";
 			const msgEl = root.querySelector(".msg");
@@ -367838,6 +373784,15 @@ var init_PacketVerManager = __esmMin((() => {
 }));
 // src/Core/Client.js
 var Client_exports = /* @__PURE__ */ __exportAll({ default: () => Client });
+async function getActiveGLContext() {
+	const Renderer = (await __vitePreload(async () => {
+		const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
+		return { default: __vite_default__ };
+	}, void 0, import.meta.url)).default;
+	const gl = Renderer.getContext();
+	if (Renderer.contextLost || !gl || gl.isContextLost && gl.isContextLost()) return null;
+	return gl;
+}
 function cacheResponseFor(filename, callback) {
 	const generation = dbFileGeneration;
 	return function(data, error, input) {
@@ -367935,10 +373890,15 @@ async function onFileLoaded(data, error, input) {
 			});
 			return;
 		case "str":
-			gl = (await __vitePreload(async () => {
-				const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
-				return { default: __vite_default__ };
-			}, void 0, import.meta.url)).default.getContext();
+			gl = await getActiveGLContext();
+			if (!gl) {
+				_pendingGpuUploads.push({
+					data,
+					error,
+					input
+				});
+				return;
+			}
 			layers = data.layers;
 			for (i = 0; i < data.layernum; ++i) {
 				layers[i].materials = new Array(layers[i].texcnt);
@@ -367953,10 +373913,15 @@ async function onFileLoaded(data, error, input) {
 			MemoryManager.set(input.filename, data, error);
 			return;
 		case "spr":
-			gl = (await __vitePreload(async () => {
-				const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
-				return { default: __vite_default__ };
-			}, void 0, import.meta.url)).default.getContext();
+			gl = await getActiveGLContext();
+			if (!gl) {
+				_pendingGpuUploads.push({
+					data,
+					error,
+					input
+				});
+				return;
+			}
 			frames = data.frames;
 			count = frames.length;
 			for (i = 0; i < count; i++) {
@@ -367982,10 +373947,15 @@ async function onFileLoaded(data, error, input) {
 			return;
 		case "pal": {
 			const enableMipmap = Configs.get("enableMipmap");
-			gl = (await __vitePreload(async () => {
-				const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
-				return { default: __vite_default__ };
-			}, void 0, import.meta.url)).default.getContext();
+			gl = await getActiveGLContext();
+			if (!gl) {
+				_pendingGpuUploads.push({
+					data,
+					error,
+					input
+				});
+				return;
+			}
 			texture = gl.createTexture();
 			palette = new Uint8Array(data);
 			gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -368002,7 +373972,7 @@ async function onFileLoaded(data, error, input) {
 	}
 	MemoryManager.set(input.filename, data, error);
 }
-var DB_FILE_PATTERN, dbFileGeneration, Client;
+var DB_FILE_PATTERN, dbFileGeneration, _pendingGpuUploads, Client;
 var init_Client = __esmMin((() => {
 	init_Executable();
 	init_Configs();
@@ -368015,6 +373985,7 @@ var init_Client = __esmMin((() => {
 	init_preload_helper();
 	DB_FILE_PATTERN = /\.(?:lua|lub|txt|csv|xml|bson|otf)$/i;
 	dbFileGeneration = 0;
+	_pendingGpuUploads = [];
 	Client = class Client {
 		/**
 		* Initialize Client
@@ -368052,6 +374023,25 @@ var init_Client = __esmMin((() => {
 				args: args || null
 			}, cacheResponseFor(filename, onFileGetted));
 			return MemoryManager.get(filename, onload, onerror);
+		}
+		/**
+		* Get raw file bytes from Game Data files in a separate cache namespace so
+		* raw buffers never collide with Client.loadFile's processed asset entries.
+		*
+		* @param {string} filename
+		* @param {function} onload
+		* @param {function} onerror
+		* @param {object} [args]
+		*/
+		static getRawFile(filename, onload, onerror, args) {
+			const cacheKey = "raw:" + filename;
+			if (!MemoryManager.exist(cacheKey)) Thread.send("GET_FILE", {
+				filename,
+				args: args || null
+			}, (data, error) => {
+				MemoryManager.set(cacheKey, data, error);
+			});
+			return MemoryManager.get(cacheKey, onload, onerror);
 		}
 		/**
 		* Get files from Game Data files
@@ -368093,6 +374083,17 @@ var init_Client = __esmMin((() => {
 		static invalidateDBFiles() {
 			dbFileGeneration++;
 			for (const filename of MemoryManager.search(DB_FILE_PATTERN)) MemoryManager.remove(null, filename);
+		}
+		/**
+		* Resume GPU texture uploads that were deferred while WebGL context was lost.
+		*/
+		static resumePendingGpuUploads() {
+			if (!_pendingGpuUploads.length) return;
+			const pending = _pendingGpuUploads.splice(0);
+			for (let i = 0; i < pending.length; i++) {
+				const item = pending[i];
+				onFileLoaded(item.data, item.error, item.input);
+			}
 		}
 		/**
 		* Get and load files from Game Data files
