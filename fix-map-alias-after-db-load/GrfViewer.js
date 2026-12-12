@@ -374987,6 +374987,10 @@ var onWorldClick = (() => {
 			case "SET_HOST":
 			case "CLEAN_GRF": return;
 			default: {
+				if (!event.data.uid) {
+					Thread.send(event.data.type, event.data.data);
+					return;
+				}
 				const request = Thread.send(event.data.type, event.data.data, function() {
 					delete previewRequests[request];
 					App._APP.postMessage({
