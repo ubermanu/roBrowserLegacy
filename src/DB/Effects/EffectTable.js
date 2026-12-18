@@ -11,6 +11,7 @@ import RainWeatherEffect from 'Renderer/Effects/RainWeather.js';
 import SnowWeatherEffect from 'Renderer/Effects/SnowWeather.js';
 import SakuraWeatherEffect from 'Renderer/Effects/SakuraWeatherEffect.js';
 import Camera from 'Renderer/Camera.js';
+import SkillUnitQuake from 'Renderer/Effects/SkillUnitQuake.js';
 import SwirlingAura from 'Renderer/Effects/SwirlingAura.js';
 import GroundAura from 'Renderer/Effects/GroundAura.js';
 import Level99Bubble from 'Renderer/Effects/Level99Bubble.js';
@@ -40,6 +41,7 @@ import CastCone from 'Renderer/Effects/CastCone.js';
 import CastCircle from 'Renderer/Effects/CastCircle.js';
 import CastRing from 'Renderer/Effects/CastRing.js';
 import { endureEffect } from 'DB/Effects/EndureEffect.js';
+import { hit1Effect, hit2Effect, hit3Effect, hit4Effect, hit5Effect, hit6Effect } from 'DB/Effects/HitEffects.js';
 import { arrowShowerEffects } from 'DB/Effects/ArrowShowerEffects.js';
 import { arrowFlightBetween } from 'Renderer/Effects/ArrowFlight.js';
 import BoltRain from 'Renderer/Effects/BoltRain.js';
@@ -58,6 +60,9 @@ import WarlockSphere from 'Renderer/Effects/WarlockSphere.js';
 import Altitude from 'Renderer/Map/Altitude.js';
 import Renderer from 'Renderer/Renderer.js';
 import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
+import { drawsVerified, ragEffectIds } from 'Renderer/Effects/RagEffect/RagEffectIds.js';
+import { CLIENT_EFFECT_IDS } from 'Renderer/Effects/RagEffect/ClientEffect.js';
+import Configs from 'Core/Configs.js';
 
 const ServiceEffects = SongEffects.ServiceEffects;
 const getBragiSpellNote = SongEffects.getBragiSpellNote;
@@ -102,7 +107,7 @@ function attachedOwnerEffect(createEffect) {
 	};
 }
 
-export default {
+const EffectTable = {
 	/// Common parameters
 	///
 	/// - duration:
@@ -476,329 +481,17 @@ export default {
 
 	// return { // changed to export default { at the top
 
-	0: [
-		{
-			//EF_HIT1	Regular hit
-			type: '3D',
-			duplicate: 4,
-			timeBetweenDupli: 0,
-			file: 'effect/pok3.tga',
-			duration: 300,
-			alphaMax: 0.8,
-			alphaMin: 0.3,
-			fadeIn: true,
-			fadeOut: true,
-			poszStart: 1,
-			posxStart: 0,
-			posyStart: 0,
-			posxEndRand: 2,
-			posyEndRand: 2,
-			poszEndRand: 2,
-			zIndex: 1,
-			size: 10,
-			red: 1,
-			green: 1,
-			blue: 1,
-			sizeRand: 20,
-			sizeSmooth: true,
-			attachedEntity: false,
-			sparkling: true
-		}
-	],
+	0: hit1Effect,
 
-	1: [
-		{
-			alphaMax: 12,
-			angleRand: [0, 35],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens1.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1,
-			wav: 'effect/ef_hit2'
-		},
-		{
-			alphaMax: 12,
-			angleRand: [50, 85],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens2.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		},
-		{
-			alphaMax: 12,
-			angleRand: [100, 135],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens1.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		},
-		{
-			alphaMax: 12,
-			angleRand: [150, 185],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens2.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		},
-		{
-			alphaMax: 12,
-			angleRand: [200, 235],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens1.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		},
-		{
-			alphaMax: 12,
-			angleRand: [255, 290],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens2.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		},
-		{
-			alphaMax: 12,
-			angleRand: [300, 335],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens1.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		},
-		{
-			alphaMax: 12,
-			angleRand: [340, 360],
-			attachedEntity: false,
-			duration: 250,
-			durationRand: [200, 350],
-			fadeOut: true,
-			fade: true,
-			file: 'effect/lens2.tga',
-			sizeEndX: 1,
-			sizeRandEndY: [250, 300],
-			sizeRandStartX: [25, 40],
-			sizeRandStartY: [10, 10],
-			circlePattern: true,
-			circleOuterSizeRand: [5, 6],
-			circleInnerSize: 2.2,
-			type: '2D',
-			overlay: true,
-			zIndex: 1
-		}
-	],
+	1: hit2Effect,
 
-	2: [
-		{
-			//EF_HIT3	Melee Skill Hit
-			type: 'CYLINDER',
-			textureName: 'lens2',
-			angleX: -90,
-			posZ: 1,
-			rotateWithCamera: true,
-			bottomSize: 0.37,
-			topSize: 1,
-			height: 4,
-			animation: 1,
-			fade: true,
-			duration: 150,
-			alphaMax: 0.8,
-			wav: 'effect/ef_hit3',
-			attachedEntity: true
-		},
-		{
-			type: 'CYLINDER',
-			textureName: 'lens2',
-			angleX: -90,
-			posZ: 1,
-			rotateWithCamera: true,
-			bottomSize: 0.37,
-			topSize: 0.37,
-			height: 4,
-			animation: 1,
-			fade: true,
-			duration: 150,
-			alphaMax: 0.8,
-			wav: 'effect/ef_hit3',
-			attachedEntity: true
-		}
-	],
+	2: hit3Effect,
 
-	3: [
-		{
-			//EF_HIT4	Melee Skill Hit
-			type: 'CYLINDER',
-			textureName: 'lens2',
-			angleX: -90,
-			posZ: 1,
-			rotateWithCamera: true,
-			bottomSize: 0.15,
-			topSize: 1,
-			height: 4,
-			animation: 1,
-			fade: true,
-			duration: 150,
-			alphaMax: 0.8,
-			wav: 'effect/ef_hit4',
-			attachedEntity: true
-		}
-	],
+	3: hit4Effect,
 
-	4: [
-		{
-			//EF_HIT5	Melee Skill Hit
-			alphaMax: 1,
-			angle: 90,
-			attachedEntity: false,
-			duration: 400,
-			fadeOut: true,
-			file: 'effect/lens2.tga',
-			posz: 1,
-			rotate: true,
-			sizeEndY: 200,
-			sizeStartY: 10,
-			sizeX: 15,
-			toAngle: 0,
-			type: '3D',
-			wav: 'effect/ef_hit5'
-		},
-		{
-			alphaMax: 1,
-			angle: 180,
-			attachedEntity: false,
-			duration: 400,
-			fadeOut: true,
-			file: 'effect/lens2.tga',
-			posz: 1,
-			rotate: true,
-			sizeEndY: 200,
-			sizeStartY: 10,
-			sizeX: 15,
-			toAngle: 90,
-			type: '3D',
-			wav: 'effect/ef_hit5'
-		}
-	],
+	4: hit5Effect,
 
-	5: [
-		{
-			//EF_HIT6	Melee Skill Hit
-			alphaMax: 1,
-			angle: 90,
-			attachedEntity: false,
-			duration: 400,
-			fadeOut: true,
-			file: 'effect/lens2.tga',
-			posz: 1,
-			rotate: true,
-			sizeEndY: 150,
-			sizeStartY: 10,
-			sizeX: 10,
-			toAngle: 0,
-			type: '2D',
-			overlay: true,
-			wav: 'effect/ef_hit6'
-		},
-		{
-			alphaMax: 1,
-			angle: 180,
-			attachedEntity: false,
-			duration: 400,
-			fadeOut: true,
-			file: 'effect/lens2.tga',
-			posz: 1,
-			rotate: true,
-			sizeEndY: 150,
-			sizeStartY: 10,
-			sizeX: 10,
-			toAngle: 90,
-			type: '2D',
-			overlay: true,
-			wav: 'effect/ef_hit6'
-		}
-	],
+	5: hit6Effect,
 
 	6: [
 		{
@@ -3263,6 +2956,15 @@ export default {
 			file: 'lord',
 			wav: 'effect/wizard_fire_ivy',
 			attachedEntity: true
+		},
+		{
+			// CRagEffect::OnProcess EF_LORD (RagEffect.cpp): MM_QUAKE, 650 ms, every 50th stateCnt below 300 while
+			// Lord.str runs (60 frames a second); its last key is frame 240, so 50, 100, 150 and 200
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				[50, 100, 150, 200].forEach(frame => Camera.setQuake(Params.Inst.startTick + (frame * 1000) / 60));
+			}
 		}
 	],
 
@@ -3286,11 +2988,11 @@ export default {
 			attachedEntity: true
 		},
 		{
+			// CRagEffect::MeteorStorm (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 40 (60 frames a second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 600;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (40 * 1000) / 60);
 			}
 		}
 	],
@@ -3458,11 +3160,11 @@ export default {
 			attachedEntity: false
 		},
 		{
+			// CRagEffect::FirePillarBomb (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 35 (60 frames a second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 350;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (35 * 1000) / 60);
 			}
 		}
 	],
@@ -3994,12 +3696,11 @@ export default {
 			attachedEntity: false
 		},
 		{
+			// CRagEffect::StoneSpike (RagEffect.cpp): MM_QUAKE, CAMERA_SHAKE_DEFAULT (650 ms), at stateCnt 0
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick;
-				const duration = 200;
-				Camera.setQuake(start, duration);
+				Camera.setQuake(Params.Inst.startTick);
 			}
 		}
 	],
@@ -4291,12 +3992,12 @@ export default {
 			wav: 'effect/ef_hit2'
 		},
 		{
+			// CRagEffect::OnProcess EF_SUI_EXPLOSION (RagEffect.cpp): CAMERA_SHAKE_SHORT (200 ms) at stateCnt 3,
+			// 7 and 9 (60 frames a second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick;
-				const duration = 200;
-				Camera.setQuake(start, duration);
+				[3, 7, 9].forEach(frame => Camera.setQuake(Params.Inst.startTick + (frame * 1000) / 60, 200));
 			}
 		}
 	],
@@ -4841,12 +4542,12 @@ export default {
 			attachedEntity: true
 		},
 		{
+			// CRagEffect::Potion_Berserk (RagEffect.cpp): CAMERA_SHAKE_SHORT (200 ms) at stateCnt 18 (60 frames a
+			// second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 200;
-				const duration = 200;
-				Camera.setQuake(start, duration);
+				Camera.setQuake(Params.Inst.startTick + (18 * 1000) / 60, 200);
 			}
 		}
 	],
@@ -6535,11 +6236,12 @@ export default {
 	303: [
 		{
 			//EF_CHEMICAL2
+			// CRagEffect::OnProcess2 EF_CHEMICAL2 (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 44 (60 frames a
+			// second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 132;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (44 * 1000) / 60);
 			}
 		}
 	],
@@ -8469,11 +8171,12 @@ export default {
 			file: 'effect/cross_old.bmp'
 		},
 		{
+			// CEffectPrim::PrimBubbleSwirl (PP_PRESSURE, TexturedRain kind 0): MM_QUAKE, 650 ms, at the
+			// primitive's process 33, the master's frame 32 (60 frames a second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 500;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (32 * 1000) / 60);
 			}
 		}
 	],
@@ -8896,11 +8599,12 @@ export default {
 			wav: 'effect/\xb8\xc5\xc1\xf7\x20\xc5\xa9\xb7\xa1\xbd\xac'
 		},
 		{
+			// CRagEffect::OnProcess EF_MAGICCRASHER (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 30 (60 frames a
+			// second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 300;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (30 * 1000) / 60);
 			}
 		}
 	],
@@ -8971,11 +8675,12 @@ export default {
 			attachedEntity: true
 		},
 		{
+			// CRagEffect::OnProcess EF_FALCONASSAULT (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 30 (60 frames
+			// a second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 300;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (30 * 1000) / 60);
 			}
 		}
 	],
@@ -11165,11 +10870,12 @@ export default {
 	512: [
 		{
 			//EF_CHEMICAL2DASH	   Chain Crush Combo
+			// CRagEffect::OnProcess3 EF_CHEMICAL2DASH (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 44 (60
+			// frames a second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 132;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (44 * 1000) / 60);
 			}
 		}
 	],
@@ -11260,12 +10966,12 @@ export default {
 			}
 		},
 		{
+			// UNT_GRAVITATION: CSkill::OnProcess (MsgEffect.cpp) launches EF_GRAVITATION, whose
+			// CRagEffect::Gravitation sends MM_QUAKE, CAMERA_SHAKE_DEFAULT (650 ms), at stateCnt 0
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick;
-				const duration = 200;
-				Camera.setQuake(start, duration);
+				Camera.setQuake(Params.Inst.startTick);
 			}
 		}
 	],
@@ -11512,11 +11218,12 @@ export default {
 	537: [
 		{
 			//EF_ACIDDEMON	   Acid Demonstration
+			// CRagEffect::OnProcess3 EF_ACIDDEMON (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 5 (60 frames a
+			// second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick + 200;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (5 * 1000) / 60);
 			}
 		}
 	],
@@ -11580,12 +11287,14 @@ export default {
 	563: [
 		{
 			//EF_SCREEN_QUAKE	   Earthquake Effect (Juperos Elevator)
+			// CRagEffect::OnProcess3 EF_SCREEN_QUAKE (RagEffect.cpp): MM_QUAKE, 650 ms, every 5th frame of the
+			// first 100 (60 frames a second): the shake goes on from frame 0 to 650 ms after frame 95
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick;
-				const duration = 200;
-				Camera.setQuake(start, duration);
+				for (let frame = 0; frame < 100; frame += 5) {
+					Camera.setQuake(Params.Inst.startTick + (frame * 1000) / 60);
+				}
 			}
 		}
 	],
@@ -12288,6 +11997,14 @@ export default {
 			wav: 'effect/ef_icearrow%d',
 			rand: [1, 3],
 			attachedEntity: true
+		},
+		{
+			// CRagEffect::EarthSpike(2) (RagEffect.cpp): CAMERA_SHAKE_SHORT (200 ms) at stateCnt 0
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				Camera.setQuake(Params.Inst.startTick, 200);
+			}
 		}
 	],
 
@@ -12606,13 +12323,12 @@ export default {
 			attachedEntity: true
 		},
 		{
+			// CRagEffect::OnProcess3 EF_NPC_EARTHQUAKE (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 0, 35 and
+			// 70 (60 frames a second)
 			type: 'FUNC',
-			attachedEntity: true,
-			duplicate: 3,
-			timeBetweenDupli: 35,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick;
-				Camera.setQuake(start);
+				[0, 35, 70].forEach(frame => Camera.setQuake(Params.Inst.startTick + (frame * 1000) / 60));
 			}
 		}
 	],
@@ -12628,11 +12344,12 @@ export default {
 			attachedEntity: true
 		},
 		{
+			// CRagEffect::OnProcess3 EF_DRAGONFEAR (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 1 (60 frames a
+			// second)
 			type: 'FUNC',
-			attachedEntity: true,
+			attachedEntity: false,
 			func: function (Params) {
-				const start = Params.Inst.startTick;
-				Camera.setQuake(start);
+				Camera.setQuake(Params.Inst.startTick + (1 * 1000) / 60);
 			}
 		}
 	],
@@ -13355,15 +13072,6 @@ export default {
 			animationSpeed: 250,
 			animationOut: true,
 			wav: 'effect/wizard_earthspike'
-		},
-		{
-			type: 'FUNC',
-			attachedEntity: true,
-			func: function (Params) {
-				const start = Params.Inst.startTick;
-				const duration = 200;
-				Camera.setQuake(start, duration);
-			}
 		}
 	],
 
@@ -13535,6 +13243,15 @@ export default {
 			type: 'STR',
 			file: '\xb9\xf6\xbc\xad\xc5\xa9',
 			attachedEntity: true
+		},
+		{
+			// CRagEffect::Potion_Awakening (RagEffect.cpp): CAMERA_SHAKE_SHORT (200 ms) at stateCnt 18 (60 frames
+			// a second)
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				Camera.setQuake(Params.Inst.startTick + (18 * 1000) / 60, 200);
+			}
 		}
 	],
 
@@ -14535,6 +14252,14 @@ export default {
 			type: 'STR',
 			file: 'powerswing',
 			attachedEntity: true
+		},
+		{
+			// CRagEffect::FirePillarBomb (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 35 (60 frames a second)
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				Camera.setQuake(Params.Inst.startTick + (35 * 1000) / 60);
+			}
 		}
 	],
 
@@ -14630,6 +14355,15 @@ export default {
 		{
 			//EF_TETRA	   Tetra Vortex [S]
 			wav: 'effect/wl_tetravortex'
+		},
+		{
+			// CRagEffect::OnProcess3 EF_TETRA (RagEffect.cpp): MM_QUAKE, 650 ms, at stateCnt 0, 40 and 80 (60
+			// frames a second)
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				[0, 40, 80].forEach(frame => Camera.setQuake(Params.Inst.startTick + (frame * 1000) / 60));
+			}
 		}
 	],
 
@@ -15838,6 +15572,15 @@ export default {
 			file: 'effect/shield.bmp',
 			delayWav: 500,
 			wav: 'effect/lg_shieldpress'
+		},
+		{
+			// CEffectPrim::PrimBubbleSwirl (PP_PRESSURE, TexturedRain kind 0): MM_QUAKE, 650 ms, at the
+			// primitive's process 33, the master's frame 32 (60 frames a second)
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				Camera.setQuake(Params.Inst.startTick + (32 * 1000) / 60);
+			}
 		}
 	],
 
@@ -15970,6 +15713,40 @@ export default {
 			size: 100,
 			zIndex: 1,
 			file: 'effect/cross1.bmp'
+		},
+		{
+			// CEffectPrim::PrimBubbleSwirl (PP_PRESSURE) for each of TexturedRain's three kind 4 spears: falling,
+			// it sends MM_QUAKE (650 ms) the frame it is at y -60 or lower and faces 250..280 degrees, and again
+			// at its process 33 if that came first (60 frames a second)
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				for (let spear = 0; spear < 3; ++spear) {
+					let y = -115 - Math.floor(Math.random() * 56);
+					let angle = Math.floor(Math.random() * 360);
+					let falling = true;
+					for (let process = 1; process <= 300; ++process) {
+						if (falling) {
+							angle -= 15;
+							if (angle < 0) {
+								angle += 360;
+							}
+							y += 3;
+							if (y >= -60 && angle >= 250 && angle <= 280) {
+								falling = false;
+								Camera.setQuake(Params.Inst.startTick + ((process - 1) * 1000) / 60);
+							}
+						} else {
+							if (process === 33) {
+								Camera.setQuake(Params.Inst.startTick + (32 * 1000) / 60);
+							}
+							if (process >= 33) {
+								break;
+							}
+						}
+					}
+				}
+			}
 		}
 	],
 
@@ -21848,20 +21625,21 @@ export default {
 	ef_arrow_projectile: [
 		{
 			// effect to show the arrow projectile (normal attack or skill with arrow projectile)
-			// Official flight: 8 frames of 24 ms, shorter under 8 cells (ArrowFlight.js)
+			// Official CArrowEffect: 2 cells up (y -= 10), full opacity, action 0, target re-aimed at release,
+			// 8 frames of 24 ms flight (shorter under 8 cells, ArrowFlight.js)
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
 			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
-			fadeIn: true,
-			fadeOut: true,
 			absoluteSpriteName: 'data/sprite/npc/skel_archer_arrow',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22559,16 +22337,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/parasite_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22578,16 +22356,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/stone_shooter_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22597,16 +22375,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/wootan_shooter_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22616,16 +22394,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/peach_tree_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22635,16 +22413,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/ginseng_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22654,16 +22432,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/canon_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22673,16 +22451,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/canon_bullet_1',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22692,16 +22470,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/canon_bullet_2',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22711,16 +22489,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/canon_bullet_3',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22730,16 +22508,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/lady_tanee_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -22749,16 +22527,16 @@ export default {
 			type: '3D',
 			alphaMax: 1,
 			angle: 180,
-			attachedEntity: true,
-			duration: 140,
-			fadeIn: true,
-			fadeOut: true,
+			attachedEntity: false,
+			aimAtRelease: true,
+			fixedAction: 0,
+			duration: Params => arrowFlightBetween(Params.Inst.otherPosition, Params.Inst.position),
 			spriteName: '../npc/ragged_zombie_bullet',
 			toSrc: true,
 			rotateToTarget: true,
 			rotateWithCamera: true,
 			size: 100,
-			zOffset: 1,
+			zOffset: 2,
 			zIndex: 1
 		}
 	],
@@ -23138,6 +22916,18 @@ export default {
 		}
 	],
 
+	earthstrain_quake: [
+		{
+			// UNT_EARTHSTRAIN: CSkill::OnProcess (MsgEffect.cpp) sends MM_QUAKE, CAMERA_SHAKE_DEFAULT, every frame
+			// the unit stands: the screen shakes until 650 ms after it goes
+			type: 'FUNC',
+			attachedEntity: false,
+			repeat: false,
+			func: function (Params) {
+				this.add(new SkillUnitQuake(Params.Inst.startTick), Params);
+			}
+		}
+	],
 	quake: [
 		{
 			type: 'FUNC',
@@ -23204,6 +22994,8 @@ export default {
 	ef_trap_01: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa601',
 			attachedEntity: true
 		}
@@ -23212,6 +23004,8 @@ export default {
 	ef_trap_02: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa602',
 			attachedEntity: true
 		}
@@ -23220,6 +23014,8 @@ export default {
 	ef_trap_03: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa603',
 			attachedEntity: true
 		}
@@ -23228,6 +23024,8 @@ export default {
 	ef_trap_03_2: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa603_2',
 			attachedEntity: true
 		}
@@ -23236,6 +23034,8 @@ export default {
 	ef_trap_03_3: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa603_3',
 			attachedEntity: true
 		}
@@ -23244,6 +23044,8 @@ export default {
 	ef_trap_03_4: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa603_4',
 			attachedEntity: true
 		}
@@ -23252,6 +23054,8 @@ export default {
 	ef_trap_03_5: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa603_5',
 			attachedEntity: true
 		}
@@ -23260,6 +23064,8 @@ export default {
 	ef_trap_03_6: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa603_6',
 			attachedEntity: true
 		}
@@ -23268,6 +23074,8 @@ export default {
 	ef_trap_04: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa604',
 			attachedEntity: true
 		}
@@ -23276,7 +23084,53 @@ export default {
 	ef_trap_05: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: '\xbf\xdc\xba\xce\xbc\xd2\xc7\xb0\x5c\xc6\xae\xb7\xa605',
+			attachedEntity: true
+		}
+	],
+
+	// CSkill::GetModelName (Skill.cpp): the Windhawk trap's model on its cell
+	ef_trap_4_deepblind: [
+		{
+			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
+			file: 'effect\\deepblindtrap\\deep_trap.rsm2',
+			attachedEntity: true
+		}
+	],
+
+	// CSkill::GetModelName (Skill.cpp): the Windhawk trap's model on its cell
+	ef_trap_4_solid: [
+		{
+			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
+			file: 'effect\\solidtrap\\sol_trap.rsm2',
+			attachedEntity: true
+		}
+	],
+
+	// CSkill::GetModelName (Skill.cpp): the Windhawk trap's model on its cell
+	ef_trap_4_swift: [
+		{
+			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
+			file: 'effect\\swifttrap\\swi_trap.rsm2',
+			attachedEntity: true
+		}
+	],
+
+	// CSkill::GetModelName (Skill.cpp): the Windhawk trap's model on its cell
+	ef_trap_4_flame: [
+		{
+			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
+			file: 'effect\\flametrap\\fla_trap.rsm2',
 			attachedEntity: true
 		}
 	],
@@ -23284,6 +23138,8 @@ export default {
 	ef_trap_3_thorn: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xb0\xa1\xbd\xc301',
 			attachedEntity: true
 		}
@@ -23292,6 +23148,8 @@ export default {
 	ef_trap_3_cobalt: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xba\xaf\xbc\xf601',
 			attachedEntity: true
 		}
@@ -23300,6 +23158,8 @@ export default {
 	ef_trap_3_maze: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xba\xaf\xc1\xf601',
 			attachedEntity: true
 		}
@@ -23308,6 +23168,8 @@ export default {
 	ef_trap_3_verdure: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xba\xaf\xc7\xb301',
 			attachedEntity: true
 		}
@@ -23316,6 +23178,8 @@ export default {
 	ef_trap_3_magenta: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xba\xaf\xc8\xad01',
 			attachedEntity: true
 		}
@@ -23324,6 +23188,8 @@ export default {
 	ef_trap_3_ice: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xbc\xf601',
 			attachedEntity: true
 		}
@@ -23332,6 +23198,8 @@ export default {
 	ef_trap_3_cluster: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xc1\xf601',
 			attachedEntity: true
 		}
@@ -23340,6 +23208,8 @@ export default {
 	ef_trap_3_shock: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xc7\xb301',
 			attachedEntity: true
 		}
@@ -23348,6 +23218,8 @@ export default {
 	ef_trap_3_fire: [
 		{
 			type: 'RSM',
+			scale: 0.2,
+			modelFrame: 3,
 			file: 'event/3\xc2\xf7\xc6\xae\xb7\xa6_\xc8\xad01',
 			attachedEntity: true
 		}
@@ -23648,6 +23520,19 @@ export default {
 			file: 'new_counter_slash/new_counter_slash_bottom/new_counter_slash_bottom',
 			texturePath: 'new_counter_slash/new_counter_slash_bottom/',
 			renderBeforeEntities: true
+		}
+	],
+
+	// AM_MAKE_SMOKE_FFECT (MAKETYPE_SMOKE_EFFECT, MET_ICEBREAKEFFECT): the smoke puff of hiding, unhiding,
+	// Chase Walk and a monster's teleport. 이팩트\smoke action 0, played once where the actor stands
+	// (not following it, still drawn when the actor hides) at elapsed frames * 1.2: 20 ms a frame.
+	msg_smoke: [
+		{
+			type: 'SPR',
+			file: 'smoke',
+			frame: 0,
+			delayFrame: 20,
+			attachedEntity: false
 		}
 	],
 
@@ -24839,6 +24724,29 @@ export default {
 		}
 	],
 
+	ground_scope: [
+		{
+			// CGroundScope (LaunchSkillCastEffect): the rotating magic_target.tga on a ground skill's target cell
+			// for the cast time. The client makes it itself, not through an effect id: its EF_GROUNDSAMPLE (513)
+			// is a blue sample decal with no end, which RagEffect plays for 513.
+			type: 'FUNC',
+			attachedEntity: false,
+			func: function (Params) {
+				this.add(
+					new MagicTarget(
+						Params.Init.skillId,
+						Params.Init.position[0],
+						Params.Init.position[1],
+						Params.Inst.endTick,
+						Params.Init.otherEntity,
+						Params.Inst.startTick
+					),
+					Params
+				);
+			}
+		}
+	],
+
 	ef_cast_circle_yellow: [
 		{
 			// Effect 57: tinted circle, ring_yellow.tga, mode 0 (white, normal blending)
@@ -24861,3 +24769,41 @@ export default {
 		}
 	]
 };
+
+/**
+ * The client's own effect code plays every id proven 1:1 against it: the converted CRagEffect /
+ * CEffectPrim ids whose replay drew what the client draws (RagEffectIds.js drawsVerified) and the CEffect
+ * family's ids ported from it (ClientEffect.js). A row written above for such an id stays on it as its
+ * fallback (row.fallback). The converted ids that matched the client drawing nothing (MATCHED_SILENT_IDS:
+ * they wait for a target, a unit or a map record) play only where no row is written above; the rows
+ * written above play for every other id.
+ *
+ * The bard and dancer songs (277..294, EF_BOTTOM_DISSONANCE..EF_BOTTOM_SERVICEFORYOU) stay roBrowser's: the
+ * song units' '<id>_ground' rows draw them with SongEffect (Songs.js), the id itself plays its sound. The
+ * current client draws no song unit; roBrowser draws them unless config songEffects is 'new' (SongEffectMode.js).
+ *
+ * Testing only: the config ragEffects: 'all' (or 'override') plays every converted id the same way, proven
+ * or not.
+ *
+ * @param {number} id
+ * @param {string} type RAG or CEFFECT
+ */
+function playClientEffect(id, type) {
+	const rows = EffectTable[id];
+	EffectTable[id] = [rows ? { type, attachedEntity: true, fallback: rows } : { type, attachedEntity: true }];
+}
+const SONG_IDS = new Set(Array.from({ length: 294 - 277 + 1 }, (_, i) => 277 + i));
+const ALL_CONVERTED = ['all', 'override'].includes(Configs.get('ragEffects'));
+for (const id of ragEffectIds(ALL_CONVERTED)) {
+	if (SONG_IDS.has(id)) {
+		continue;
+	}
+	if (ALL_CONVERTED || drawsVerified(id) || !(id in EffectTable)) {
+		playClientEffect(id, 'RAG');
+	}
+}
+for (const id of CLIENT_EFFECT_IDS) {
+	playClientEffect(id, 'CEFFECT');
+}
+
+export default EffectTable;

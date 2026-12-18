@@ -52,8 +52,14 @@ export default {
 		}
 	},
 
+	/** @type {number} The bank's balance, as ZC_BANKING_CHECK and the deposits/withdrawals last told it */
+	bankMoney: 0,
+
 	petId: 0,
 	pet: {},
+
+	// The summoned elemental's GID, -1 for none (CSession::elementalGid)
+	elementalId: -1,
 
 	hasParty: false,
 	isPartyLeader: false,
@@ -62,6 +68,7 @@ export default {
 	guildPermission: 0,
 	guildName: '',
 	isGuildMaster: false,
+	guildOnlineCount: 0, // GuildInfo::onlineMemberCount, from ZC_GUILD_INFO
 
 	Playing: false,
 	hasCart: false,
@@ -73,14 +80,229 @@ export default {
 	autoFollow: false,
 	autoFollowTarget: null,
 
+	noMove: false,
+	noMoveStartTick: 0,
+
 	ping: {
 		pingTime: 0,
 		pongTime: 0,
 		returned: false,
-		value: 0
+		value: 0,
+		syncRequestTick: 0,
+		samples: [],
+		averagePing: 0
 	},
 
-	serverTick: 0,
+	_serverTick: 0,
+	serverTimeOffset: 0,
+	serverTimeAdjustCount: 0,
+	serverTimeSyncCount: 0,
+	serverTimeInitialized: false,
+
+	/**
+	 * Synchronized server time in ms with the official 72ms interpolation buffer
+	 * (matches CSession::GetServerTime in ClientTiming.cpp).
+	 *
+	 * @param {number} [now=Date.now()]
+	 * @returns {number}
+	 */
+	getServerTime(now = Date.now()) {
+		if (!this.serverTimeInitialized) {
+			return this._serverTick || now;
+		}
+		return (now - this.serverTimeOffset - 72) >>> 0;
+	},
+
+	/**
+	 * Initialize server clock offset from an authoritative server timestamp
+	 * (matches CSession::SetServerTime in ClientTiming.cpp).
+	 *
+	 * @param {number} serverTime
+	 * @param {number} [now=Date.now()]
+	 * @returns {number}
+	 */
+	setServerTime(serverTime, now = Date.now()) {
+		const offset = (now - serverTime) | 0;
+		this.serverTimeOffset = offset;
+		this.serverTimeAdjustCount = 0;
+		this.serverTimeInitialized = true;
+		this._serverTick = (now - offset - 72) >>> 0;
+		return offset;
+	},
+
+	/**
+	 * Smoothly synchronize local clock offset against an inbound server timestamp
+	 * (matches CSession::SyncServerTime in ClientTiming.cpp).
+	 *
+	 * @param {number} serverTime
+	 * @param {number} [now=Date.now()]
+	 * @returns {number}
+	 */
+	syncServerTime(serverTime, now = Date.now()) {
+		if (!this.serverTimeInitialized) {
+			return this.setServerTime(serverTime, now);
+		}
+		const current = (now - this.serverTimeOffset - 72) >>> 0;
+		const forwardDiff = (current + 72 - serverTime) | 0;
+		if (forwardDiff < 0) {
+			this.serverTimeOffset = (now - serverTime) | 0;
+			this.serverTimeAdjustCount = 0;
+			return this.serverTimeOffset;
+		}
+
+		const lagDiff = (current + 72 - (serverTime + 144)) | 0;
+		if (lagDiff > 0) {
+			if (++this.serverTimeAdjustCount < 4) {
+				return (serverTime + 144) >>> 0;
+			}
+			this.serverTimeOffset = (now + 72 - current) | 0;
+			this.serverTimeAdjustCount = 0;
+			return this.serverTimeOffset;
+		}
+
+		this.serverTimeAdjustCount = 0;
+		return (serverTime + 144) >>> 0;
+	},
+
+	/**
+	 * Record a ping RTT sample (rolling 3-sample average, matches CSession::AddPingSample).
+	 *
+	 * @param {number} sample
+	 * @returns {number}
+	 */
+	addPingSample(sample) {
+		const samples = this.ping.samples;
+		samples.push(Math.max(0, sample | 0));
+		while (samples.length > 3) {
+			samples.shift();
+		}
+		let sum = 0;
+		for (let i = 0; i < samples.length; ++i) {
+			sum += samples[i];
+		}
+		this.ping.averagePing = samples.length ? Math.floor(sum / samples.length) : 0;
+		return this.ping.averagePing;
+	},
+
+	/**
+	 * Reset clock synchronization state (e.g. on map-server reconnect).
+	 */
+	resetServerTime() {
+		this._serverTick = 0;
+		this.serverTimeOffset = 0;
+		this.serverTimeAdjustCount = 0;
+		this.serverTimeSyncCount = 0;
+		this.serverTimeInitialized = false;
+		this.ping.samples.length = 0;
+		this.ping.averagePing = 0;
+		this.ping.syncRequestTick = 0;
+		this.clearRequestTimers();
+	},
+
+	/**
+	 * Server-driven skill cooldown & global post-delay timers
+	 * (matches CSession::m_requestTimers and CSession::IsRequestReady in Session.cpp:2419-2427).
+	 * Global post-delay uses sentinel ID 0x241 (577), matching EFST_POSTDELAY in GameModePackets.cpp:6044-6049.
+	 */
+	GLOBAL_POSTDELAY_ID: 0x241,
+	SKILL_REQUEST_TOLERANCE_MS: 100,
+	requestTimers: [],
+
+	/**
+	 * Register or update a skill cooldown timer.
+	 *
+	 * @param {number} skillId
+	 * @param {number} delayMs
+	 * @param {number} [now=Date.now()]
+	 */
+	setSkillDelay(skillId, delayMs, now = Date.now()) {
+		const timers = this.requestTimers;
+		const id = Number(skillId);
+		if (!Number.isFinite(id)) {
+			return;
+		}
+		const duration = Number(delayMs) || 0;
+		if (duration <= 0) {
+			for (let i = timers.length - 1; i >= 0; --i) {
+				if (timers[i].id === id) {
+					timers.splice(i, 1);
+				}
+			}
+			return;
+		}
+		const end = now + duration;
+		for (let i = 0; i < timers.length; ++i) {
+			if (timers[i].id === id) {
+				// Matches desktop GameModePackets.cpp:6072 & ShortcutCooldowns.cpp:196-199:
+				// overwrite existing timer for the same ID so cooldown reductions apply immediately.
+				timers[i].end = end;
+				timers[i].duration = duration;
+				return;
+			}
+		}
+		timers.push({ id, end, duration });
+	},
+
+	/**
+	 * Register or update global skill after-cast post-delay (EFST_POSTDELAY -> ID 0x241).
+	 *
+	 * @param {number} delayMs
+	 * @param {number} [now=Date.now()]
+	 */
+	setGlobalSkillDelay(delayMs, now = Date.now()) {
+		this.setSkillDelay(this.GLOBAL_POSTDELAY_ID, delayMs, now);
+	},
+
+	/**
+	 * Clear global skill after-cast post-delay timer.
+	 */
+	clearGlobalSkillDelay() {
+		this.setSkillDelay(this.GLOBAL_POSTDELAY_ID, 0);
+	},
+
+	/**
+	 * Clear all active skill cooldown timers.
+	 */
+	clearRequestTimers() {
+		this.requestTimers.length = 0;
+	},
+
+	/**
+	 * Check whether a skill request is ready to send, matching desktop CSession::IsRequestReady
+	 * (Session.cpp:2419-2427) with the official 100ms early-send tolerance (end - 100 > now).
+	 *
+	 * @param {number} skillId
+	 * @param {number} [now=Date.now()]
+	 * @returns {boolean}
+	 */
+	isRequestReady(skillId, now = Date.now()) {
+		const timers = this.requestTimers;
+		const id = Number(skillId);
+		const globalId = this.GLOBAL_POSTDELAY_ID;
+		const tolerance = this.SKILL_REQUEST_TOLERANCE_MS;
+		let ready = true;
+
+		for (let i = timers.length - 1; i >= 0; --i) {
+			const record = timers[i];
+			if (record.end <= now) {
+				timers.splice(i, 1);
+				continue;
+			}
+			if ((record.id === id || record.id === globalId) && record.end - tolerance > now) {
+				ready = false;
+			}
+		}
+
+		return ready;
+	},
+
+	get serverTick() {
+		return this.getServerTime();
+	},
+
+	set serverTick(value) {
+		this._serverTick = value;
+	},
 
 	mapState: {
 		property: 0,
@@ -96,6 +318,15 @@ export default {
 		showBFCounter: false,
 		isBattleField: false
 	},
+
+	/** CSession::playerTeam: our battleground team (ZC_BATTLEFIELD_NOTIFY_CAMPINFO) */
+	battleTeam: 0,
+
+	/** CSession::battleChat: /battlechat sends what is typed to the battleground team */
+	battleChat: false,
+
+	/** CSession::showCameraInfo: the camera info window is on (/viewpointvalue); kept until the page closes */
+	showCameraInfo: false,
 
 	requestCashShop: true,
 

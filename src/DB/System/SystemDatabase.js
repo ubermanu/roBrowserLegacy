@@ -1,8 +1,17 @@
 import TextEncoding from 'Utils/CodepageManager.js';
 import { lua } from 'DB/Loaders/LuaRuntime.js';
+import ParsedTableCache from 'DB/Loaders/ParsedTableCache.js';
 import Client from 'Core/Client.js';
 
+const SYSTEM_LUA_PARSER_VERSION = 1;
+
 export const MsgStringTable = [];
+/**
+ * msgstringtable.csv rows by their message name (MSI_...), the way the
+ * client looks them up: the file's row order is its own client's, so a row's
+ * position is not this client's id
+ */
+export const MsgStringNames = {};
 export const JokeTable = [];
 export const ScreamTable = [];
 export const CheckAttendanceTable = { Config: {}, Rewards: [] };
@@ -11,12 +20,16 @@ export const TitleTable = {};
 export const ReputeGroup = {};
 export const ReputeInfo = {};
 export const AchievementTable = {};
+/** Bumped whenever AchievementTable is cleared or filled (it changes in place) */
+let achievementTableVersion = 0;
+/** msg_emotion.csv by key (EMSG_*) */
 export const MsgEmotionCSV = {};
 export const CashShopBannerTable = [];
 
 export function resetSystemData() {
 	for (const table of [
 		MsgStringTable,
+		MsgStringNames,
 		JokeTable,
 		ScreamTable,
 		CheckAttendanceTable.Config,
@@ -32,6 +45,16 @@ export function resetSystemData() {
 		for (const key of Object.keys(table)) delete table[key];
 		if (Array.isArray(table)) table.length = 0;
 	}
+	achievementTableVersion++;
+}
+
+function hasMessageNames() {
+	for (const name in MsgStringNames) {
+		if (name) {
+			return true;
+		}
+	}
+	return false;
 }
 
 export function setMsgStringTable(index, value) {
@@ -44,7 +67,10 @@ export function setScreamRow(index, value) {
 	ScreamTable[index] = value;
 }
 export function mergeAchievements(rows) {
-	if (rows) Object.assign(AchievementTable, rows);
+	if (rows) {
+		Object.assign(AchievementTable, rows);
+		achievementTableVersion++;
+	}
 }
 
 export function getRandomJoke() {
@@ -77,36 +103,69 @@ export function createSystemDatabase(DB, getUserCharpage) {
 		Client.loadFile(
 			filename,
 			async function (file) {
+				let wasSuccessful = false;
 				try {
-					const buffer = new Uint8Array(file);
-					// get context, a proxy. It will be used to interact with lua conveniently
-					const ctx = lua.ctx;
-					// create CheckAttendance required functions in context
-					ctx.InsertCheckAttendanceConfig = (EvendOnOff, StartDate, EndDate) => {
-						CheckAttendanceTable.Config.StartDate = StartDate;
-						CheckAttendanceTable.Config.EndDate = EndDate;
-						return 1;
-					};
-					ctx.InsertCheckAttendanceReward = (day, item_id, quantity) => {
-						CheckAttendanceTable.Rewards[day - 1] = { day: day, item_id: item_id, quantity: quantity };
-						return 1;
-					};
-					// mount file
-					lua.mountFile('CheckAttendance.lub', buffer);
-					// execute file
-					await lua.doFile('CheckAttendance.lub');
-					// execute main lua function
-					lua.doStringSync('main()');
+					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+					if (!buffer || !(buffer.byteLength > 0)) {
+						return;
+					}
+
+					const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+						lua,
+						tableId: 'checkAttendance',
+						sourceKey: filename,
+						buffers: [buffer],
+						charpage: 'default',
+						parserVersion: SYSTEM_LUA_PARSER_VERSION,
+						parse: async () => {
+							console.log('Loading file "' + filename + '"...');
+							const result = { Config: {}, Rewards: [] };
+							const ctx = lua.ctx;
+							ctx.InsertCheckAttendanceConfig = (EvendOnOff, StartDate, EndDate) => {
+								result.Config.StartDate = StartDate;
+								result.Config.EndDate = EndDate;
+								return 1;
+							};
+							ctx.InsertCheckAttendanceReward = (day, item_id, quantity) => {
+								result.Rewards[day - 1] = { day: day, item_id: item_id, quantity: quantity };
+								return 1;
+							};
+							try {
+								lua.mountFile('CheckAttendance.lub', buffer);
+								await lua.doFile('CheckAttendance.lub');
+								lua.doStringSync('main()');
+							} finally {
+								lua.unmountFile('CheckAttendance.lub');
+							}
+							return result;
+						}
+					});
+
+					if (fromCache) {
+						console.log('Loaded "' + filename + '" from parsed cache.');
+					}
+
+					if (parsed) {
+						Object.assign(CheckAttendanceTable.Config, parsed.Config);
+						CheckAttendanceTable.Rewards.length = 0;
+						for (let i = 0; i < parsed.Rewards.length; ++i) {
+							CheckAttendanceTable.Rewards[i] = parsed.Rewards[i];
+						}
+						wasSuccessful = true;
+					}
 				} catch (error) {
 					console.error('[loadAttendanceFile] Error: ', error);
 				} finally {
-					// release file from memmory
-					lua.unmountFile('CheckAttendance.lub');
-					// call onEnd
-					onEnd();
+					if (typeof onEnd === 'function') {
+						onEnd(wasSuccessful);
+					}
 				}
 			},
-			onEnd
+			() => {
+				if (typeof onEnd === 'function') {
+					onEnd(false);
+				}
+			}
 		);
 	}
 
@@ -115,37 +174,61 @@ export function createSystemDatabase(DB, getUserCharpage) {
 			filename,
 			async function (file) {
 				try {
-					console.log('Loading file "' + filename + '"...');
 					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+					if (!buffer || !(buffer.byteLength > 0)) {
+						return;
+					}
 
-					const ctx = lua.ctx;
+					const userCharpage = resolveUserCharpage();
+					const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+						lua,
+						tableId: 'titleTable',
+						sourceKey: filename,
+						buffers: [buffer],
+						charpage: userCharpage,
+						parserVersion: SYSTEM_LUA_PARSER_VERSION,
+						parse: async () => {
+							console.log('Loading file "' + filename + '"...');
+							const titles = {};
+							const ctx = lua.ctx;
+							ctx.AddTitle = function (titleID, titleName) {
+								titles[titleID] = userStringDecoder.decode(titleName, userCharpage);
+								return 1;
+							};
+							try {
+								lua.mountFile(filename, buffer);
+								await lua.doFile(filename);
+								lua.doStringSync(`
+									function main_title()
+										if title_tbl then
+											for titleID, titleName in pairs(title_tbl) do
+												result, msg = AddTitle(titleID, titleName)
+												if not result then
+													return false, msg
+												end
+											end
+										end
+										return true, "success"
+									end
+									main_title()
+								`);
+							} finally {
+								lua.unmountFile(filename);
+							}
+							return titles;
+						}
+					});
 
-					ctx.AddTitle = function (titleID, titleName) {
-						TitleTable[titleID] = userStringDecoder.decode(titleName, resolveUserCharpage());
-						return 1;
-					};
+					if (fromCache) {
+						console.log('Loaded "' + filename + '" from parsed cache.');
+					}
 
-					lua.mountFile(filename, buffer);
-					await lua.doFile(filename);
-
-					lua.doStringSync(`  
-						function main_title()  
-							if title_tbl then  
-								for titleID, titleName in pairs(title_tbl) do  
-									result, msg = AddTitle(titleID, titleName)  
-									if not result then  
-										return false, msg  
-									end  
-								end  
-							end  
-						return true, "success"  
-						end
-						main_title()  
-					`);
+					if (parsed) {
+						Object.assign(TitleTable, parsed);
+					}
 				} catch (error) {
 					console.error('[loadTitleTable] Error: ', error);
 				} finally {
-					lua.unmountFile(filename);
 					onEnd();
 				}
 			},
@@ -160,134 +243,155 @@ export function createSystemDatabase(DB, getUserCharpage) {
 
 		loadPromise
 			.then(async file => {
-				console.log('Loading file "' + filename + '"...');
-
+				let wasSuccessful = false;
 				try {
-					// check if file is ArrayBuffer and convert to Uint8Array if necessary
 					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+					if (!buffer || !(buffer.byteLength > 0)) {
+						return;
+					}
 
-					// get context, a proxy. It will be used to interact with lua conveniently
-					const ctx = lua.ctx;
+					const userCharpage = resolveUserCharpage();
+					const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+						lua,
+						tableId: 'questInfo',
+						sourceKey: filename,
+						buffers: [buffer],
+						charpage: userCharpage,
+						parserVersion: SYSTEM_LUA_PARSER_VERSION,
+						parse: async () => {
+							console.log('Loading file "' + filename + '"...');
+							const quests = {};
+							const ctx = lua.ctx;
 
-					// create required functions in context
+							ctx.AddQuestInfo = (
+								QuestID,
+								Title,
+								Summary,
+								IconName,
+								NpcSpr,
+								NpcNavi,
+								NpcPosX,
+								NpcPosY,
+								RewardEXP,
+								RewardJEXP
+							) => {
+								quests[QuestID] = {
+									Title: userStringDecoder.decode(Title, userCharpage),
+									Summary: userStringDecoder.decode(Summary, userCharpage),
+									IconName: userStringDecoder.decode(IconName),
+									Description: [],
+									NpcSpr: NpcSpr instanceof Uint8Array ? userStringDecoder.decode(NpcSpr) : null,
+									NpcNavi: NpcNavi instanceof Uint8Array ? userStringDecoder.decode(NpcNavi) : null,
+									NpcPosX: NpcPosX,
+									NpcPosY: NpcPosY,
+									RewardItemList: [],
+									RewardEXP: RewardEXP,
+									RewardJEXP: RewardJEXP
+								};
+								return 1;
+							};
 
-					// add quest info
-					ctx.AddQuestInfo = (
-						QuestID,
-						Title,
-						Summary,
-						IconName,
-						NpcSpr,
-						NpcNavi,
-						NpcPosX,
-						NpcPosY,
-						RewardEXP,
-						RewardJEXP
-					) => {
-						const userCharpage = resolveUserCharpage();
-						QuestInfo[QuestID] = {
-							Title: userStringDecoder.decode(Title, userCharpage),
-							Summary: userStringDecoder.decode(Summary, userCharpage),
-							IconName: userStringDecoder.decode(IconName),
-							Description: [],
-							NpcSpr: NpcSpr instanceof Uint8Array ? userStringDecoder.decode(NpcSpr) : null,
-							NpcNavi: NpcNavi instanceof Uint8Array ? userStringDecoder.decode(NpcNavi) : null,
-							NpcPosX: NpcPosX,
-							NpcPosY: NpcPosY,
-							RewardItemList: [],
-							RewardEXP: RewardEXP,
-							RewardJEXP: RewardJEXP
-						};
+							ctx.AddQuestDescription = (QuestID, QuestDescription) => {
+								quests[QuestID].Description.push(
+									userStringDecoder.decode(QuestDescription, userCharpage)
+								);
+								return 1;
+							};
 
-						return 1;
-					};
+							ctx.AddQuestRewardItem = (QuestID, ItemID, ItemNum) => {
+								quests[QuestID].RewardItemList.push({ ItemID: ItemID, ItemNum: ItemNum });
+								return 1;
+							};
 
-					// add quest description
-					ctx.AddQuestDescription = (QuestID, QuestDescription) => {
-						QuestInfo[QuestID].Description.push(
-							userStringDecoder.decode(QuestDescription, resolveUserCharpage())
-						);
-						return 1;
-					};
+							try {
+								try {
+									lua.doStringSync('QuestInfoList = nil');
+								} catch (_e) {
+									// ignore pre-cleanup error
+								}
+								lua.mountFile(filename, buffer);
+								await lua.doFile(filename);
+								lua.doStringSync(`
+									function main_quest()
+										if type(QuestInfoList) ~= "table" or QuestInfoList == nil then
+											return false, "Error: Quest table is nil or not a table"
+										end
 
-					// add quest reward item
-					ctx.AddQuestRewardItem = (QuestID, ItemID, ItemNum) => {
-						QuestInfo[QuestID].RewardItemList.push({ ItemID: ItemID, ItemNum: ItemNum });
-						return 1;
-					};
+										for QuestID, DESC in pairs(QuestInfoList) do
+											DESC = type(DESC) == "table" and DESC or {}
+											local questData = {
+												Title = DESC.Title or "Unknown Quest",
+												Summary = DESC.Summary or "Unknown Quest",
+												IconName = DESC.IconName or "",
+												NpcSpr = DESC.NpcSpr or "",
+												NpcNavi = DESC.NpcNavi or "",
+												NpcPosX = DESC.NpcPosX or 0,
+												NpcPosY = DESC.NpcPosY or 0,
+												RewardItemList = DESC.RewardItemList or {},
+												RewardEXP = tonumber(DESC.RewardEXP) or 0,
+												RewardJEXP = tonumber(DESC.RewardJEXP) or 0,
+												Description = type(DESC.Description) == "table" and DESC.Description or {}
+											}
 
-					// mount file
-					lua.mountFile(filename, buffer);
-					// execute file
-					await lua.doFile(filename);
-
-					// create and execute our own main function
-					lua.doStringSync(`
-					function main_quest()
-					-- Check if QuestInfoList is a table and not nil
-					if type(QuestInfoList) ~= "table" or QuestInfoList == nil then
-						return false, "Error: Quest table is nil or not a table"
-					end
-
-					for QuestID, DESC in pairs(QuestInfoList) do
-						-- Ensure DESC is a table, use empty table if nil
-						DESC = type(DESC) == "table" and DESC or {}
-
-						-- Provide default values for DESC fields if they are nil
-						local questData = {
-							Title = DESC.Title or "Unknown Quest",
-							Summary = DESC.Summary or "Unknown Quest",
-							IconName = DESC.IconName or "",
-							NpcSpr = DESC.NpcSpr or "",
-							NpcNavi = DESC.NpcNavi or "",
-							NpcPosX = DESC.NpcPosX or 0,
-							NpcPosY = DESC.NpcPosY or 0,
-							RewardItemList = DESC.RewardItemList or {},
-							RewardEXP = tonumber(DESC.RewardEXP) or 0,
-							RewardJEXP = tonumber(DESC.RewardJEXP) or 0,
-
-							Description = type(DESC.Description) == "table" and DESC.Description or {}
-						}
-
-						result, msg = AddQuestInfo(QuestID, questData.Title, questData.Summary, questData.IconName, 
-												questData.NpcSpr, questData.NpcNavi, questData.NpcPosX, 
-												questData.NpcPosY, questData.RewardEXP, 
+											result, msg = AddQuestInfo(QuestID, questData.Title, questData.Summary, questData.IconName,
+												questData.NpcSpr, questData.NpcNavi, questData.NpcPosX,
+												questData.NpcPosY, questData.RewardEXP,
 												questData.RewardJEXP)
-						if not result then
-							return false, msg
-						end
+											if not result then
+												return false, msg
+											end
 
-						-- Iterate over RewardItemList table, use empty table if nil
-						for k, v in pairs(questData.RewardItemList) do
-							result, msg = AddQuestRewardItem(QuestID, v.ItemID, v.ItemNum)
-							if not result then
-								return false, msg
-							end
-						end
+											for k, v in pairs(questData.RewardItemList) do
+												result, msg = AddQuestRewardItem(QuestID, v.ItemID, v.ItemNum)
+												if not result then
+													return false, msg
+												end
+											end
 
-						-- Iterate over Description table, use empty table if nil
-						for k, v in pairs(questData.Description) do
-							result, msg = AddQuestDescription(QuestID, v or "No description available")
-							if not result then
-								return false, msg
-							end
-						end
-					end
-					return true, "good"
-				end
+											for k, v in pairs(questData.Description) do
+												result, msg = AddQuestDescription(QuestID, v or "No description available")
+												if not result then
+													return false, msg
+												end
+											end
+										end
+										return true, "good"
+									end
+									local ok, err = main_quest()
+									if not ok then
+										error(err)
+									end
+								`);
+							} finally {
+								lua.unmountFile(filename);
+								try {
+									lua.doStringSync('QuestInfoList = nil');
+								} catch (_e) {
+									// ignore cleanup error
+								}
+							}
 
-				main_quest()
-					`);
+							return quests;
+						}
+					});
+
+					if (fromCache) {
+						console.log('Loaded "' + filename + '" from parsed cache.');
+					}
+
+					if (parsed) {
+						Object.assign(QuestInfo, parsed);
+						wasSuccessful = true;
+					}
 				} catch (error) {
 					console.error('[loadQuestInfo] Error: ', error);
 				} finally {
-					// release file from memmory
-					lua.unmountFile(filename);
-					// call onEnd
-					onEnd(true);
+					if (typeof onEnd === 'function') {
+						onEnd(wasSuccessful);
+					}
 				}
 			})
-			.catch(error => {
+			.catch(_error => {
 				if (typeof onEnd === 'function') {
 					onEnd(false);
 				}
@@ -309,43 +413,56 @@ export function createSystemDatabase(DB, getUserCharpage) {
 			filename,
 			async function (file) {
 				try {
-					console.log('Loading file "' + filename + '"...');
-
-					// check if file is ArrayBuffer and convert to Uint8Array if necessary
 					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+					if (!buffer || !(buffer.byteLength > 0)) {
+						return;
+					}
 
-					// get context
-					const ctx = lua.ctx;
+					const { data: banners, fromCache } = await ParsedTableCache.getOrParseLua({
+						lua,
+						tableId: 'cashShopBanner',
+						sourceKey: filename,
+						buffers: [buffer],
+						charpage: 'default',
+						parserVersion: SYSTEM_LUA_PARSER_VERSION,
+						parse: async () => {
+							console.log('Loading file "' + filename + '"...');
+							const list = [];
+							const ctx = lua.ctx;
+							ctx.add_cashshop_banner = function (bitmap_name, url) {
+								list.push({
+									bmp: userStringDecoder.decode(bitmap_name),
+									url: userStringDecoder.decode(url)
+								});
+								return 1;
+							};
+							try {
+								lua.mountFile(filename, buffer);
+								await lua.doFile(filename);
+								lua.doStringSync(`
+									if set_cashshop_banner then
+										set_cashshop_banner()
+									end
+								`);
+							} finally {
+								lua.unmountFile(filename);
+							}
+							return list;
+						}
+					});
 
-					// Define the function that Lua will call
-					// add_cashshop_banner( bitmap_name, url )
-					ctx.add_cashshop_banner = function (bitmap_name, url) {
-						const decoded_bmp = userStringDecoder.decode(bitmap_name);
-						const decoded_url = userStringDecoder.decode(url);
+					if (fromCache) {
+						console.log('Loaded "' + filename + '" from parsed cache.');
+					}
 
-						CashShopBannerTable.push({
-							bmp: decoded_bmp,
-							url: decoded_url
-						});
-						return 1;
-					};
-
-					// mount file
-					lua.mountFile(filename, buffer);
-
-					// execute file to load the table and function definition
-					await lua.doFile(filename);
-
-					// execute the main function: set_cashshop_banner()
-					lua.doStringSync(`
-						if set_cashshop_banner then
-							set_cashshop_banner()
-						end
-					`);
+					if (Array.isArray(banners)) {
+						for (let i = 0; i < banners.length; ++i) {
+							CashShopBannerTable.push(banners[i]);
+						}
+					}
 				} catch (error) {
 					console.error('[loadCashShopBanner] Error: ', error);
 				} finally {
-					lua.unmountFile(filename);
 					onEnd(true);
 				}
 			},
@@ -366,6 +483,10 @@ export function createSystemDatabase(DB, getUserCharpage) {
 			return AchievementTable;
 		}
 
+		static getAchievementTableVersion() {
+			return achievementTableVersion;
+		}
+
 		static getTitleString(titleID) {
 			return TitleTable[titleID] || '';
 		}
@@ -376,6 +497,26 @@ export function createSystemDatabase(DB, getUserCharpage) {
 			}
 
 			return MsgStringTable[id];
+		}
+
+		/**
+		 * A client message by name, as the client finds msgstringtable.csv
+		 * rows (InsertMessageRow -> FindMessageId); by id for a client with
+		 * msgstringtable.txt, which has no names
+		 *
+		 * @param {string} name - e.g. 'MSI_MEMORIAL_DUN'
+		 * @param {number} id - its id in msgstringtable.txt
+		 * @param {string} [defaultText]
+		 * @return {string}
+		 */
+		static getClientMessage(name, id, defaultText) {
+			if (!hasMessageNames()) {
+				return this.getMessage(id, defaultText);
+			}
+			if (name in MsgStringNames) {
+				return MsgStringNames[name];
+			}
+			return defaultText !== undefined ? defaultText : 'NO MSG ' + name;
 		}
 
 		static getMessageEmotionCSV(keyOrIndex) {

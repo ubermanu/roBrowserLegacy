@@ -467,6 +467,34 @@ PACKET.CZ.STATUS_CHANGE.prototype.build = function () {
 	return pkt_buf;
 };
 
+// 0xbe9 (clients from 2023-07-05): an emotion of a pack
+PACKET.CZ.REQ_EMOTION_EXPANSION = function PACKET_CZ_REQ_EMOTION_EXPANSION() {
+	this.packId = 0;
+	this.emotionId = 0;
+};
+PACKET.CZ.REQ_EMOTION_EXPANSION.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(6);
+	pkt_buf.writeShort(0xbe9);
+	pkt_buf.writeUShort(this.packId);
+	pkt_buf.writeUShort(this.emotionId);
+	return pkt_buf;
+};
+
+// 0xbec: buy an emotion pack with an item (CashEmotionPurchasePacket)
+PACKET.CZ.REQ_BUY_EMOTION_EXPANSION = function PACKET_CZ_REQ_BUY_EMOTION_EXPANSION() {
+	this.packId = 0;
+	this.itemId = 0;
+	this.price = 0;
+};
+PACKET.CZ.REQ_BUY_EMOTION_EXPANSION.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(7);
+	pkt_buf.writeShort(0xbec);
+	pkt_buf.writeUShort(this.packId);
+	pkt_buf.writeUShort(this.itemId);
+	pkt_buf.writeUChar(this.price);
+	return pkt_buf;
+};
+
 // 0xbf
 PACKET.CZ.REQ_EMOTION = function PACKET_CZ_REQ_EMOTION() {
 	this.type = 0;
@@ -3333,7 +3361,8 @@ PACKET.CZ.BATTLEFIELD_CHAT = function PACKET_CZ_BATTLEFIELD_CHAT() {
 	this.msg = '';
 };
 PACKET.CZ.BATTLEFIELD_CHAT.prototype.build = function () {
-	const pkt_len = 2 + 2 + this.msg.length;
+	// with its terminating 0, as the client sends it (length + 5)
+	const pkt_len = 2 + 2 + this.msg.length + 1;
 	const pkt_buf = new BinaryWriter(pkt_len);
 
 	pkt_buf.writeShort(0x2db);
@@ -3537,11 +3566,12 @@ PACKET.CZ.ENTER2 = function PACKET_CZ_ENTER2() {
 	this.AuthCode = 0;
 	this.clientTime = 0;
 	this.unknown = 0;
+	this.unknownFirst = false;
 	this.Sex = 0;
 };
 PACKET.CZ.ENTER2.prototype.build = function () {
 	let pkt_len = 2 + 4 + 4 + 4 + 4 + 1;
-	if (PACKETVER.value >= 20210630) {
+	if (PACKETVER.value >= 20210630 || this.unknownFirst) {
 		pkt_len += 4;
 	}
 	const pkt_buf = new BinaryWriter(pkt_len);
@@ -3550,9 +3580,14 @@ PACKET.CZ.ENTER2.prototype.build = function () {
 	pkt_buf.writeULong(this.AID);
 	pkt_buf.writeULong(this.GID);
 	pkt_buf.writeULong(this.AuthCode);
-	pkt_buf.writeULong(this.clientTime);
-	if (PACKETVER.value >= 20210630) {
+	if (this.unknownFirst) {
 		pkt_buf.writeULong(this.unknown);
+		pkt_buf.writeULong(this.clientTime);
+	} else {
+		pkt_buf.writeULong(this.clientTime);
+		if (PACKETVER.value >= 20210630) {
+			pkt_buf.writeULong(this.unknown);
+		}
 	}
 	pkt_buf.writeUChar(this.Sex);
 	return pkt_buf;
@@ -4059,7 +4094,9 @@ PACKET.CZ.REQ_TRADE_BUYING_STORE = function PACKET_CZ_REQ_TRADE_BUYING_STORE() {
 };
 PACKET.CZ.REQ_TRADE_BUYING_STORE.prototype.build = function () {
 	const ver = this.getPacketVersion();
-	const len = 2 + 2 + 4 + 4 + this.itemList.length * 6; // ver[2] = -1
+	// The item id grew to 4 bytes in 2018-11-21: 8 bytes per item (index, id, count)
+	const wideId = PACKETVER.value >= 20181121;
+	const len = 2 + 2 + 4 + 4 + this.itemList.length * (wideId ? 8 : 6); // ver[2] = -1
 	const pkt = new BinaryWriter(len);
 	let i, count;
 
@@ -4070,7 +4107,11 @@ PACKET.CZ.REQ_TRADE_BUYING_STORE.prototype.build = function () {
 
 	for (i = 0, count = this.itemList.length; i < count; ++i) {
 		pkt.writeUShort(this.itemList[i].index);
-		pkt.writeUShort(this.itemList[i].ITID);
+		if (wideId) {
+			pkt.writeULong(this.itemList[i].ITID);
+		} else {
+			pkt.writeUShort(this.itemList[i].ITID);
+		}
 		pkt.writeShort(this.itemList[i].count);
 	}
 
@@ -4286,6 +4327,7 @@ PACKET.CA.SSO_LOGIN_REQ = function PACKET_CA_SSO_LOGIN_REQ() {
 	this.clienttype = 0;
 	this.ID = '';
 	this.Passwd = '';
+	this.useExtendedID = false;
 	this.MacAdress = '';
 	this.IP = '';
 	this.t1 = '';
@@ -4298,8 +4340,12 @@ PACKET.CA.SSO_LOGIN_REQ.prototype.build = function () {
 	pkt_buf.writeShort(pkt_len);
 	pkt_buf.writeULong(this.Version);
 	pkt_buf.writeUChar(this.clienttype);
-	pkt_buf.writeString(this.ID, 24);
-	pkt_buf.writeString(this.Passwd, 27);
+	if (this.useExtendedID || (!this.Passwd && this.ID.length > 24)) {
+		pkt_buf.writeString(this.ID, 51);
+	} else {
+		pkt_buf.writeString(this.ID, 24);
+		pkt_buf.writeString(this.Passwd, 27);
+	}
 	pkt_buf.writeBinaryString(this.MacAdress, 17);
 	pkt_buf.writeBinaryString(this.IP, 15);
 	pkt_buf.writeBinaryString(this.t1);
@@ -4348,41 +4394,35 @@ PACKET.CH.DELETE_CHAR3_CANCEL.prototype.build = function () {
 };
 
 // 0x835
-/// 0835 <packet len>.W <type>.B <max price>.L <min price>.L <name id count>.B <card count>.B { <name id>.W }* { <card>.W }*
+/// 0835 <packet len>.W <type>.B <max price>.L <min price>.L <name id count>.B <card count>.B { <name id>.W/L }* { <card>.W/L }*
+/// (item ids are 4 bytes from 2018-11-21)
 PACKET.CZ.SEARCH_STORE_INFO = function PACKET_CZ_SEARCH_STORE_INFO() {
 	this.StoreType = 0;
 	this.maxPrice = 0;
 	this.minPrice = 0;
-	this.ItemIDList = 0;
-	this.CardIDList = 0;
+	this.ItemIDList = [];
+	this.CardIDList = [];
 };
 PACKET.CZ.SEARCH_STORE_INFO.prototype.build = function () {
-	let i, count, offset;
 	const ver = this.getPacketVersion();
-	const pkt = new BinaryWriter(ver[2]);
+	const idSize = PACKETVER.value >= 20181121 ? 4 : 2;
+	const ids = this.ItemIDList.concat(this.CardIDList);
+	const pkt = new BinaryWriter(15 + ids.length * idSize);
 
 	pkt.writeShort(ver[1]);
-	pkt.view.setInt16(
-		ver[3],
-		2 + 2 + 1 + 4 + 4 + 1 + 1 + this.ItemIDList.length * 2 + this.CardIDList.length * 2,
-		true
-	);
-	pkt.view.setUint8(ver[4], this.StoreType, true);
-	pkt.view.setUint32(ver[5], this.maxPrice, true);
-	pkt.view.setUint32(ver[6], this.minPrice, true);
-	pkt.view.setUint8(ver[7], this.ItemIDList.length, true);
-	pkt.view.setUint8(ver[8], this.CardIDList.length, true);
+	pkt.writeShort(15 + ids.length * idSize);
+	pkt.writeUChar(this.StoreType);
+	pkt.writeULong(this.maxPrice);
+	pkt.writeULong(this.minPrice);
+	pkt.writeUChar(this.ItemIDList.length);
+	pkt.writeUChar(this.CardIDList.length);
 
-	offset = ver[9];
-
-	for (i = 0, count = this.ItemIDList.length; i < count; ++i) {
-		pkt.view.setUint16(offset, this.ItemIDList[i], true);
-		offset += 2;
-	}
-
-	for (i = 0, count = this.CardIDList.length; i < count; ++i) {
-		pkt.view.setUint16(offset, this.CardIDList[i], true);
-		offset += 2;
+	for (let i = 0; i < ids.length; ++i) {
+		if (idSize === 4) {
+			pkt.writeULong(ids[i]);
+		} else {
+			pkt.writeUShort(ids[i]);
+		}
 	}
 
 	return pkt;
@@ -4416,12 +4456,17 @@ PACKET.CZ.SSILIST_ITEM_CLICK = function PACKET_CZ_SSILIST_ITEM_CLICK() {
 };
 PACKET.CZ.SSILIST_ITEM_CLICK.prototype.build = function () {
 	const ver = this.getPacketVersion();
-	const pkt = new BinaryWriter(ver[2]);
+	const idSize = PACKETVER.value >= 20181121 ? 4 : 2;
+	const pkt = new BinaryWriter(10 + idSize);
 
 	pkt.writeShort(ver[1]);
-	pkt.view.setUint32(ver[3], this.AID, true);
-	pkt.view.setULong(ver[4], this.SSI_ID, true);
-	pkt.view.setUShort(ver[5], this.ITID, true);
+	pkt.writeULong(this.AID);
+	pkt.writeULong(this.SSI_ID);
+	if (idSize === 4) {
+		pkt.writeULong(this.ITID);
+	} else {
+		pkt.writeUShort(this.ITID);
+	}
 
 	return pkt;
 };
@@ -5263,13 +5308,47 @@ PACKET.ZC.EMOTION_SUCCESS = function PACKET_ZC_EMOTION_SUCCESS(fp, end) {
 };
 PACKET.ZC.EMOTION_SUCCESS.size = 10;
 
-// 0x0beb
+// 0x0beb (ZC_CASH_EMOTION_USE_RESULT)
 PACKET.ZC.EMOTION_FAIL = function PACKET_ZC_EMOTION_FAIL(fp, end) {
-	this.GID = fp.readULong();
 	this.packID = fp.readUShort();
 	this.emoteID = fp.readUShort();
+	this.result = fp.readUChar();
 };
-PACKET.ZC.EMOTION_FAIL.size = 10;
+PACKET.ZC.EMOTION_FAIL.size = 7;
+
+// 0x0bed (ZC_CASH_EMOTION_ACQUIRE)
+PACKET.ZC.EMOTION_ACQUIRE = function PACKET_ZC_EMOTION_ACQUIRE(fp, end) {
+	this.packID = fp.readUShort();
+	this.hasExpireTime = fp.readUChar();
+	this.expireTime = fp.readULong();
+};
+PACKET.ZC.EMOTION_ACQUIRE.size = 9;
+
+// 0x0bee (ZC_CASH_EMOTION_PURCHASE_RESULT)
+PACKET.ZC.EMOTION_PURCHASE_RESULT = function PACKET_ZC_EMOTION_PURCHASE_RESULT(fp, end) {
+	this.packID = fp.readUShort();
+	this.result = fp.readUChar();
+};
+PACKET.ZC.EMOTION_PURCHASE_RESULT.size = 5;
+
+// 0x0bf6 (ZC_CASH_EMOTION_LIST): the packs the character owns
+PACKET.ZC.EMOTION_LIST = function PACKET_ZC_EMOTION_LIST(fp, end) {
+	this.serverTime = fp.readLong();
+	this.timeZone = fp.readShort();
+	this.packList = (function () {
+		const count = ((end - fp.tell()) / 7) | 0;
+		const out = new Array(count);
+		for (let i = 0; i < count; ++i) {
+			out[i] = {
+				packID: fp.readUShort(),
+				hasExpireTime: fp.readUChar(),
+				expireTime: fp.readULong()
+			};
+		}
+		return out;
+	})();
+};
+PACKET.ZC.EMOTION_LIST.size = -1;
 
 // 0xc2
 PACKET.ZC.USER_COUNT = function PACKET_ZC_USER_COUNT(fp, end) {
@@ -6979,6 +7058,13 @@ PACKET.ZC.SPIRITS = function PACKET_ZC_SPIRITS(fp, end) {
 	this.num = fp.readShort();
 };
 PACKET.ZC.SPIRITS.size = 8;
+
+// 0xb73: a Soul Reaper's / Soul Ascetic's soul energy (CGameMode::ReceiveSoulEnergy's ActorValuePacket)
+PACKET.ZC.SOULENERGY = function PACKET_ZC_SOULENERGY(fp, end) {
+	this.AID = fp.readULong();
+	this.num = fp.readShort();
+};
+PACKET.ZC.SOULENERGY.size = 8;
 
 // 0x1d1
 PACKET.ZC.BLADESTOP = function PACKET_ZC_BLADESTOP(fp, end) {
@@ -10065,9 +10151,9 @@ PACKET.AC.OTP_AUTH_ACK.size = 6;
 // 0x824
 PACKET.ZC.FAILED_TRADE_BUYING_STORE_TO_SELLER = function PACKET_ZC_FAILED_TRADE_BUYING_STORE_TO_SELLER(fp, end) {
 	this.Result = fp.readShort();
-	this.ITID = fp.readUShort();
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 };
-PACKET.ZC.FAILED_TRADE_BUYING_STORE_TO_SELLER.size = 6;
+PACKET.ZC.FAILED_TRADE_BUYING_STORE_TO_SELLER.size = PACKETVER.value >= 20181121 ? 8 : 6;
 
 // 0x826
 PACKET.AC.SSO_LOGIN_ACK = function PACKET_AC_SSO_LOGIN_ACK(fp, end) {
@@ -10108,33 +10194,82 @@ PACKET.HC.DELETE_CHAR3_CANCEL = function PACKET_HC_DELETE_CHAR3_CANCEL(fp, end) 
 };
 PACKET.HC.DELETE_CHAR3_CANCEL.size = 10;
 
+/**
+ * One store search result (PACKET_ZC_SEARCH_STORE_INFO_ACK_sub): item ids and
+ * cards are 4 bytes from 2018-11-21, the five random options follow from
+ * 2015-02-26; ZC_SEARCH_STORE_INFO_ACK2 moves the refine after the options
+ * and adds the grade.
+ *
+ * @param {BinaryReader} fp
+ * @param {boolean} second - ZC_SEARCH_STORE_INFO_ACK2's layout
+ * @return {object}
+ */
+function readSearchStoreItem(fp, second) {
+	const wide = PACKETVER.value >= 20181121;
+	const readId = () => (wide ? fp.readULong() : fp.readUShort());
+	const item = {};
+	item.SSI_ID = fp.readULong();
+	item.AID = fp.readULong();
+	item.StoreName = fp.readString(80);
+	item.ITID = readId();
+	item.ItemType = fp.readUChar();
+	item.price = fp.readULong();
+	item.count = fp.readUShort();
+	if (!second) {
+		item.RefiningLevel = fp.readUChar();
+	}
+	item.slot = { card1: readId(), card2: readId(), card3: readId(), card4: readId() };
+	if (second || PACKETVER.value >= 20150226) {
+		const option = new Struct('short index', 'short value', 'char param');
+		item.Options = [];
+		for (let i = 1; i <= 5; ++i) {
+			item.Options[i] = fp.readStruct(option);
+		}
+	}
+	if (second) {
+		item.RefiningLevel = fp.readUChar();
+		item.enchantgrade = fp.readUChar();
+	}
+	return item;
+}
+
+/**
+ * The size of one search result in bytes
+ *
+ * @param {boolean} second - ZC_SEARCH_STORE_INFO_ACK2's layout
+ * @return {number}
+ */
+function searchStoreItemSize(second) {
+	const idSize = PACKETVER.value >= 20181121 ? 4 : 2;
+	const options = second || PACKETVER.value >= 20150226 ? 25 : 0;
+	return 4 + 4 + 80 + idSize + 1 + 4 + 2 + 1 + idSize * 4 + options + (second ? 1 : 0);
+}
+
 // 0x836
 PACKET.ZC.SEARCH_STORE_INFO_ACK = function PACKET_ZC_SEARCH_STORE_INFO_ACK(fp, end) {
 	this.IsFirstPage = fp.readUChar();
 	this.IsNexPage = fp.readUChar();
 	this.RemainedSearchCnt = fp.readUChar();
-	this.SSI_List = (function () {
-		const count = ((end - fp.tell()) / 106) | 0;
-		const out = new Array(count);
-		for (let i = 0; i < count; ++i) {
-			out[i] = {};
-			out[i].SSI_ID = fp.readULong();
-			out[i].AID = fp.readULong();
-			out[i].StoreName = fp.readString(80);
-			out[i].ITID = fp.readUShort();
-			out[i].ItemType = fp.readUChar();
-			out[i].price = fp.readLong();
-			out[i].count = fp.readUShort();
-			out[i].RefiningLevel = fp.readUChar();
-			out[i].card1 = fp.readUShort();
-			out[i].card2 = fp.readUShort();
-			out[i].card3 = fp.readUShort();
-			out[i].card4 = fp.readUShort();
-		}
-		return out;
-	})();
+	const count = ((end - fp.tell()) / searchStoreItemSize(false)) | 0;
+	this.SSI_List = new Array(count);
+	for (let i = 0; i < count; ++i) {
+		this.SSI_List[i] = readSearchStoreItem(fp, false);
+	}
 };
 PACKET.ZC.SEARCH_STORE_INFO_ACK.size = -1;
+
+// 0xb64
+PACKET.ZC.SEARCH_STORE_INFO_ACK2 = function PACKET_ZC_SEARCH_STORE_INFO_ACK2(fp, end) {
+	this.IsFirstPage = fp.readUChar();
+	this.IsNexPage = fp.readUChar();
+	this.RemainedSearchCnt = fp.readUChar();
+	const count = ((end - fp.tell()) / searchStoreItemSize(true)) | 0;
+	this.SSI_List = new Array(count);
+	for (let i = 0; i < count; ++i) {
+		this.SSI_List[i] = readSearchStoreItem(fp, true);
+	}
+};
+PACKET.ZC.SEARCH_STORE_INFO_ACK2.size = -1;
 
 // 0x837
 PACKET.ZC.SEARCH_STORE_INFO_FAILED = function PACKET_ZC_SEARCH_STORE_INFO_FAILED(fp, end) {
@@ -10385,6 +10520,16 @@ PACKET.ZC.REASSEMBLY_AUTH09.size = 2;
 PACKET.ZC.REASSEMBLY_AUTH10 = function PACKET_ZC_REASSEMBLY_AUTH10(fp, end) {};
 PACKET.ZC.REASSEMBLY_AUTH10.size = 2;
 
+// 0x09cf
+PACKET.ZC.CSAUTH3 = function PACKET_ZC_CSAUTH3(fp, end) {
+	const len = end - fp.tell();
+	const payload = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		payload[i] = fp.readUByte();
+	}
+	this.payload = payload;
+};
+
 // 0x864
 PACKET.ZC.REASSEMBLY_AUTH11 = function PACKET_ZC_REASSEMBLY_AUTH11(fp, end) {};
 PACKET.ZC.REASSEMBLY_AUTH11.size = 2;
@@ -10591,6 +10736,21 @@ PACKET.CZ.REASSEMBLY_AUTH09.prototype.build = function () {
 	const pkt_len = 2;
 	const pkt_buf = new BinaryWriter(pkt_len);
 	pkt_buf.writeShort(this.constructor.id);
+	return pkt_buf;
+};
+
+// 0x09d0
+PACKET.CZ.CSAUTH3 = function PACKET_CZ_CSAUTH3(response) {
+	this.response = response;
+};
+PACKET.CZ.CSAUTH3.prototype.build = function () {
+	const pkt_len = 4 + this.response.length;
+	const pkt_buf = new BinaryWriter(pkt_len);
+	pkt_buf.writeShort(this.constructor.id);
+	pkt_buf.writeShort(pkt_len);
+	for (let i = 0; i < this.response.length; i++) {
+		pkt_buf.writeUByte(this.response[i]);
+	}
 	return pkt_buf;
 };
 
@@ -10928,12 +11088,20 @@ PACKET.ZC.NOTIFY_ACT3 = function PACKET_ZC_NOTIFY_ACT3(fp, end) {
 	this.attackMT = fp.readLong();
 	this.attackedMT = fp.readLong();
 	this.damage = fp.readLong();
-	fp.seek(1, SEEK_CUR);
+	this.isSPDamage = fp.readUChar(); // blue numbers (0xFF1E90FF, CGameActor AM_ATTACKED_*)
 	this.count = fp.readShort();
 	this.action = fp.readUChar();
 	this.leftDamage = fp.readLong();
 };
 PACKET.ZC.NOTIFY_ACT3.size = 34;
+
+// 0x8cd
+PACKET.ZC.STOPMOVE_FORCE = function PACKET_ZC_STOPMOVE_FORCE(fp, end) {
+	this.AID = fp.readULong();
+	this.xPos = fp.readShort();
+	this.yPos = fp.readShort();
+};
+PACKET.ZC.STOPMOVE_FORCE.size = 10;
 
 // 0x8d0
 PACKET.ZC.REQ_WEAR_EQUIP_ACK2 = function PACKET_ZC_REQ_WEAR_EQUIP_ACK2(fp, end) {
@@ -10998,6 +11166,112 @@ PACKET.ZC.MSG_STATE_CHANGE3 = function PACKET_ZC_MSG_STATE_CHANGE3(fp, end) {
 	})();
 };
 PACKET.ZC.MSG_STATE_CHANGE3.size = 24;
+
+// Battleground queue (CEntryQueueMgr). Queue names are the 24-byte
+// BattleFieldName of EntryQueueList.lub; the client sends at most 23 of them.
+
+// 0x8d7
+PACKET.CZ.REQ_ENTRY_QUEUE_APPLY = function PACKET_CZ_REQ_ENTRY_QUEUE_APPLY() {
+	this.type = 0; // 1 alone, 2 party, 4 guild
+	this.name = '';
+};
+PACKET.CZ.REQ_ENTRY_QUEUE_APPLY.prototype.build = function () {
+	const pkt = new BinaryWriter(28);
+	pkt.writeShort(0x8d7);
+	pkt.writeUShort(this.type);
+	pkt.writeString(this.name.substring(0, NAME_LENGTH - 1), NAME_LENGTH);
+	return pkt;
+};
+
+// 0x8d8
+PACKET.ZC.ACK_ENTRY_QUEUE_APPLY = function PACKET_ZC_ACK_ENTRY_QUEUE_APPLY(fp, end) {
+	this.result = fp.readUChar();
+	this.name = fp.readString(NAME_LENGTH);
+};
+PACKET.ZC.ACK_ENTRY_QUEUE_APPLY.size = 27;
+
+// 0x8d9
+PACKET.ZC.NOTIFY_ENTRY_QUEUE_APPLY = function PACKET_ZC_NOTIFY_ENTRY_QUEUE_APPLY(fp, end) {
+	this.name = fp.readString(NAME_LENGTH);
+	this.ranking = fp.readLong(); // rAthena: how many are in the queue
+};
+PACKET.ZC.NOTIFY_ENTRY_QUEUE_APPLY.size = 30;
+
+// 0x8da
+PACKET.CZ.REQ_ENTRY_QUEUE_CANCEL = function PACKET_CZ_REQ_ENTRY_QUEUE_CANCEL() {
+	this.name = '';
+};
+PACKET.CZ.REQ_ENTRY_QUEUE_CANCEL.prototype.build = function () {
+	const pkt = new BinaryWriter(26);
+	pkt.writeShort(0x8da);
+	pkt.writeString(this.name.substring(0, NAME_LENGTH - 1), NAME_LENGTH);
+	return pkt;
+};
+
+// 0x8db
+PACKET.ZC.ACK_ENTRY_QUEUE_CANCEL = function PACKET_ZC_ACK_ENTRY_QUEUE_CANCEL(fp, end) {
+	this.result = fp.readUChar();
+	this.name = fp.readString(NAME_LENGTH);
+};
+PACKET.ZC.ACK_ENTRY_QUEUE_CANCEL.size = 27;
+
+// 0x8dc
+PACKET.ZC.NOTIFY_ENTRY_QUEUE_ADMISSION = function PACKET_ZC_NOTIFY_ENTRY_QUEUE_ADMISSION(fp, end) {
+	this.name = fp.readString(NAME_LENGTH);
+};
+PACKET.ZC.NOTIFY_ENTRY_QUEUE_ADMISSION.size = 26;
+
+// 0x8de
+PACKET.ZC.REPLY_ACK_ENTRY_QUEUE_ADMISSION = function PACKET_ZC_REPLY_ACK_ENTRY_QUEUE_ADMISSION(fp, end) {
+	this.result = fp.readUChar();
+	this.name = fp.readString(NAME_LENGTH);
+};
+PACKET.ZC.REPLY_ACK_ENTRY_QUEUE_ADMISSION.size = 27;
+
+// 0x8df
+PACKET.ZC.NOTIFY_LOBBY_ADMISSION = function PACKET_ZC_NOTIFY_LOBBY_ADMISSION(fp, end) {
+	this.name = fp.readString(NAME_LENGTH);
+	this.lobbyName = fp.readString(NAME_LENGTH);
+};
+PACKET.ZC.NOTIFY_LOBBY_ADMISSION.size = 50;
+
+// 0x8e0
+PACKET.CZ.REPLY_LOBBY_ADMISSION = function PACKET_CZ_REPLY_LOBBY_ADMISSION() {
+	this.result = 0; // 1 accept, 2 decline
+	this.name = '';
+	this.lobbyName = '';
+};
+PACKET.CZ.REPLY_LOBBY_ADMISSION.prototype.build = function () {
+	const pkt = new BinaryWriter(51);
+	pkt.writeShort(0x8e0);
+	pkt.writeUChar(this.result);
+	pkt.writeString(this.name.substring(0, NAME_LENGTH - 1), NAME_LENGTH);
+	pkt.writeString(this.lobbyName.substring(0, NAME_LENGTH - 1), NAME_LENGTH);
+	return pkt;
+};
+
+// 0x8e1
+PACKET.ZC.REPLY_ACK_LOBBY_ADMISSION = function PACKET_ZC_REPLY_ACK_LOBBY_ADMISSION(fp, end) {
+	this.result = fp.readUChar();
+	this.name = fp.readString(NAME_LENGTH);
+	this.lobbyName = fp.readString(NAME_LENGTH);
+};
+PACKET.ZC.REPLY_ACK_LOBBY_ADMISSION.size = 51;
+
+// 0x90a
+PACKET.CZ.REQ_ENTRY_QUEUE_RANKING = function PACKET_CZ_REQ_ENTRY_QUEUE_RANKING() {
+	this.name = '';
+};
+PACKET.CZ.REQ_ENTRY_QUEUE_RANKING.prototype.build = function () {
+	const pkt = new BinaryWriter(26);
+	pkt.writeShort(0x90a);
+	pkt.writeString(this.name.substring(0, NAME_LENGTH - 1), NAME_LENGTH);
+	return pkt;
+};
+
+// 0x90e
+PACKET.ZC.ENTRY_QUEUE_INIT = function PACKET_ZC_ENTRY_QUEUE_INIT(fp, end) {};
+PACKET.ZC.ENTRY_QUEUE_INIT.size = 2;
 
 // 0x906
 PACKET.ZC.EQUIPWIN_MICROSCOPE_V3 = function PACKET_ZC_EQUIPWIN_MICROSCOPEV3(fp, end) {
@@ -11169,6 +11443,55 @@ PACKET.ZC.NOTIFY_STANDENTRY9 = function PACKET_ZC_NOTIFY_STANDENTRY9(fp, end) {
 	this.name = fp.readString(end - fp.tell());
 };
 PACKET.ZC.NOTIFY_STANDENTRY9.size = -1;
+
+// 0x96d
+PACKET.ZC.MERGE_ITEM_OPEN = function PACKET_ZC_MERGE_ITEM_OPEN(fp, end) {
+	this.indexes = [];
+	while (fp.tell() < end) {
+		this.indexes.push(fp.readUShort());
+	}
+};
+PACKET.ZC.MERGE_ITEM_OPEN.size = -1;
+
+// 0x96e
+PACKET.CZ.REQ_MERGE_ITEM = function PACKET_CZ_REQ_MERGE_ITEM() {
+	this.indexes = [];
+};
+PACKET.CZ.REQ_MERGE_ITEM.prototype.build = function () {
+	const size = 4 + this.indexes.length * 2;
+	const pkt_buf = new BinaryWriter(size);
+
+	pkt_buf.writeShort(0x96e);
+	pkt_buf.writeShort(size);
+	for (let i = 0; i < this.indexes.length; ++i) {
+		pkt_buf.writeUShort(this.indexes[i]);
+	}
+	return pkt_buf;
+};
+
+// 0x96f
+PACKET.ZC.ACK_MERGE_ITEM = function PACKET_ZC_ACK_MERGE_ITEM(fp, end) {
+	// 3 bytes, the result alone, in the clients of 2012-02-14 to 02-20
+	if (end - fp.tell() < 5) {
+		this.index = 0;
+		this.count = 0;
+		this.result = fp.readUChar();
+		return;
+	}
+	this.index = fp.readUShort();
+	this.count = fp.readUShort();
+	this.result = fp.readUChar();
+};
+PACKET.ZC.ACK_MERGE_ITEM.size = 7;
+
+// 0x974
+PACKET.CZ.CANCEL_MERGE_ITEM = function PACKET_CZ_CANCEL_MERGE_ITEM() {};
+PACKET.CZ.CANCEL_MERGE_ITEM.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(2);
+
+	pkt_buf.writeShort(0x974);
+	return pkt_buf;
+};
 
 // 0x977
 PACKET.ZC.NOTIFY_MONSTER_HP = function PACKET_ZC_NOTIFY_MONSTER_HP(fp, end) {
@@ -11739,6 +12062,40 @@ PACKET.ZC.USE_SKILL2 = function PACKET_ZC_USE_SKILL2(fp, end) {
 	this.result = fp.readUChar();
 };
 PACKET.ZC.USE_SKILL2.size = 17;
+
+// 0x9da
+PACKET.ZC.ACK_GUILDSTORAGE_LOG = function PACKET_ZC_ACK_GUILDSTORAGE_LOG(fp, end) {
+	const ids4 = PACKETVER.value >= 20181121; // item and card ids: uint32 or uint16
+	const size = ids4 ? 93 : 83; // one entry
+	this.logs = [];
+	// The 2013-09-11 to 10-01 clients had a 2- and a 10-byte packet here
+	if (end - fp.tell() < 4) {
+		this.result = -1;
+		return;
+	}
+	this.result = fp.readUShort();
+	const count = fp.readUShort();
+	for (let i = 0; i < count && end - fp.tell() >= size; ++i) {
+		const log = {};
+		log.id = fp.readULong();
+		log.ITID = ids4 ? fp.readULong() : fp.readUShort();
+		log.count = fp.readLong();
+		log.action = fp.readUChar(); // 1: put in, 0: taken out
+		log.RefiningLevel = fp.readLong();
+		fp.seek(8, SEEK_CUR); // unique id
+		log.IsIdentified = fp.readUChar();
+		log.type = fp.readUShort();
+		log.slot = {};
+		for (let j = 1; j <= 4; ++j) {
+			log.slot['card' + j] = ids4 ? fp.readULong() : fp.readUShort();
+		}
+		log.name = fp.readString(24);
+		log.time = fp.readString(24);
+		log.attribute = fp.readUChar(); // broken
+		this.logs.push(log);
+	}
+};
+PACKET.ZC.ACK_GUILDSTORAGE_LOG.size = -1;
 
 // 0x9db
 PACKET.ZC.NOTIFY_MOVEENTRY10 = function PACKET_ZC_NOTIFY_MOVEENTRY10(fp, end) {
@@ -12393,6 +12750,12 @@ PACKET.CZ.REQ_DELETE_RODEX.prototype.build = function () {
 	pkt_buf.writeULong(0); // TODO check or convert to 8 bytes (UINT64)
 	return pkt_buf;
 };
+
+// 0xa02
+PACKET.ZC.DRESSROOM_OPEN = function PACKET_ZC_DRESSROOM_OPEN(fp, end) {
+	this.view = fp.readUShort(); // rAthena sends 0; the client ignores it
+};
+PACKET.ZC.DRESSROOM_OPEN.size = 4;
 
 // 0xa03
 PACKET.CZ.REQ_CANCEL_WRITE_RODEX = function PACKET_CZ_REQ_CANCEL_WRITE_RODEX() {};
@@ -13101,6 +13464,14 @@ PACKET.ZC.CART_EQUIPMENT_ITEMLIST5 = function PACKET_ZC_CART_EQUIPMENT_ITEMLIST5
 };
 PACKET.ZC.CART_EQUIPMENT_ITEMLIST5.size = -1;
 
+// 0xa0e
+PACKET.ZC.BATTLEFIELD_NOTIFY_HP2 = function PACKET_ZC_BATTLEFIELD_NOTIFY_HP2(fp, end) {
+	this.accountID = fp.readULong();
+	this.hp = fp.readLong();
+	this.maxHp = fp.readLong();
+};
+PACKET.ZC.BATTLEFIELD_NOTIFY_HP2.size = 14;
+
 // 0xa10
 PACKET.ZC.STORE_EQUIPMENT_ITEMLIST5 = function PACKET_ZC_STORE_EQUIPMENT_ITEMLIST5(fp, end) {
 	const option = new Struct('short index', 'short value', 'char param');
@@ -13167,8 +13538,8 @@ PACKET.ZC.ALL_ACH_LIST = function PACKET_ZC_ALL_ACH_LIST(fp, end) {
 		achievement.ach_id = fp.readLong();
 		achievement.completed = fp.readUChar();
 		for (let j = 0; j < 10; j++) {
-			const objective_id = fp.readLong();
-			if (objective_id > 0) achievement.objective.push(objective_id);
+			// each objective keeps its place: a zero is one not started yet
+			achievement.objective.push(fp.readLong());
 		}
 		achievement.completed_at = fp.readLong();
 		achievement.reward = fp.readUChar();
@@ -13188,8 +13559,8 @@ PACKET.ZC.ACH_UPDATE = function PACKET_ZC_ACH_UPDATE(fp, end) {
 	achievement.ach_id = fp.readLong();
 	achievement.completed = fp.readUChar();
 	for (let j = 0; j < 10; j++) {
-		const objective_id = fp.readLong();
-		if (objective_id > 0) achievement.objective.push(objective_id);
+		// each objective keeps its place: a zero is one not started yet
+		achievement.objective.push(fp.readLong());
 	}
 	achievement.completed_at = fp.readLong();
 	achievement.reward = fp.readUChar();
@@ -13374,7 +13745,7 @@ PACKET.ZC.SKILL_SCALE = function PACKET_ZC_SKILL_SCALE(fp, end) {
 	this.level = fp.readShort();
 	this.xPos = fp.readShort();
 	this.yPos = fp.readShort();
-	this.startTime = fp.readULong();
+	this.duration = fp.readULong(); // ms the warning stays (the cast time)
 };
 PACKET.ZC.SKILL_SCALE.size = 18;
 
@@ -13414,6 +13785,48 @@ PACKET.ZC.GROUP_LIST2 = function PACKET_ZC_GROUP_LIST2(fp, end) {
 	})();
 };
 PACKET.ZC.GROUP_LIST2.size = -1;
+
+// 0xa46 (0xafc from 2018-05-16, with the body style)
+PACKET.CZ.REQ_STYLE_CHANGE = function PACKET_CZ_REQ_STYLE_CHANGE() {
+	this.HeadPalette = 0;
+	this.HeadStyle = 0;
+	this.BodyPalette = 0;
+	this.TopAccessory = 0;
+	this.MidAccessory = 0;
+	this.BottomAccessory = 0;
+	this.BodyStyle = 0;
+};
+PACKET.CZ.REQ_STYLE_CHANGE.prototype.build = function () {
+	const withBody = PACKETVER.value >= 20180516;
+	const pkt_buf = new BinaryWriter(withBody ? 16 : 14);
+
+	pkt_buf.writeShort(withBody ? 0xafc : 0xa46);
+	pkt_buf.writeShort(this.HeadPalette);
+	pkt_buf.writeShort(this.HeadStyle);
+	pkt_buf.writeShort(this.BodyPalette);
+	pkt_buf.writeShort(this.TopAccessory);
+	pkt_buf.writeShort(this.MidAccessory);
+	pkt_buf.writeShort(this.BottomAccessory);
+	if (withBody) {
+		pkt_buf.writeShort(this.BodyStyle);
+	}
+	return pkt_buf;
+};
+
+// 0xa47
+PACKET.ZC.STYLE_CHANGE_RES = function PACKET_ZC_STYLE_CHANGE_RES(fp, end) {
+	this.flag = fp.readUChar();
+};
+PACKET.ZC.STYLE_CHANGE_RES.size = 3;
+
+// 0xa48
+PACKET.CZ.REQ_STYLE_CLOSE = function PACKET_CZ_REQ_STYLE_CLOSE() {};
+PACKET.CZ.REQ_STYLE_CLOSE.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(2);
+
+	pkt_buf.writeShort(0xa48);
+	return pkt_buf;
+};
 
 // 0xa49
 PACKET.CZ.PRIVATE_AIRSHIP_REQUEST = function PACKET_CZ_PRIVATE_AIRSHIP_REQUEST() {
@@ -13997,10 +14410,16 @@ PACKET.HC.NOTIFY_ZONESVR2 = function PACKET_HC_NOTIFY_ZONESVR2(fp, end) {
 	if (PACKETVER.value >= 20170315) {
 		this.serverAddress = fp.readBinaryString(128);
 		if (this.serverAddress && this.serverAddress.includes(':')) {
-			[this.addr.ip, this.addr.port] = this.serverAddress.split(':');
-			this.addr.ip =
-				this.addr.ip.split('.').reduceRight((ip, octet, i) => ip + (parseInt(octet, 10) << (8 * i)), 0) >>> 0;
-			this.addr.port = parseInt(this.addr.port, 10);
+			const [host, portStr] = this.serverAddress.split(':');
+			const trimmedHost = host.trim();
+			if (/^\d+\.\d+\.\d+\.\d+$/.test(trimmedHost)) {
+				this.addr.ip =
+					trimmedHost.split('.').reduceRight((ip, octet, i) => ip + (parseInt(octet, 10) << (8 * i)), 0) >>>
+					0;
+			} else {
+				this.addr.ip = trimmedHost;
+			}
+			this.addr.port = parseInt(portStr, 10);
 		}
 	}
 };
@@ -14018,10 +14437,16 @@ PACKET.ZC.NPCACK_SERVERMOVE2 = function PACKET_ZC_NPCACK_SERVERMOVE2(fp, end) {
 	if (PACKETVER.value >= 20170315) {
 		this.serverAddress = fp.readBinaryString(128);
 		if (this.serverAddress && this.serverAddress.includes(':')) {
-			[this.addr.ip, this.addr.port] = this.serverAddress.split(':');
-			this.addr.ip =
-				this.addr.ip.split('.').reduceRight((ip, octet, i) => ip + (parseInt(octet, 10) << (8 * i)), 0) >>> 0;
-			this.addr.port = parseInt(this.addr.port, 10);
+			const [host, portStr] = this.serverAddress.split(':');
+			const trimmedHost = host.trim();
+			if (/^\d+\.\d+\.\d+\.\d+$/.test(trimmedHost)) {
+				this.addr.ip =
+					trimmedHost.split('.').reduceRight((ip, octet, i) => ip + (parseInt(octet, 10) << (8 * i)), 0) >>>
+					0;
+			} else {
+				this.addr.ip = trimmedHost;
+			}
+			this.addr.port = parseInt(portStr, 10);
 		}
 	}
 };
@@ -14208,6 +14633,63 @@ PACKET.ZC.ACK_REQNAME_BYGID2 = function PACKET_ZC_ACK_REQNAME_BYGID2(fp, end) {
 	this.CName = fp.readString(NAME_LENGTH);
 };
 PACKET.ZC.ACK_REQNAME_BYGID2.size = 32;
+
+// 0xae6
+PACKET.CZ.PARTY_REQ_MASTER_TO_JOIN = function PACKET_CZ_PARTY_REQ_MASTER_TO_JOIN() {
+	this.CID = 0; // the party leader
+	this.AID = 0;
+};
+PACKET.CZ.PARTY_REQ_MASTER_TO_JOIN.prototype.build = function () {
+	const pkt = new BinaryWriter(10);
+	pkt.writeShort(0xae6);
+	pkt.writeULong(this.CID);
+	pkt.writeULong(this.AID);
+	return pkt;
+};
+
+// 0xae7
+PACKET.ZC.PARTY_REQ_MASTER_TO_JOIN = function PACKET_ZC_PARTY_REQ_MASTER_TO_JOIN(fp, end) {
+	// Clients before 2019-12-04 had shorter layouts (30 and 34 bytes); skip them
+	if (end - fp.tell() < 36) {
+		this.legacy = true;
+		return;
+	}
+	this.CID = fp.readULong(); // who asks to join
+	this.AID = fp.readULong();
+	this.name = fp.readString(NAME_LENGTH);
+	this.level = fp.readUShort();
+	this.job = fp.readUShort();
+};
+PACKET.ZC.PARTY_REQ_MASTER_TO_JOIN.size = 38;
+
+// 0xaf8
+PACKET.CZ.PARTY_REQ_ACK_MASTER_TO_JOIN = function PACKET_CZ_PARTY_REQ_ACK_MASTER_TO_JOIN() {
+	this.CID = 0; // who asked to join
+	this.AID = 0;
+	this.accept = 0;
+};
+PACKET.CZ.PARTY_REQ_ACK_MASTER_TO_JOIN.prototype.build = function () {
+	const pkt = new BinaryWriter(11);
+	pkt.writeShort(0xaf8);
+	pkt.writeULong(this.CID);
+	pkt.writeULong(this.AID);
+	pkt.writeUChar(this.accept);
+	return pkt;
+};
+
+// 0xafa
+PACKET.ZC.PARTY_JOIN_REQ_ACK_FROM_MASTER = function PACKET_ZC_PARTY_JOIN_REQ_ACK_FROM_MASTER(fp, end) {
+	// Clients before 2019-12-04 had a 54-byte layout; skip it
+	if (end - fp.tell() < 56) {
+		this.legacy = true;
+		return;
+	}
+	this.playerName = fp.readString(NAME_LENGTH); // the party leader
+	this.partyName = fp.readString(NAME_LENGTH);
+	this.AID = fp.readULong(); // the party leader
+	this.result = fp.readULong();
+};
+PACKET.ZC.PARTY_JOIN_REQ_ACK_FROM_MASTER.size = 58;
 
 // 0xafb
 PACKET.ZC.AUTOSPELLLIST2 = function PACKET_ZC_AUTOSPELLLIST2(fp, end) {
@@ -15489,6 +15971,24 @@ PACKET.ZC.HO_PAR_CHANGE2 = function PACKET_ZC_HO_PAR_CHANGE2(fp, end) {
 };
 PACKET.ZC.HO_PAR_CHANGE2.size = 10;
 
+// 0xbaf
+PACKET.CZ.USE_PACKAGEITEM = function PACKET_CZ_USE_PACKAGEITEM() {
+	this.index = 0;
+	this.AID = 0;
+	this.itemID = 0; // the box
+	this.BoxIndex = 0; // the tab chosen
+};
+PACKET.CZ.USE_PACKAGEITEM.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(16);
+
+	pkt_buf.writeShort(0xbaf);
+	pkt_buf.writeUShort(this.index);
+	pkt_buf.writeULong(this.AID);
+	pkt_buf.writeULong(this.itemID);
+	pkt_buf.writeULong(this.BoxIndex);
+	return pkt_buf;
+};
+
 /**
  * GM COMMANDS
  */
@@ -15982,6 +16482,389 @@ PACKET.CZ.SELECTCART.prototype.build = function () {
 	pkt_buf.writeUChar(this.type);
 	return pkt_buf;
 };
+
+// 0x0c26 - CA_LOGIN_OTP (ROLA Stage 1 OTP login)
+PACKET.CA.LOGIN_OTP = function PACKET_CA_LOGIN_OTP() {
+	this.game_code = '\x00\x00\x00\x00';
+	this.ID = '';
+	this.Passwd = '';
+	this.flag = '\x00\x00\x00\x00\x00';
+};
+PACKET.CA.LOGIN_OTP.prototype.build = function () {
+	const pkt_len = 2 + 4 + 51 + 32 + 5;
+	const pkt_buf = new BinaryWriter(pkt_len);
+
+	pkt_buf.writeShort(0x0c26);
+	pkt_buf.writeBinaryString(this.game_code, 4);
+	pkt_buf.writeString(this.ID, 51);
+	pkt_buf.writeBinaryString(this.Passwd, 32);
+	pkt_buf.writeBinaryString(this.flag, 5);
+	return pkt_buf;
+};
+
+// 0x0ae3 - AC_OTP_TOKEN (ROLA OTP challenge & login token)
+PACKET.AC.OTP_TOKEN = function PACKET_AC_OTP_TOKEN(fp, end) {
+	this.login_type = fp.readLong();
+	this.flag = fp.readBinaryString(20);
+	const remaining = Math.max(0, end - fp.tell());
+	this.login_token = remaining > 0 ? fp.readBinaryString(remaining) : '';
+};
+PACKET.AC.OTP_TOKEN.size = -1;
+
+// 0x0c23 - CA_OTP_AUTH (ROLA 6-digit TOTP code)
+PACKET.CA.OTP_AUTH = function PACKET_CA_OTP_AUTH() {
+	this.otp = '';
+	this.padding = 0;
+};
+PACKET.CA.OTP_AUTH.prototype.build = function () {
+	const pkt_len = 2 + 6 + 1;
+	const pkt_buf = new BinaryWriter(pkt_len);
+
+	pkt_buf.writeShort(0x0c23);
+	pkt_buf.writeBinaryString(this.otp, 6);
+	pkt_buf.writeUChar(this.padding);
+	return pkt_buf;
+};
+
+// 0x0c32 - AC_ACCEPT_LOGIN4 (ROLA account info + hostname-based server list)
+PACKET.AC.ACCEPT_LOGIN4 = function PACKET_AC_ACCEPT_LOGIN4(fp, end) {
+	this.AuthCode = fp.readLong();
+	this.AID = fp.readULong();
+	this.userLevel = fp.readULong();
+	this.lastLoginIP = fp.readULong();
+	this.lastLoginTime = fp.readBinaryString(26);
+	this.Sex = fp.readUChar();
+	this.webAuthToken = fp.readBinaryString(17);
+
+	const count = Math.floor((end - fp.tell()) / 165);
+	this.ServerList = new Array(count);
+
+	for (let i = 0; i < count; i++) {
+		const rawIp = fp.readULong();
+		const rawPort = fp.readUShort();
+		const name = fp.readString(20);
+		const usercount = fp.readUShort();
+		const state = fp.readUShort();
+		const property = fp.readUShort();
+		const ip_port = fp.readBinaryString(128);
+		const entryUnknown = fp.readBinaryString(5);
+
+		let ip = rawIp;
+		let port = rawPort;
+		if (ip_port && ip_port.includes(':')) {
+			const [host, portStr] = ip_port.split(':');
+			const trimmedHost = host.trim();
+			const parsedPort = parseInt(portStr.replace(/\D/g, ''), 10);
+			if (trimmedHost) {
+				ip = trimmedHost;
+			}
+			if (!isNaN(parsedPort)) {
+				port = parsedPort;
+			}
+		}
+
+		this.ServerList[i] = {
+			ip,
+			port,
+			name,
+			usercount,
+			state,
+			property,
+			ip_port,
+			unknown: entryUnknown
+		};
+	}
+};
+PACKET.AC.ACCEPT_LOGIN4.size = -1;
+
+// 0x0c05
+PACKET.HC.ACCEPT_ENTER_NEO_UNION_HEADER2 = function PACKET_HC_ACCEPT_ENTER_NEO_UNION_HEADER2(fp, end) {
+	this.PacketLength = fp.readUShort();
+	this.TotalSlotNum = fp.readUChar();
+	this.PremiumStartSlot = fp.readUChar();
+	this.PremiumEndSlot = fp.readUChar();
+	this.dummy1_beginbilling = fp.readChar();
+	this.code = fp.readChar();
+	this.extra = fp.readUChar();
+	fp.seek(20, SEEK_CUR);
+};
+PACKET.HC.ACCEPT_ENTER_NEO_UNION_HEADER2.size = 30;
+
+// 0x0bc9 - ZC_CONFIG_INFO_ALL (ROLA player settings on map enter)
+PACKET.ZC.CONFIG_INFO_ALL = function PACKET_ZC_CONFIG_INFO_ALL(fp, end) {
+	this.open_equip = fp.readUChar();
+	this.call_deny = fp.readUChar();
+	this.pet_autofeed = fp.readUChar();
+	this.homun_autofeed = fp.readUChar();
+	this.costume = fp.readULong();
+};
+PACKET.ZC.CONFIG_INFO_ALL.size = 10;
+
+// 0xbf3: the completion of quests the adventure guide shows (CRenewQuestMgr::SendQuestStatusRequest)
+PACKET.CZ.QUEST_STATUS_REQ = function PACKET_CZ_QUEST_STATUS_REQ() {
+	this.questIds = [];
+};
+PACKET.CZ.QUEST_STATUS_REQ.prototype.build = function () {
+	const pkt_len = 4 + this.questIds.length * 4;
+	const pkt = new BinaryWriter(pkt_len);
+	pkt.writeShort(0xbf3);
+	pkt.writeShort(pkt_len);
+	for (const id of this.questIds) {
+		pkt.writeULong(id);
+	}
+	return pkt;
+};
+
+// 0xbf4: {questId, state} each, 1 being completed (CGameMode::ReceiveQuestStates)
+PACKET.ZC.QUEST_STATUS_LIST = function PACKET_ZC_QUEST_STATUS_LIST(fp, end) {
+	this.states = [];
+	while (end - fp.tell() >= 5) {
+		this.states.push({ questId: fp.readULong(), state: fp.readUChar() });
+	}
+};
+PACKET.ZC.QUEST_STATUS_LIST.size = -1;
+
+// 0x0a77 - CZ_VIEW_CAMERAINFO: /viewpointvalue (action 1) or /setcamera (action 0, the view to set)
+PACKET.CZ.VIEW_CAMERAINFO = function PACKET_CZ_VIEW_CAMERAINFO() {
+	this.action = 0;
+	this.range = 0;
+	this.rotation = 0;
+	this.latitude = 0;
+};
+PACKET.CZ.VIEW_CAMERAINFO.prototype.build = function () {
+	const pkt_len = 2 + 1 + 4 * 3;
+	const pkt_buf = new BinaryWriter(pkt_len);
+
+	pkt_buf.writeShort(0xa77);
+	pkt_buf.writeUChar(this.action);
+	pkt_buf.writeFloat(this.range);
+	pkt_buf.writeFloat(this.rotation);
+	pkt_buf.writeFloat(this.latitude);
+	return pkt_buf;
+};
+
+// 0x0a78 - ZC_VIEW_CAMERAINFO: action 1 toggles the camera info window, 0 sets the camera
+PACKET.ZC.VIEW_CAMERAINFO = function PACKET_ZC_VIEW_CAMERAINFO(fp) {
+	this.action = fp.readUChar();
+	this.range = fp.readFloat();
+	this.rotation = fp.readFloat();
+	this.latitude = fp.readFloat();
+};
+PACKET.ZC.VIEW_CAMERAINFO.size = 15;
+
+/*
+ * Rune tablet (UIRuneSystemWnd, clients from 2023-08-02; rewards from 2024-10-16)
+ */
+
+// 0x0bcb - CZ_RUNE_REQ_TAG_INFO: the activated runes and sets of a tag (episode)
+PACKET.CZ.RUNE_REQ_TAG_INFO = function PACKET_CZ_RUNE_REQ_TAG_INFO() {
+	this.tagId = 0;
+};
+PACKET.CZ.RUNE_REQ_TAG_INFO.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(4);
+	pkt_buf.writeShort(0xbcb);
+	pkt_buf.writeUShort(this.tagId);
+	return pkt_buf;
+};
+
+/**
+ * The tag and rune of 0x0bce, 0x0bd0, 0x0bd2 and 0x0bd6 (RuneItemPacket, RuneSetEquipPacket)
+ *
+ * @param {number} id - packet id
+ * @param {string} name
+ * @return {function}
+ */
+function runeRequest(id, name) {
+	const Packet = function () {
+		this.tagId = 0;
+		this.runeId = 0;
+	};
+	Object.defineProperty(Packet, 'name', { value: name });
+	Packet.prototype.build = function () {
+		const pkt_buf = new BinaryWriter(8);
+		pkt_buf.writeShort(id);
+		pkt_buf.writeUShort(this.tagId);
+		pkt_buf.writeULong(this.runeId);
+		return pkt_buf;
+	};
+	return Packet;
+}
+
+// 0x0bce - CZ_RUNE_REQ_ACTIVATE
+PACKET.CZ.RUNE_REQ_ACTIVATE = runeRequest(0xbce, 'PACKET_CZ_RUNE_REQ_ACTIVATE');
+// 0x0bd0 - CZ_RUNESET_REQ_ACTIVATE
+PACKET.CZ.RUNESET_REQ_ACTIVATE = runeRequest(0xbd0, 'PACKET_CZ_RUNESET_REQ_ACTIVATE');
+// 0x0bd2 - CZ_RUNESET_REQ_UPGRADE
+PACKET.CZ.RUNESET_REQ_UPGRADE = runeRequest(0xbd2, 'PACKET_CZ_RUNESET_REQ_UPGRADE');
+// 0x0bd6 - CZ_RUNESET_REQ_EQUIP: rune 0 takes the equipped set off
+PACKET.CZ.RUNESET_REQ_EQUIP = runeRequest(0xbd6, 'PACKET_CZ_RUNESET_REQ_EQUIP');
+
+// 0x0bd8 - CZ_RUNE_REQ_DECOMPOSE: an inventory item, mode 1 or 2 (RuneDecomRequestPacket)
+PACKET.CZ.RUNE_REQ_DECOMPOSE = function PACKET_CZ_RUNE_REQ_DECOMPOSE() {
+	this.itemId = 0;
+	this.index = 0;
+	this.type = 0;
+};
+PACKET.CZ.RUNE_REQ_DECOMPOSE.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(14);
+	pkt_buf.writeShort(0xbd8);
+	pkt_buf.writeULong(this.itemId);
+	pkt_buf.writeULong(this.index);
+	pkt_buf.writeULong(this.type);
+	return pkt_buf;
+};
+
+// 0x0be0 - CZ_RUNE_UI_OPEN: 1 from the window's constructor, 0 when it closes
+PACKET.CZ.RUNE_UI_OPEN = function PACKET_CZ_RUNE_UI_OPEN() {
+	this.open = 0;
+};
+PACKET.CZ.RUNE_UI_OPEN.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(3);
+	pkt_buf.writeShort(0xbe0);
+	pkt_buf.writeUChar(this.open);
+	return pkt_buf;
+};
+
+// 0x0c16 - CZ_RUNESET_REQ_REWARD: a set's collection reward, step 1..7 (RuneSelectPacket)
+PACKET.CZ.RUNESET_REQ_REWARD = function PACKET_CZ_RUNESET_REQ_REWARD() {
+	this.tagId = 0;
+	this.runeId = 0;
+	this.step = 0;
+};
+PACKET.CZ.RUNESET_REQ_REWARD.prototype.build = function () {
+	const pkt_buf = new BinaryWriter(9);
+	pkt_buf.writeShort(0xc16);
+	pkt_buf.writeUShort(this.tagId);
+	pkt_buf.writeULong(this.runeId);
+	pkt_buf.writeUChar(this.step);
+	return pkt_buf;
+};
+
+/**
+ * The list header the client reads (RuneListPacket): a byte, the tag, the
+ * count; the count is taken from the length when the two disagree
+ *
+ * @param {object} fp
+ * @param {number} end
+ * @param {number} entrySize
+ * @param {function} readEntry
+ * @return {{tagId: number, list: Array}}
+ */
+function readRuneList(fp, end, entrySize, readEntry) {
+	fp.readUChar();
+	const tagId = fp.readUShort();
+	let count = fp.readUShort();
+	const room = Math.max(0, Math.floor((end - fp.tell()) / entrySize));
+	if (count * entrySize !== end - fp.tell()) {
+		count = room;
+	}
+	count = Math.min(count, room);
+	const list = [];
+	for (let i = 0; i < count; i++) {
+		list.push(readEntry());
+	}
+	return { tagId, list };
+}
+
+// 0x0bcc - ZC_RUNE_ACTIVATION_LIST: the activated runes of a tag
+PACKET.ZC.RUNE_ACTIVATION_LIST = function PACKET_ZC_RUNE_ACTIVATION_LIST(fp, end) {
+	const { tagId, list } = readRuneList(fp, end, 4, () => fp.readULong());
+	this.tagId = tagId;
+	this.ids = list;
+};
+PACKET.ZC.RUNE_ACTIVATION_LIST.size = -1;
+
+// 0x0bcd - ZC_RUNESET_GRADE_LIST: the activated sets of a tag with their upgrade
+PACKET.ZC.RUNESET_GRADE_LIST = function PACKET_ZC_RUNESET_GRADE_LIST(fp, end) {
+	const { tagId, list } = readRuneList(fp, end, 8, () => ({
+		id: fp.readULong(),
+		grade: fp.readUShort(),
+		gradeLevel: fp.readUShort()
+	}));
+	this.tagId = tagId;
+	this.sets = list;
+};
+PACKET.ZC.RUNESET_GRADE_LIST.size = -1;
+
+// 0x0c15 - ZC_RUNESET_REWARD_STEPS: the last collection reward claimed of each set
+PACKET.ZC.RUNESET_REWARD_STEPS = function PACKET_ZC_RUNESET_REWARD_STEPS(fp, end) {
+	const { tagId, list } = readRuneList(fp, end, 5, () => ({ id: fp.readULong(), step: fp.readUChar() }));
+	this.tagId = tagId;
+	this.steps = list;
+};
+PACKET.ZC.RUNESET_REWARD_STEPS.size = -1;
+
+/**
+ * PACKET_ZC_RUNE_RESULT: result, tag, rune and, 13 bytes long, two more
+ * values (a set's grade and grade level, or the equipped set's grade and
+ * active rune count)
+ *
+ * @param {number} size
+ * @param {string} name
+ * @return {function}
+ */
+function runeResult(size, name) {
+	const Packet = function (fp) {
+		this.result = fp.readUChar();
+		this.tagId = fp.readUShort();
+		this.runeId = fp.readULong();
+		if (size === 13) {
+			this.grade = fp.readUShort();
+			this.gradeLevel = fp.readUShort();
+		}
+	};
+	Packet.size = size;
+	Object.defineProperty(Packet, 'name', { value: name });
+	return Packet;
+}
+
+// 0x0bcf - ZC_RUNE_ACTIVATE_RESULT
+PACKET.ZC.RUNE_ACTIVATE_RESULT = runeResult(9, 'PACKET_ZC_RUNE_ACTIVATE_RESULT');
+// 0x0bd1 - ZC_RUNESET_ACTIVATE_RESULT
+PACKET.ZC.RUNESET_ACTIVATE_RESULT = runeResult(13, 'PACKET_ZC_RUNESET_ACTIVATE_RESULT');
+// 0x0bd3 - ZC_RUNESET_UPGRADE_RESULT
+PACKET.ZC.RUNESET_UPGRADE_RESULT = runeResult(13, 'PACKET_ZC_RUNESET_UPGRADE_RESULT');
+// 0x0bd5 - ZC_RUNESET_CURRENT: the equipped set
+PACKET.ZC.RUNESET_CURRENT = runeResult(9, 'PACKET_ZC_RUNESET_CURRENT');
+// 0x0bd7 - ZC_RUNESET_EQUIP_RESULT
+PACKET.ZC.RUNESET_EQUIP_RESULT = runeResult(9, 'PACKET_ZC_RUNESET_EQUIP_RESULT');
+// 0x0bf2 - ZC_RUNESET_CURRENT_WITH_GRADE: the equipped set, its grade and active rune count
+PACKET.ZC.RUNESET_CURRENT_WITH_GRADE = runeResult(13, 'PACKET_ZC_RUNESET_CURRENT_WITH_GRADE');
+
+// 0x0bd9 - ZC_RUNE_DECOMPOSE_RESULT: eight items, their counts, the result (RuneDecomResultPacket)
+PACKET.ZC.RUNE_DECOMPOSE_RESULT = function PACKET_ZC_RUNE_DECOMPOSE_RESULT(fp) {
+	this.itemIds = [];
+	this.counts = [];
+	for (let i = 0; i < 8; i++) {
+		this.itemIds.push(fp.readULong());
+	}
+	for (let i = 0; i < 8; i++) {
+		this.counts.push(fp.readShort());
+	}
+	this.result = fp.readUChar();
+};
+PACKET.ZC.RUNE_DECOMPOSE_RESULT.size = 51;
+
+// 0x0bdf - ZC_RUNE_UI_TOGGLE: open (1) or close (0) the window
+PACKET.ZC.RUNE_UI_TOGGLE = function PACKET_ZC_RUNE_UI_TOGGLE(fp) {
+	this.open = fp.readUChar();
+};
+PACKET.ZC.RUNE_UI_TOGGLE.size = 3;
+
+// 0x0be1 - ZC_RUNE_UI_OPEN_REQUEST: the server asks the client to open (1) or close (0) it
+PACKET.ZC.RUNE_UI_OPEN_REQUEST = function PACKET_ZC_RUNE_UI_OPEN_REQUEST(fp) {
+	this.open = fp.readUChar();
+};
+PACKET.ZC.RUNE_UI_OPEN_REQUEST.size = 3;
+
+// 0x0c17 - ZC_RUNESET_REWARD_RESULT: result, tag, set, the step now claimed
+PACKET.ZC.RUNESET_REWARD_RESULT = function PACKET_ZC_RUNESET_REWARD_RESULT(fp) {
+	this.result = fp.readUChar();
+	this.tagId = fp.readUShort();
+	this.runeId = fp.readULong();
+	this.step = fp.readUChar();
+};
+PACKET.ZC.RUNESET_REWARD_RESULT.size = 10;
 
 /**
  * Export

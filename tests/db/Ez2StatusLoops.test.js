@@ -136,7 +136,16 @@ describe('ground units that loop an EZ2 effect', () => {
 			},
 			EntityManager: { add: e => (entities[e.GID] = e), get: id => entities[id] },
 			Altitude: { getCellHeight: () => 2 },
-			Renderer: { tick: 0 }
+			Renderer: { tick: 0 },
+			// SkillObjects.js: units 300 and 301 have no client case or class (SkillObjects.test.js covers those)
+			drawsSkillObject: () => false,
+			drawsSkillUnit: () => true,
+			noteSkillUnit: () => {},
+			forgetSongGlows: () => {},
+			onSkillStandEntry: () => false,
+			onSkillObjectRemove: () => {},
+			actorFor: () => null,
+			bindRagEffects: () => {}
 		});
 		vm.runInContext(source, context);
 		const spammed = [];
@@ -181,7 +190,7 @@ describe('ground units that loop an EZ2 effect', () => {
 	it('plays the end rows before the unit is removed', () => {
 		const entity = read('Engine/MapEngine/Entity.js');
 		expect(entity).toMatch(
-			/function onSkillDisapear\(pkt\) \{\n\tEffectManager\.spamSkillZoneEnd\(pkt\.AID\);\n\tEffectManager\.remove\(null, pkt\.AID\);/
+			/function onSkillDisapear\(pkt\) \{\n\tEffectManager\.spamSkillZoneEnd\(pkt\.AID\);\n\tEffectManager\.releaseClientEffects\(pkt\.AID\);\n\tEffectManager\.remove\(null, pkt\.AID\);/
 		);
 	});
 });

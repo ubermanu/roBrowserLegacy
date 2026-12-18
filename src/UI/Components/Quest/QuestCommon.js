@@ -111,7 +111,7 @@ export function createQuest(config) {
 
 			const activeList = root.querySelector('#active-quest-list');
 			if (activeList) {
-				activeList.style.display = '';
+				activeList.style.display = 'block';
 			}
 
 			const toggleBtn = root.querySelector('.toggle-quest-list');
@@ -131,7 +131,7 @@ export function createQuest(config) {
 
 			const activeList = root.querySelector('#active-quest-list');
 			if (activeList) {
-				activeList.style.display = '';
+				activeList.style.display = 'block';
 			}
 
 			this.draggable('.titlebar');
@@ -183,7 +183,7 @@ export function createQuest(config) {
 				}
 			});
 
-			root.querySelector('#active-quest-list').style.display = '';
+			root.querySelector('#active-quest-list').style.display = 'block';
 			root.querySelector('#inactive-quest-list').style.display = 'none';
 			root.querySelector('#all-quest-list').style.display = 'none';
 
@@ -204,7 +204,7 @@ export function createQuest(config) {
 			if (renewLayout) {
 				const activeList = root.querySelector('#active-quest-list');
 				if (activeList) {
-					activeList.style.display = '';
+					activeList.style.display = 'block';
 				}
 				const inactiveList = root.querySelector('#inactive-quest-list');
 				if (inactiveList) {
@@ -612,19 +612,19 @@ export function createQuest(config) {
 			switch (_active_menu) {
 				case 'feature':
 					background_image = 'bg_quest2';
-					root.querySelector('#feature-quest-list').style.display = '';
+					root.querySelector('#feature-quest-list').style.display = 'block';
 					break;
 				case 'inactive':
 					background_image = 'bg_quest3';
-					root.querySelector('#inactive-quest-list').style.display = '';
+					root.querySelector('#inactive-quest-list').style.display = 'block';
 					break;
 				case 'cooldown':
 					background_image = 'bg_quest4';
-					root.querySelector('#cooldown-quest-list').style.display = '';
+					root.querySelector('#cooldown-quest-list').style.display = 'block';
 					break;
 				default:
 					background_image = 'bg_quest1';
-					root.querySelector('#active-quest-list').style.display = '';
+					root.querySelector('#active-quest-list').style.display = 'block';
 			}
 
 			Client.loadFile(`${DB.INTERFACE_PATH}renew_questui/${background_image}.bmp`, data => {
@@ -642,15 +642,15 @@ export function createQuest(config) {
 			switch (_active_menu) {
 				case 'inactive':
 					background_image = 'tab_que_02';
-					root.querySelector('#inactive-quest-list').style.display = '';
+					root.querySelector('#inactive-quest-list').style.display = 'block';
 					break;
 				case 'all':
 					background_image = 'tab_que_03';
-					root.querySelector('#all-quest-list').style.display = '';
+					root.querySelector('#all-quest-list').style.display = 'block';
 					break;
 				default:
 					background_image = 'tab_que_01';
-					root.querySelector('#active-quest-list').style.display = '';
+					root.querySelector('#active-quest-list').style.display = 'block';
 			}
 
 			Client.loadFile(`${DB.INTERFACE_PATH}basic_interface/${background_image}.bmp`, data => {
@@ -673,6 +673,17 @@ export function createQuest(config) {
 			return;
 		}
 
+		selectQuestRow(root, id, toggleEl);
+	}
+
+	/**
+	 * The quest View opens: the old row unmarked, this one marked
+	 *
+	 * @param {ShadowRoot} root
+	 * @param {number|string} id
+	 * @param {?HTMLElement} row
+	 */
+	function selectQuestRow(root, id, row) {
 		if (_index > -1) {
 			root.querySelectorAll(`.qid${_index}`).forEach(el => {
 				el.style.backgroundColor = 'white';
@@ -683,7 +694,9 @@ export function createQuest(config) {
 			}
 		}
 		_index = id;
-		toggleEl.style.backgroundColor = 'lightgray';
+		if (row) {
+			row.style.backgroundColor = 'lightgray';
+		}
 	}
 
 	function onClickQuestToggle(e) {
@@ -780,6 +793,52 @@ export function createQuest(config) {
 	function onClose() {
 		Quest.ui.hide();
 	}
+
+	/**
+	 * Open the window on one quest, as a quest link does
+	 * (CRenewQuestMgr::ShowQuestInfo): show the window, go to the tab that
+	 * lists the quest and show it. A quest in no list gets the client's
+	 * "Not found Quest Info" box.
+	 *
+	 * @param {number} questID
+	 */
+	Quest.showQuestInfo = function showQuestInfo(questID) {
+		const quest = _questList[questID];
+		if (!quest) {
+			UIManager.showMessageBox(`Not found Quest Info = ${questID}`, 'ok');
+			return;
+		}
+
+		Quest.ui.show();
+		Quest.focus();
+
+		const root = Quest.getRoot();
+		let menuId = quest.active == 1 ? 'active' : 'inactive';
+		if (renewLayout) {
+			// A quest goes into a tab when the lists are built: build them again,
+			// so a cooldown that has run out is where the tab below looks for it
+			refreshQuestUI();
+			if (quest.end_time > 0 && quest.end_time > Date.now() / 1000) {
+				menuId = 'cooldown';
+			}
+		}
+		const menuItem = root && root.querySelector(`#${menuId}`);
+		if (menuItem) {
+			onClickMenu({ currentTarget: menuItem });
+		}
+
+		if (renewLayout) {
+			_index = questID;
+		} else {
+			// the classic window's View opens the marked row: mark this one
+			selectQuestRow(root, questID, root?.querySelector(`#${menuId}-quest-list .qid${questID}`));
+		}
+		questHelper.clearQuestDesc();
+		questHelper.setQuestInfo(quest);
+		questHelper.prepare();
+		questHelper.append();
+		questHelper.ui.show();
+	};
 
 	/**
 	 * Export

@@ -28,6 +28,7 @@ import PartyFriends from 'UI/Components/PartyFriends/PartyFriends.js';
 import Guild from 'UI/Components/Guild/Guild.js';
 import Bank from 'UI/Components/Bank/Bank.js';
 import Escape from 'UI/Components/Escape/Escape.js';
+import HotkeyGuide from 'UI/Components/HotkeyGuide/HotkeyGuide.js';
 import WorldMap from 'UI/Components/WorldMap/WorldMap.js';
 import CheckAttendance from 'UI/Components/CheckAttendance/CheckAttendance.js';
 import ChatRoomCreate from 'UI/Components/ChatRoomCreate/ChatRoomCreate.js';
@@ -38,6 +39,10 @@ import SkillList from 'UI/Components/SkillList/SkillList.js';
 import Quest from 'UI/Components/Quest/Quest.js';
 import Achievement from 'UI/Components/Achievement/Achievement.js';
 import Reputation from 'UI/Components/Reputation/Reputation.js';
+import EntryQueue from 'UI/Components/EntryQueue/EntryQueue.js';
+import TipBox from 'UI/Components/TipBox/TipBox.js';
+import AdventurerAgency from 'UI/Components/AdventurerAgency/AdventurerAgency.js';
+import AdventureGuide from 'UI/Components/AdventureGuide/AdventureGuide.js';
 
 export function createBasicInfo(config) {
 	const {
@@ -115,6 +120,9 @@ export function createBasicInfo(config) {
 			case 'option':
 				Escape.ui.toggle();
 				break;
+			case 'shortcut':
+				HotkeyGuide.toggle();
+				break;
 			case 'party':
 				PartyFriends.toggle();
 				break;
@@ -151,6 +159,22 @@ export function createBasicInfo(config) {
 				break;
 			case 'repute':
 				Reputation.toggle();
+				break;
+			case 'battle':
+				if (PACKETVER.value >= 20111004) {
+					EntryQueue.toggle();
+				}
+				break;
+			case 'tipbox':
+				TipBox.toggle();
+				break;
+			case 'agency':
+				if (PACKETVER.value >= 20191204) {
+					AdventurerAgency.toggle();
+				}
+				break;
+			case 'adventureguide':
+				AdventureGuide.toggle();
 				break;
 		}
 	}
@@ -266,12 +290,25 @@ export function createBasicInfo(config) {
 			}
 		}
 
-		hideIds.forEach(id => {
+		// The Adventurer's Agency needs the party booking packets of 2019-12-04
+		const hidden = PACKETVER.value >= 20191204 ? hideIds : hideIds.concat('agency');
+		hidden.forEach(id => {
 			const el = root.querySelector(`#${id}`);
 			if (el) {
 				el.style.display = 'none';
 			}
 		});
+
+		// The client has the button when its data has a guide (CAdventureGuideMgr::Create)
+		const guideButton = root.querySelector('#adventureguide');
+		if (guideButton) {
+			guideButton.style.display = 'none';
+			AdventureGuide.hasGuide().then(found => {
+				if (found && !hidden.includes('adventureguide')) {
+					guideButton.style.display = '';
+				}
+			});
+		}
 	};
 
 	/**
@@ -390,7 +427,10 @@ export function createBasicInfo(config) {
 	 * @param {string} color bar color prefix
 	 */
 	function updateBar(root, type, val1, val2, color) {
-		const perc = Math.floor((val1 * 100) / val2);
+		// UIBasicInfoWnd::DrawExpanded prints the percent only when the maximum is above 0, and
+		// UIBarGraphPlayer(AP)::Paint then draws just the empty background (a 4th class below
+		// base level 200 has Max AP 0). Without this, 0 / 0 gave "NaN%" and kept the old fill.
+		const perc = val2 > 0 ? Math.floor((val1 * 100) / val2) : 0;
 
 		root.querySelectorAll(`.${type}_value`).forEach(el => {
 			el.textContent = val1;
@@ -399,7 +439,7 @@ export function createBasicInfo(config) {
 			el.textContent = val2;
 		});
 		root.querySelectorAll(`.${type}_perc`).forEach(el => {
-			el.textContent = `${perc}%`;
+			el.textContent = val2 > 0 ? `${perc}%` : '';
 		});
 
 		if (perc <= 0) {
@@ -521,8 +561,8 @@ export function createBasicInfo(config) {
 				if (!hasApBar) {
 					break;
 				}
-				const perc = Math.floor((val1 * 100) / val2);
-				updateBar(root, type, val1, val2, perc === 100 ? 'red' : 'blue');
+				// UIBarGraphPlayerAP::Paint: red only when AP is exactly full
+				updateBar(root, type, val1, val2, val2 > 0 && val1 === val2 ? 'red' : 'blue');
 				break;
 			}
 		}

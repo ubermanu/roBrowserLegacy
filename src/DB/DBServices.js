@@ -15,11 +15,18 @@ import * as legacyItemRows from 'DB/Items/LegacyItemRows.js';
 import { mergeAccessoryNames, mergeRobeNames, mergeRandomOptions } from 'DB/Items/ResourceTableRows.js';
 import { loadWeaponTable } from 'DB/Items/WeaponTableLoader.js';
 import { createMapLoaders } from 'DB/Map/MapLoaders.js';
-import { createMapDatabase, setLegacyMapMusic, setLegacyMapName, resetLoadedMapNames } from 'DB/Map/MapDatabase.js';
+import {
+	createMapDatabase,
+	setLegacyMapMusic,
+	setLegacyMapName,
+	resetLoadedMapNames,
+	resetLoadedTownInfo
+} from 'DB/Map/MapDatabase.js';
 import { createSignBoardDatabase } from 'DB/Map/SignBoardDatabase.js';
 import {
 	createNavigationSystem,
 	fillNaviTable,
+	fillNaviData,
 	NaviMapTable,
 	NaviMobTable,
 	NaviNpcTable,
@@ -39,9 +46,18 @@ import ExternalSettings, { loadExternalSettings } from 'DB/System/ExternalSettin
 import { loadStateIconInfo } from 'DB/Status/StatusInfoLoader.js';
 import { createTableLoaders } from 'DB/Loaders/TableLoader.js';
 import loadFontFromClient from 'DB/Loaders/ClientFont.js';
-import { getSystemAliases, tryLoadLuaAliases } from 'DB/Loaders/LuaAliases.js';
+import {
+	getEnglishProjectAliases,
+	getSystemAliases,
+	getSystemFileCandidates,
+	tryLoadLuaAliases
+} from 'DB/Loaders/LuaAliases.js';
 import { createLuaTableLoaders } from 'DB/Loaders/LuaTableLoader.js';
 import { startLua } from 'DB/Loaders/LuaRuntime.js';
+import TipBoxManager from 'DB/TipBox/TipBoxManager.js';
+import AdventureGuideManager from 'DB/AdventureGuide/AdventureGuideManager.js';
+import CashEmotionManager from 'DB/CashEmotion/CashEmotionManager.js';
+import RuneSystemManager from 'DB/RuneSystem/RuneSystemManager.js';
 
 import { createOwnerNameResolver } from 'DB/System/OwnerNameResolver.js';
 import { createEmblemLoader } from 'DB/System/EmblemLoader.js';
@@ -49,6 +65,7 @@ import {
 	createSystemDatabase,
 	resetSystemData,
 	MsgStringTable,
+	MsgStringNames,
 	setMsgStringTable,
 	setJokeRow,
 	setScreamRow,
@@ -80,6 +97,7 @@ export function createDBServices(DB) {
 	};
 	const grfCharpage = 'windows-1252';
 	TextEncoding.setCharset(grfCharpage);
+	RuneSystemManager.getDisplayCharset = getUserCharpage;
 	const { loadTable, loadCSV, loadXMLFile, loadBSONFile } = createTableLoaders(getUserCharpage);
 	const { loadLuaTable, loadLuaValue } = createLuaTableLoaders(getUserCharpage, grfCharpage);
 	const EquipmentRules = createEquipmentRules(DB, SexTable);
@@ -94,6 +112,7 @@ export function createDBServices(DB) {
 	const {
 		parseBuyingStoreItem,
 		loadItemInfo,
+		loadItemInfoList,
 		loadLaphineSysFile,
 		loadLaphineUpgFile,
 		loadItemDBTable,
@@ -122,14 +141,21 @@ export function createDBServices(DB) {
 		resetClientData: () => {
 			itemDatabase.resetItemData();
 			resetSystemData();
+			resetLoadedTownInfo();
+			signBoards.resetSignBoardData();
 			resetMapSkyData();
 			ExternalSettings.reset();
+			TipBoxManager.reset();
+			AdventureGuideManager.reset();
+			CashEmotionManager.reset();
+			RuneSystemManager.reset();
 		},
 		setMapAlias,
 		MemoryManager,
 		mergeMonsterNames,
 		MsgEmotionCSV,
 		MsgStringTable,
+		MsgStringNames,
 		setMsgStringTable,
 		mergeSkillIds,
 		NaviLinkDistanceTable,
@@ -152,7 +178,10 @@ export function createDBServices(DB) {
 		parseBuyingStoreItem,
 		clearNavigationMobIndex,
 		fillNaviTable,
+		fillNaviData,
+		getEnglishProjectAliases,
 		getSystemAliases,
+		getSystemFileCandidates,
 		loadAttendanceFile,
 		loadBSONFile,
 		loadCSV,
@@ -162,6 +191,7 @@ export function createDBServices(DB) {
 		loadHatEffectInfo,
 		loadItemDBTable,
 		loadItemInfo,
+		loadItemInfoList,
 		loadItemReformFile,
 		loadLaphineSysFile,
 		loadLaphineUpgFile,

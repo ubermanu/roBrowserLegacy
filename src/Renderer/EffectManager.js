@@ -12,15 +12,23 @@
 import EffectDB from 'DB/Effects/EffectTable.js';
 import SkillEffect from 'DB/Skills/SkillEffect.js';
 import { motionEffectForPacket } from 'DB/Skills/SkillMotionEffect.js';
-import SkillUnit, { SkillUnitEnd, SkillUnitFallback } from 'DB/Skills/SkillUnit.js';
+import SkillUnit, { SkillUnitEnd, SkillUnitFallback, SkillUnitModel } from 'DB/Skills/SkillUnit.js';
 import SU from 'DB/Skills/SkillUnitConst.js';
 import ItemEffect from 'DB/Items/ItemEffect.js';
 import Commands from 'Controls/ProcessCommand.js';
 import Events from 'Core/Events.js';
 import Configs from 'Core/Configs.js';
+import PerfProbe from 'Core/PerfProbe.js';
 import EffectTextureCache from 'Renderer/Effects/EffectTextureCache.js';
 import Cylinder from 'Renderer/Effects/Cylinder.js';
 import EffectPrim from 'Renderer/Effects/EffectPrim.js';
+import RagEffectRenderer from 'Renderer/Effects/RagEffect/RagEffectRenderer.js';
+import ClientEffectRenderer from 'Renderer/Effects/RagEffect/ClientEffectRenderer.js';
+import { bindRagEffects } from 'Renderer/Effects/RagEffect/RagEffectEngine.js';
+import { actorFor, releaseActor } from 'Renderer/Effects/RagEffect/RagEffectRenderer.js';
+import { drawsSkillObject, onSkillStandEntry, onSkillObjectRemove } from 'Renderer/Effects/RagEffect/SkillObjects.js';
+import { processesSkillObject, SkillObjectProcess } from 'Renderer/Effects/RagEffect/SkillObjects.js';
+import { replacesField, drawsCastEffects } from 'Renderer/Effects/RagEffect/SkillActions.js';
 import AreaSpawner from 'Renderer/Effects/AreaSpawner.js';
 import groundScatter from 'Renderer/Effects/GroundScatter.js';
 import StrEffect from 'Renderer/Effects/StrEffect.js';
@@ -45,6 +53,7 @@ import Trail from 'Renderer/Effects/Trail.js';
 import WaterfallEffect from 'Renderer/Effects/WaterfallEffect.js';
 import Session from 'Engine/SessionStorage.js';
 import GraphicsSettings from 'Preferences/Graphics.js';
+import { drawsSkillUnit, forgetSongGlows, noteSkillUnit } from 'Renderer/Effects/SongEffectMode.js';
 
 /**
  * @type {object} saved webgl context
@@ -261,7 +270,7 @@ function spamSprite(Params) {
 	}
 
 	// Sprite effect
-	// Use Params.Inst.effectID as uid (for hat effects this is the hatEffectID)
+	// Use Params.Inst.effectID as uid
 	// Fall back to Params.effect.effectID for other cases.
 	// Append duplicateID to make each duplicate instance independent.
 	const baseUid = Params.Inst.effectID || Params.effect.effectID;
@@ -526,6 +535,9 @@ class EffectManager {
 	 * Destroy all effects
 	 */
 	static free(gl) {
+		// the song glows' actors go with the map (SongEffectMode.js)
+		forgetSongGlows();
+
 		const keys = Object.keys(_list);
 
 		keys.forEach(key => {
@@ -614,12 +626,17 @@ class EffectManager {
 	 * @param {boolean} render before entities ?
 	 */
 	static render(gl, modelView, projection, fog, tick, renderBeforeEntities) {
+		// the classes in their renderOrder (RagEffectRenderer's before the client's other effects), else as first
+		// added; sorted again only when a class comes or goes
 		if (_keysDirty) {
-			_keys = Object.keys(_list);
+			_keys = Object.keys(_list).sort(
+				(a, b) => (_list[a][0]?.constructor.renderOrder || 0) - (_list[b][0]?.constructor.renderOrder || 0)
+			);
 			_keysDirty = false;
 		}
 		const keys = _keys;
 		const count = keys.length;
+		const perfOn = PerfProbe.enabled;
 		let i, j, size, list, constructor;
 
 		// Calculate culling bounds
@@ -654,6 +671,11 @@ class EffectManager {
 			}
 
 			if (constructor.ready) {
+				const fxT0 = perfOn ? performance.now() : 0;
+				let fxTotal = 0;
+				let fxRendered = 0;
+				let fxCulled = 0;
+
 				constructor.beforeRender(gl, modelView, projection, fog, tick, null);
 
 				for (j = 0, size = list.length; j < size; ++j) {
@@ -675,6 +697,7 @@ class EffectManager {
 						continue;
 					}
 
+					fxTotal++;
 					const pos = effect._Params && effect._Params.Inst ? effect._Params.Inst.position : null;
 					stopEndedCastLoop(effect, tick);
 
@@ -707,6 +730,7 @@ class EffectManager {
 								effect.needCleanUp = true;
 								culled = true;
 							} else {
+								fxCulled++;
 								// Check for repeat logic even if culled
 								size += repeatEffect(effect);
 								continue; // Skip rendering
@@ -722,6 +746,7 @@ class EffectManager {
 
 						if (effect.ready) {
 							effect.render(gl, tick);
+							fxRendered++;
 						} else if (effect.endTick > 0 && tick > effect.endTick) {
 							// Never became ready (its texture is missing): expire it anyway
 							effect.needCleanUp = true;
@@ -742,6 +767,15 @@ class EffectManager {
 				}
 
 				constructor.afterRender(gl);
+
+				if (perfOn && (fxTotal > 0 || fxRendered > 0)) {
+					PerfProbe.addEffectTime(keys[i], performance.now() - fxT0, fxTotal, fxRendered);
+					PerfProbe.inc(PerfProbe.COUNTER.EFFECTS_TOTAL, fxTotal);
+					PerfProbe.inc(PerfProbe.COUNTER.EFFECTS_RENDERED, fxRendered);
+					if (fxCulled) {
+						PerfProbe.inc(PerfProbe.COUNTER.EFFECTS_CULLED, fxCulled);
+					}
+				}
 
 				if (size === 0) {
 					delete _list[keys[i]];
@@ -957,6 +991,21 @@ class EffectManager {
 				EffectManager.add(new EffectPrim(Params.effect, Params.Inst, Params.Init), Params);
 				break;
 
+			// An effect id ported from the client's CRagEffect / CEffectPrim
+			case 'RAG':
+				// the converted client effects read the map, actors and camera through these
+				bindRagEffects(EffectManager);
+				EffectManager.add(new RagEffectRenderer(Params), Params);
+				break;
+
+			// An effect id of the client's CEffect family (EffectLists) ported from it: the max level auras
+			case 'CEFFECT':
+				bindRagEffects(EffectManager);
+				Params.Init.ownerAID =
+					Params.Init.ownerAID || (Params.Init.ownerEntity ? Params.Init.ownerEntity.GID : 0);
+				EffectManager.add(new ClientEffectRenderer(Params), Params);
+				break;
+
 			case 'AREA_SPAWN':
 				EffectManager.add(
 					new AreaSpawner(
@@ -1027,26 +1076,42 @@ class EffectManager {
 	 * @param {number} [range] skill unit range, when the packet has it
 	 */
 	static spamSkillZone(unit_id, xPos, yPos, uid, creatorUid, level, range) {
+		// a song's unit: the server places songs on the ground (pre-renewal), so it gets the songs' old look
+		noteSkillUnit(unit_id);
+
 		// No effect mode (/effect)
 		if (!Preferences.effect) {
 			return;
 		}
 
-		if (!(unit_id in SkillUnit)) {
+		// a trap that went off (clif_changetraplook: the client's AM_SETJOB) keeps its model, which plays once
+		// (CSkill::GetTrapModelName has no model for UNT_USED_TRAPS, so ShowModel leaves the old one)
+		if (unit_id === SU.UNT_USED_TRAPS) {
+			EffectManager.playUnitModel(uid, Renderer.tick);
+		}
+
+		// a song's unit draws its pre-renewal ground mark unless config songEffects is 'new' (SongEffectMode.js)
+		if (!drawsSkillUnit(unit_id)) {
+			return;
+		}
+
+		// the client's own code starts this unit's effects (CSkill AM_SKILLSTANDENTRY, SkillObjects.js)
+		const clientDraws = drawsSkillObject(unit_id);
+		if (!clientDraws && !(unit_id in SkillUnit)) {
 			return;
 		}
 
 		// A unit can play several effects (an official unit's start and loop rows)
-		let effectIds = [SkillUnit[unit_id]].flat().filter(effectId => effectId in EffectDB);
+		let effectIds = clientDraws ? [] : [SkillUnit[unit_id]].flat().filter(effectId => effectId in EffectDB);
 
 		// Without the client's EZ2 table, the unit's older effect, played once
 		let persistent = true;
-		if (!effectIds.length && unit_id in SkillUnitFallback) {
+		if (!clientDraws && !effectIds.length && unit_id in SkillUnitFallback) {
 			effectIds = SkillUnitFallback[unit_id].filter(effectId => effectId in EffectDB);
 			persistent = false;
 		}
 
-		if (!effectIds.length) {
+		if (!clientDraws && !effectIds.length) {
 			return;
 		}
 
@@ -1065,8 +1130,38 @@ class EffectManager {
 				: entity.constructor.TYPE_EFFECT;
 		entity.creatorGID = creatorUid;
 		entity.skillUnitId = unit_id;
+		// CSkill::range, from the packet (CSkill::LaunchGroundEffects covers it)
+		if (range !== undefined) {
+			entity.range = range;
+		}
 
 		EntityManager.add(entity);
+
+		if (clientDraws) {
+			bindRagEffects(EffectManager);
+			const creator = creatorUid ? EntityManager.get(creatorUid) : null;
+			onSkillStandEntry(unit_id, level, actorFor(entity), creator ? actorFor(creator) : null);
+			// CSkill::OnProcess: the effects the unit plays again on its own timer (Fire Rain, Severe Rainstorm...)
+			if (processesSkillObject(unit_id)) {
+				EffectManager.add(new SkillObjectProcess(unit_id, entity, actorFor, Renderer.tick), {
+					Init: { ownerAID: uid },
+					Inst: { position: entity.position }
+				});
+			}
+			// the unit's model (CSkill::GetModelName), which that code does not draw
+			if (unit_id in SkillUnitModel && SkillUnitModel[unit_id] in EffectDB) {
+				EffectManager.spam({
+					effectId: SkillUnitModel[unit_id],
+					ownerAID: uid,
+					position: entity.position,
+					startTick: Renderer.tick,
+					persistent: true,
+					duration: -1,
+					otherAID: creatorUid
+				});
+			}
+			return;
+		}
 
 		// Effects
 		effectIds.forEach(effectId => {
@@ -1093,12 +1188,57 @@ class EffectManager {
 	 *
 	 * @param {number} uid skill unique id
 	 */
+	/**
+	 * CSkill::SendMsg AM_SKILL, and AM_SETJOB to UNT_USED_TRAPS: the unit's trap model plays once (MODEL_PLAYBACK_ONCE)
+	 *
+	 * @param {number} uid the unit's id
+	 * @param {number} tick
+	 */
+	static playUnitModel(uid, tick) {
+		Object.keys(_list).forEach(name => {
+			for (const effect of _list[name]) {
+				if (effect.playOnce && effect._Params && effect._Params.Init.ownerAID === uid) {
+					effect.playOnce(tick);
+				}
+			}
+		});
+	}
+
+	/**
+	 * CWorld::RemoveSkill only sends the unit AM_DISAPPEAR: the effects EffectLists::Spawn put on the unit's id
+	 * (CSkillObjectAction::OnSkillObjectCreate: Grenades Dropping's grenades) play on until they end or the
+	 * unit's OnSkillObjectRemove retires them. Takes them out of the unit's ownership so remove(null, uid) keeps them.
+	 *
+	 * @param {number} uid the unit's id
+	 */
+	static releaseClientEffects(uid) {
+		Object.keys(_list).forEach(name => {
+			for (const renderer of _list[name]) {
+				const params = renderer._Params;
+				if (params && params.effect && params.effect.type === 'CEFFECT' && params.Init.ownerAID === uid) {
+					params.Init.ownerAID = null;
+				}
+			}
+		});
+	}
+
 	static spamSkillZoneEnd(uid) {
 		if (!Preferences.effect) {
 			return;
 		}
 
 		const entity = EntityManager.get(uid);
+		if (entity && drawsSkillObject(entity.skillUnitId)) {
+			// CSkill AM_DISAPPEAR: the unit's CSkillObjectAction ends its own effects
+			onSkillObjectRemove(entity.skillUnitId, actorFor(entity));
+			// the CSkill actor goes, and its OnProcess loop with it (Magma Eruption's eruptions)
+			if (_list.SkillObjectProcess) {
+				clean('SkillObjectProcess', uid);
+			}
+			// ~EffectActor: the effects the unit launched on itself lose their master and end
+			releaseActor(entity);
+			return;
+		}
 		if (!entity || !(entity.skillUnitId in SkillUnitEnd)) {
 			return;
 		}
@@ -1123,7 +1263,8 @@ class EffectManager {
 			return;
 		}
 
-		if (SkillEffect[skillId].effectId) {
+		// the client's CSkillActionMgr handler (SkillActions.js) draws it turned toward the target
+		if (SkillEffect[skillId].effectId && !replacesField(skillId, 'effectId')) {
 			if (typeof SkillEffect[skillId].effectId === 'function') effects = SkillEffect[skillId].effectId(srcAID);
 			else effects = SkillEffect[skillId].effectId;
 			effects = Array.isArray(effects) ? effects : [effects];
@@ -1159,10 +1300,14 @@ class EffectManager {
 			}
 		}
 
-		if (SkillEffect[skillId].effectIdOnCaster && srcAID) {
+		if (SkillEffect[skillId].effectIdOnCaster && srcAID && !replacesField(skillId, 'effectIdOnCaster')) {
 			effects = Array.isArray(SkillEffect[skillId].effectIdOnCaster)
 				? SkillEffect[skillId].effectIdOnCaster
 				: [SkillEffect[skillId].effectIdOnCaster];
+			// the client draws a skill's cast effects during its cast (SkillActions.onSkillCast), not on use
+			if (drawsCastEffects(skillId)) {
+				effects = effects.filter(effectId => !(typeof effectId === 'string' && /_cast$/.test(effectId)));
+			}
 
 			effects.forEach(effectId => {
 				EF_Init_Par = {
@@ -1474,8 +1619,9 @@ class EffectManager {
 			return;
 		}
 
-		// 0 is an effect too: the hit flash (EF_HIT1)
-		if (SkillEffect[skillId].hitEffectId != null) {
+		// 0 is an effect too: the hit flash (EF_HIT1). A CSkillActionMgr handler (SkillActions.js)
+		// draws some turned toward the target instead.
+		if (SkillEffect[skillId].hitEffectId != null && !replacesField(skillId, 'hitEffectId')) {
 			effects = Array.isArray(SkillEffect[skillId].hitEffectId)
 				? SkillEffect[skillId].hitEffectId
 				: [SkillEffect[skillId].hitEffectId];
@@ -1567,7 +1713,7 @@ class EffectManager {
 			return;
 		}
 
-		if (SkillEffect[skillId].beforeHitEffectId) {
+		if (SkillEffect[skillId].beforeHitEffectId && !replacesField(skillId, 'beforeHitEffectId')) {
 			effects = Array.isArray(SkillEffect[skillId].beforeHitEffectId)
 				? SkillEffect[skillId].beforeHitEffectId
 				: [SkillEffect[skillId].beforeHitEffectId];
@@ -1627,7 +1773,7 @@ class EffectManager {
 		const startTick = tick || Renderer.tick;
 		const castEndTick = castTime > 0 ? startTick + castTime : 0;
 
-		if (SkillEffect[skillId].beginCastEffectId) {
+		if (SkillEffect[skillId].beginCastEffectId && !drawsCastEffects(skillId)) {
 			effects = Array.isArray(SkillEffect[skillId].beginCastEffectId)
 				? SkillEffect[skillId].beginCastEffectId
 				: [SkillEffect[skillId].beginCastEffectId];
@@ -1722,122 +1868,19 @@ class EffectManager {
 		}
 	}
 
-	/**
-	 * Spawn a hat effect attached to an entity
-	 */
-	static spamHatEffect(Params) {
-		if (!Params || !Preferences.effect) {
-			return;
-		}
-
-		const init = Params.Init || {};
-		const ownerAID = init.ownerAID;
-		const ownerEntity = init.ownerEntity || EntityManager.get(ownerAID);
-		if (!ownerEntity) {
-			return;
-		}
-
-		const eff = Params.effect || {};
-		if (!ownerEntity._hatEffects) {
-			ownerEntity._hatEffects = {};
-		}
-
-		const resource = (eff.file || eff.resourceFileName || '').toString();
-
-		// EffectTable fallback
-		if (!resource && eff.hatEffectID != null) {
-			const startTick = init.startTick || Renderer.tick;
-			const hatEffectID = eff.hatEffectID;
-
-			if (hatEffectID in EffectDB) {
-				const effectEntries = EffectDB[hatEffectID];
-				effectEntries.forEach((effectEntry, i) => {
-					const EF_Inst_Par = {
-						effectID: hatEffectID,
-						duplicateID: i,
-						startTick: startTick + (effectEntry.timeBetweenDupli || 200) * i
-					};
-
-					EffectManager.spamEffect({
-						effect: effectEntry,
-						Inst: EF_Inst_Par,
-						Init: {
-							effectId: hatEffectID,
-							position: ownerEntity.position,
-							ownerEntity: ownerEntity,
-							startTick: startTick,
-							duration: effectEntry.duration || 0,
-							persistent: true,
-							repeatEnd: 0,
-							repeatDelay: effectEntry.repeatDelay || 0,
-							renderBeforeEntities: true
-						}
-					});
-				});
-			}
-
-			if (eff.effectID != null) {
-				ownerEntity._hatEffects[eff.effectID] = { type: 'effect', effectTableId: eff.hatEffectID };
-			}
-			return;
-		}
-
-		// STR attachment
-		if (/\.str$/i.test(resource)) {
-			const uid = 'hat-str-' + ownerAID + '-' + (eff.effectID || Date.now());
-			const strPath = 'data/texture/effect/' + resource.replace(/\\/g, '/');
-
-			ownerEntity.attachments.add({
-				uid: uid,
-				strFile: strPath,
-				head: eff.isAttachedHead || eff.head || false,
-				repeat: true,
-				xOffset: eff.xOffset || eff.hatEffectPosX || 0,
-				yOffset: eff.yOffset || eff.hatEffectPos || 0,
-				renderBefore: !!eff.isRenderBeforeCharacter
-			});
-
-			if (eff.effectID != null) {
-				ownerEntity._hatEffects[eff.effectID] = { type: 'str', uid: uid };
-			}
-		}
-	}
-
-	/**
-	 * Remove a hat effect from an entity
-	 */
-	static removeHatEffect(ownerAID, effectID) {
-		if (ownerAID == null || effectID == null) {
-			return;
-		}
-		const entity = EntityManager.get(ownerAID);
-		if (!entity) {
-			return;
-		}
-
-		const attachments = entity.attachments;
-		const hatEffects = entity._hatEffects;
-		const info = hatEffects && hatEffects[effectID] ? hatEffects[effectID] : null;
-
-		if (attachments && typeof attachments.remove === 'function') {
-			if (info && info.uid) {
-				attachments.remove(info.uid);
-			} else {
-				attachments.remove('hat-str-' + ownerAID + '-' + effectID);
-			}
-
-			if (info && info.type === 'effect' && info.effectTableId) {
-				attachments.remove(info.effectTableId);
-			}
-		}
-
-		if (hatEffects) {
-			delete hatEffects[effectID];
-		}
-	}
-
 	static debug() {
 		console.log('%c[DEBUG] EffectManager _list: ', 'color:#F5B342', _list);
+	}
+
+	/**
+	 * Whether an effect id plays the client's own effect code (RAG or CEFFECT) in place of roBrowser's rows
+	 *
+	 * @param {number} effectID
+	 * @return {boolean}
+	 */
+	static isClientEffect(effectID) {
+		const rows = EffectDB[effectID];
+		return !!rows && rows.length > 0 && (rows[0].type === 'RAG' || rows[0].type === 'CEFFECT');
 	}
 
 	/**
@@ -1877,11 +1920,6 @@ class EffectManager {
 					EntityManager.remove(AID); // Whole entity is an effect, just remove it
 				} else if (!(effectID == null)) {
 					entity.attachments.remove(effectID); // Only remove attached effect
-
-					// Cleanup hat effects tracking if present
-					if (entity._hatEffects && entity._hatEffects[effectID]) {
-						delete entity._hatEffects[effectID];
-					}
 				}
 			}
 		}
@@ -1906,4 +1944,5 @@ class EffectManager {
 /**
  * Export
  */
+
 export default EffectManager;

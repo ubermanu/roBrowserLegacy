@@ -9,8 +9,9 @@
  */
 
 import glMatrix from 'Utils/gl-matrix.js';
-import DB from 'DB/DBManager.js';
+import { isTreeGroupThree } from 'DB/Jobs/JobClassification.js';
 import EntityOverlay from 'Renderer/Entity/EntityOverlay.js';
+import Mouse from 'Controls/MouseEventHandler.js';
 
 /**
  * Global methods
@@ -45,14 +46,36 @@ class Life {
 		this.sp_max = -1;
 		this.ap_max = -1;
 		this.display = false;
-		this.canvas = document.createElement('canvas');
-		this.canvas.className = 'entity-life';
-		this.ctx = this.canvas.getContext('2d');
-		this.canvas.style.position = 'absolute';
-		this.canvas.style.zIndex = 1;
+		this._canvas = null;
+		this._ctx = null;
 		this.entity = null;
 		this.hunger = -1;
 		this.hunger_max = -1;
+		this._lastX = NaN;
+		this._lastY = NaN;
+	}
+
+	_ensureCanvas() {
+		if (!this._canvas) {
+			const canvas = document.createElement('canvas');
+			canvas.className = 'entity-life';
+			canvas.style.position = 'absolute';
+			canvas.style.top = '0px';
+			canvas.style.left = '0px';
+			canvas.style.zIndex = 1;
+			this._canvas = canvas;
+			this._ctx = canvas.getContext('2d');
+		}
+		return this._canvas;
+	}
+
+	get canvas() {
+		return this._ensureCanvas();
+	}
+
+	get ctx() {
+		this._ensureCanvas();
+		return this._ctx;
 	}
 
 	/**
@@ -60,7 +83,11 @@ class Life {
 	 */
 	remove() {
 		this.display = false;
-		this.canvas.remove();
+		this._lastX = NaN;
+		this._lastY = NaN;
+		if (this._canvas) {
+			this._canvas.remove();
+		}
 	}
 
 	/**
@@ -90,8 +117,9 @@ class Life {
 		const hp_per = this.hp / this.hp_max;
 		const sp = this.sp > -1 && this.sp_max > -1;
 		const sp_per = this.sp / this.sp_max;
-		const ap = this.ap > -1 && this.ap_max > -1;
-		const ap_per = this.ap / this.ap_max;
+		// CGameMode MM_TOGGLE_PLAYERGAGE: only the player's own gauge gets the fourth (AP) row, and
+		// only for a 4th class (IsTreeGroupThree); it is then 13 high even while Max AP is 0
+		const ap = this.ap > -1 && this.ap_max > -1 && isTreeGroupThree(this.entity._job);
 
 		const hunger = this.hunger > -1 && this.hunger_max > -1;
 		const hunger_per = this.hunger / this.hunger_max;
@@ -100,8 +128,7 @@ class Life {
 			height += 4;
 		}
 
-		// AP should only show to 4th Job Class
-		if (DB.getJobClass(this.entity._job) === 'Fourth_Class' && ap) {
+		if (ap) {
 			height += 4;
 		}
 
@@ -148,10 +175,14 @@ class Life {
 		}
 
 		if (ap) {
-			ctx.fillStyle = '#424242';
-			ctx.fillRect(1, 9, width, 1);
-			ctx.fillStyle = '#ffc663';
-			ctx.fillRect(1, 9, Math.round((width - 2) * ap_per), 3);
+			// UIPlayerGage::Paint, fourth values: row 8 keeps the border colour, row 9..11 is the
+			// AP bar in colors[7] (0x60C0FF BGR). ratio = ap / max(max(1, maxAp), ap) as a float,
+			// width truncated, so 0 / 0 draws an empty row and AP above max stays full.
+			const ratio = Math.fround(this.ap / Math.max(1, this.ap_max, this.ap));
+			ctx.fillStyle = '#10189c';
+			ctx.fillRect(0, 8, width, 1);
+			ctx.fillStyle = '#ffc060';
+			ctx.fillRect(1, 9, Math.trunc(Math.fround((width - 2) * ratio)), 3);
 		}
 
 		if (hunger) {
@@ -168,36 +199,49 @@ class Life {
 	 * @param {mat4} matrix
 	 */
 	render(matrix) {
-		const canvas = this.canvas;
+		const canvas = this._ensureCanvas();
 
-		// Cast position
+		// The actor's place on screen (render.screenX / screenY, truncated)
 		_pos[0] = 0.0;
-		_pos[1] = -0.5;
+		_pos[1] = 0.0;
 		_pos[2] = 0.0;
 		_pos[3] = 1.0;
 
 		// Set the viewport
-		_size[0] = window.innerWidth / 2;
-		_size[1] = window.innerHeight / 2;
+		const vw = Mouse.screen.width || window.innerWidth;
+		const rows = Mouse.screen.height || window.innerHeight;
+		_size[0] = vw * 0.5;
+		_size[1] = rows * 0.5;
 
 		// Project point to scene
 		vec4.transformMat4(_pos, _pos, matrix);
 
-		// Calculate position
 		const z = _pos[3] === 0.0 ? 1.0 : 1.0 / _pos[3];
-		_pos[0] = _size[0] + Math.round(_size[0] * (_pos[0] * z));
-		_pos[1] = _size[1] - Math.round(_size[1] * (_pos[1] * z));
+		const px = Math.trunc(_size[0] + _size[0] * (_pos[0] * z));
+		let py = Math.trunc(_size[1] - _size[1] * (_pos[1] * z));
+
+		// Below it as the client moves its gauge (CGameActor monster gauge, CPc gaugeWindow):
+		// int(rows * 12 / 480) times render.distanceScale, truncated. distanceScale is ScaleDistance(rhw) over
+		// g_heightScale (rows * 1.34 / 768); ScaleDistance is scaleY * rhw / 7, with scaleY = rows / 2 / tan 7.5°
+		// and rhw = 1 / the depth in client units (5 a cell).
+		const distanceScale = ((_size[1] / Math.tan((7.5 * Math.PI) / 180)) * (z / 5 / 7)) / ((rows * 1.34) / 768);
+		py = Math.trunc(Math.trunc((rows * 12) / 480) * distanceScale + py);
 
 		// Check if the Vertical Flip (Illusion effect) is active
 		// If true, invert the Y coordinate relative to the renderer height
 		// Using a dynamic check or window access to avoid cycle if possible,
 		// but usually Shaders don't import Renderer.
 		if (window.VerticalFlip && window.VerticalFlip.isActive()) {
-			_pos[1] = window.innerHeight - _pos[1];
+			py = rows - py;
 		}
 
-		canvas.style.top = (_pos[1] | 0) + 'px';
-		canvas.style.left = ((_pos[0] - canvas.width / 2) | 0) + 'px';
+		const x = (px - canvas.width / 2) | 0;
+		const y = py | 0;
+		if (x !== this._lastX || y !== this._lastY) {
+			this._lastX = x;
+			this._lastY = y;
+			canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+		}
 
 		// Append to the clipped overlay layer
 		EntityOverlay.append(canvas);

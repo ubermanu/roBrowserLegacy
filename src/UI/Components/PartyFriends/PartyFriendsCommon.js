@@ -44,6 +44,7 @@ import Rodex from 'UI/Components/Rodex/Rodex.js';
 import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
 import WhisperBox from 'UI/Components/WhisperBox/WhisperBox.js';
 import SkillTargetSelection from 'UI/Components/SkillTargetSelection/SkillTargetSelection.js';
+import AdventurerAgency from 'UI/Components/AdventurerAgency/AdventurerAgency.js';
 
 export function createPartyFriends(config) {
 	const { name: componentName, htmlText, cssText, renewalParty = false } = config;
@@ -195,6 +196,16 @@ export function createPartyFriends(config) {
 
 		const addBtn = root.querySelector('.party.add');
 		if (addBtn) addBtn.addEventListener('mousedown', onOpenPartyInviteWindow);
+
+		// The Adventurer's Agency needs the party booking packets of 2019-12-04
+		const agencyBtn = root.querySelector('.party.agency');
+		if (agencyBtn) {
+			if (PACKETVER.value >= 20191204) {
+				agencyBtn.addEventListener('mousedown', () => AdventurerAgency.toggle());
+			} else {
+				agencyBtn.style.display = 'none';
+			}
+		}
 
 		const infoBtn = root.querySelector('.info');
 		if (infoBtn) infoBtn.addEventListener('mousedown', onOpenPartyOptionWindow);
@@ -1223,6 +1234,22 @@ export function createPartyFriends(config) {
 	 *
 	 * @param {string} character name
 	 */
+	/**
+	 * CSession::IsPartyMember: an account in the party (online, when asked)
+	 *
+	 * @param {number} aid
+	 * @param {boolean} onlineOnly
+	 */
+	Component.isPartyAccount = function isPartyAccount(aid, onlineOnly) {
+		const member = _party.find(player => player.AID === aid);
+		return !!member && (!onlineOnly || member.state === 0);
+	};
+
+	/** @return {Array<number>} the party's account ids */
+	Component.getPartyAccounts = function getPartyAccounts() {
+		return _party.map(player => player.AID);
+	};
+
 	Component.isGroupMember = function isGroupMember(characterName) {
 		const count = _party.length;
 		for (let i = 0; i < count; ++i) {

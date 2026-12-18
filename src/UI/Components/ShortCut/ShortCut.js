@@ -163,6 +163,7 @@ ShortCut.init = function init() {
 ShortCut.onAppend = function onAppend() {
 	// Set height first so position clamping uses correct dimensions
 	this._host.style.height = `${34 * _preferences.size}px`;
+	ShortCut.onSizeChange(_preferences.size);
 	const rect = this._host.getBoundingClientRect();
 	this._host.style.top = `${Math.min(Math.max(0, _preferences.y), Renderer.height - rect.height)}px`;
 	this._host.style.left = `${Math.min(Math.max(0, _preferences.x), Renderer.width - rect.width)}px`;
@@ -238,6 +239,7 @@ ShortCut.onShortCut = function onShortCut(key) {
 			_preferences.size = (_preferences.size + 1) % (_rowCount + 1);
 			_preferences.save();
 			this._host.style.height = `${_preferences.size * 34}px`;
+			ShortCut.onSizeChange(_preferences.size);
 			break;
 	}
 };
@@ -519,7 +521,43 @@ ShortCut.setElement = function setElement(isSkill, ID, count) {
 			}
 		}
 	}
+	ShortCut.onUpdateElement(isSkill, ID, count);
 };
+
+/**
+ * The bar's number of rows, 0 when it is closed
+ *
+ * @return {number}
+ */
+ShortCut.getSize = function getSize() {
+	return _preferences.size;
+};
+
+/**
+ * Hook: a skill or an item the bars may show changed (set by QuickSlot)
+ *
+ * @param {boolean} isSkill
+ * @param {number} ID
+ * @param {number} count
+ */
+ShortCut.onUpdateElement = function onUpdateElement(/*isSkill, ID, count*/) {};
+
+/**
+ * Hook: a cooldown started, for one skill or (ID null) for every skill
+ * (set by QuickSlot)
+ *
+ * @param {?number} ID
+ * @param {number} delay - in ms
+ */
+ShortCut.onDelay = function onDelay(/*ID, delay*/) {};
+
+/**
+ * Hook: the bar's number of rows changed, 0 when it is closed (set by
+ * QuickSlot, which shows with it)
+ *
+ * @param {number} size
+ */
+ShortCut.onSizeChange = function onSizeChange(/*size*/) {};
 
 /**
  * Resizing hotkey window
@@ -542,6 +580,7 @@ function onResize(event) {
 		host.style.height = `${h * 34}px`;
 		_preferences.size = h;
 		_preferences.save();
+		ShortCut.onSizeChange(h);
 		lastHeight = h;
 	}
 
@@ -645,6 +684,22 @@ function setDelayOnIndex(index, delay) {
 		return;
 	}
 
+	// Clear existing cooldown overlay when server sends delay <= 0 (e.g. cooldown reset)
+	if (!delay || delay <= 0) {
+		_list[index].Delay = 0;
+		if (_activeAnimations.has(index)) {
+			cancelAnimationFrame(_activeAnimations.get(index));
+			_activeAnimations.delete(index);
+		}
+		const root = ShortCut.getRoot();
+		const ui = root && root.querySelector(`.container[data-index="${index}"]`);
+		const existing = ui && ui.querySelector('.cooldown-overlay');
+		if (existing) {
+			existing.remove();
+		}
+		return;
+	}
+
 	// do nothing, the new delay would end sooner.
 	if (_list[index].Delay && _list[index].Delay >= Renderer.tick + delay) {
 		return;
@@ -713,30 +768,45 @@ function setDelayOnIndex(index, delay) {
 }
 
 /**
- * Displays the cooldown over every skill
+ * Displays the cooldown over every skill and updates Session global post-delay timer
  *
  * @param {number} delay in ms
  */
 ShortCut.setGlobalSkillDelay = function setGlobalSkillDelay(delay) {
+	Session.setGlobalSkillDelay(delay);
 	_list.forEach((element, index) => {
 		if (element.isSkill) {
 			setDelayOnIndex(index, delay);
 		}
 	});
+	ShortCut.onDelay(null, delay);
 };
 
 /**
- * Displays the cooldown over a single skill
+ * Displays the cooldown over a single skill and updates Session skill timer
  *
  * @param {number} ID of the skill
  * @param {number} delay in ms
  */
 ShortCut.setSkillDelay = function setSkillDelay(ID, delay) {
+	Session.setSkillDelay(ID, delay);
 	_list.forEach((element, index) => {
 		if (element.isSkill && element.ID == ID) {
 			setDelayOnIndex(index, delay);
 		}
 	});
+	ShortCut.onDelay(ID, delay);
+};
+
+/**
+ * Check whether a skill request is ready (100ms early-send tolerance, matches CSession::IsRequestReady).
+ *
+ * @param {number} skillId
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+ShortCut.isSkillRequestReady = function isSkillRequestReady(skillId, now) {
+	return Session.isRequestReady(skillId, now);
 };
 
 /**
@@ -941,6 +1011,7 @@ function onClose() {
 	ShortCut._host.style.height = '0px';
 	_preferences.size = 0;
 	_preferences.save();
+	ShortCut.onSizeChange(0);
 }
 
 /**

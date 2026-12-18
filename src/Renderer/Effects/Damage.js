@@ -19,11 +19,11 @@ import SpriteRenderer from 'Renderer/SpriteRenderer.js';
 import MapPreferences from 'Preferences/Map.js';
 import DB from 'DB/DBManager.js';
 import Sound from 'Audio/SoundManager.js';
-import EffectManager from 'Renderer/EffectManager.js';
 import MemoryManager from 'Core/MemoryManager.js';
 import Entity from 'Renderer/Entity/Entity.js';
 import GraphicsSettings from 'Preferences/Graphics.js';
 import PACKETVER from 'Network/PacketVerManager.js';
+import Camera from 'Renderer/Camera.js';
 
 // Load dependencies
 const EndureSound = 'player_metal.wav';
@@ -94,6 +94,11 @@ function releaseDamage(obj) {
 	obj.soundFile = null;
 	obj.hasOffset = false;
 	obj.isDisposable = false;
+	obj.isCritBurst = false;
+	obj.isBlueBurst = false;
+	obj.drift = undefined;
+	obj.baseZ = undefined;
+	obj.scale = undefined;
 	if (_pool.length < MAX_POOL) {
 		_pool.push(obj);
 	}
@@ -112,6 +117,73 @@ const _rgbaFrame = { type: 1 };
  * @var previus combo time
  */
 const prevCombo = [];
+
+/** CMsgEffect::GetElapsedFrames: a frame is 24 ms */
+const MSG_FRAME_MS = 24;
+
+/** CMsgEffect::OnProcess (MET_NUMBER, MET_NUMBER_CRITICAL, MET_CRITICAL_EFFECT): gone after 70 frames */
+const NUMBER_FRAMES = 70;
+
+/** MET_NUMBER_TOTAL and MET_BLUE_EFFECT: gone after 120 frames */
+const TOTAL_FRAMES = 120;
+
+/** MET_MISS: gone after 80 frames */
+const MISS_FRAMES = 80;
+
+/** SpawnDamageDigits (RenderObject.cpp): digit n of a number sits at spriteOffsetX (count - 2n) * 4 - 4 */
+const DIGIT_PITCH = 8;
+
+/**
+ * MsgEffectDriftDirection (MsgEffect.cpp): the number's drift on the ground, in client units a frame
+ * step, from the damage direction option (g_session.m_damageSkinMode, the equipment window's choice).
+ * 0 follows the owner's facing ((direction + 4) * 45, server directions, not wrapped when a packet set
+ * it); 1, 2 and 3 are turned with the camera's yaw.
+ *
+ * @param {Entity} entity
+ * @return {Array<number>} [x, z] in client units
+ */
+export function numberDrift(entity) {
+	const mode = GraphicsSettings.damageMotion || 0;
+	if (mode === 0) {
+		// roBrowser's direction is (4 - server direction) & 7. A facing from a packet is the client's
+		// 45 * (server direction + 4), not wrapped: 360..495 for directions 4..7, past every quadrant test
+		// (+x +z); a walk or CRenderObject::Face wraps it to [0, 360)
+		const serverDir = (4 - (entity.direction | 0)) & 7;
+		const angle = entity._facingFromPacket ? 45 * (serverDir + 4) : (45 * (serverDir + 4)) % 360;
+		if (angle < 90) {
+			return [-0.8, 0.8];
+		}
+		if (angle < 180) {
+			return [-0.8, -0.8];
+		}
+		if (angle < 270) {
+			return [0.8, -0.8];
+		}
+		return [0.8, 0.8];
+	}
+	const drift = mode === 1 ? [0.8, -0.8] : mode === 2 ? [0.01, 0.01] : [-0.8, -0.8];
+	// matrix::MakeYRotation(desiredYaw), the vector times it (angle[1] is the client's -yaw)
+	const yaw = (-Camera.angleFinal[1] / 180) * 3.141592;
+	const cos = Math.cos(yaw);
+	const sin = Math.sin(yaw);
+	return [drift[0] * cos + drift[1] * sin, -drift[0] * sin + drift[1] * cos];
+}
+
+/**
+ * MsgEffectDriftStepped / MsgEffectDriftHeight: where a damage number (or its critical burst) is,
+ * `frames` frames after it appeared, in roBrowser units (a cell is 5 client units)
+ *
+ * @param {Damage} damage
+ * @param {number} frames
+ * @param {Float32Array} out position
+ */
+export function numberPosition(damage, frames, out) {
+	const step = frames / 3 + 3;
+	out[0] = damage.entity.position[0] + (damage.drift[0] * step) / 5;
+	out[1] = damage.entity.position[1] + (damage.drift[1] * step) / 5;
+	// y = baseY + 8 - (2 - frames / 30) * frames + 4 / 3, baseY 12 above the owner (y grows downward)
+	out[2] = damage.baseZ + (8 / 3 + (2 - frames / 30) * frames) / 5;
+}
 
 /**
  * Damage Namespace
@@ -292,7 +364,7 @@ class Damage {
 	 * @param {number} tick
 	 * @param {number} type - Damage|Heal
 	 */
-	static add(damage, entity, tick, weapon, type) {
+	static add(damage, entity, tick, weapon, type, color) {
 		_skin = GraphicsSettings.damageSkin || 0;
 
 		if (_skin == 3) {
@@ -376,82 +448,77 @@ class Damage {
 		obj.entity = entity;
 
 		if (obj.type & Damage.TYPE.SP) {
-			// blue
-			obj.color[0] = 0.13;
-			obj.color[1] = 0.19;
-			obj.color[2] = 0.75;
+			// MET_NUMBER_HEAL, blue (0xFF0000FF, ZC_PAR_CHANGE SP / MG_SRECOVERY)
+			obj.color[0] = 0.0;
+			obj.color[1] = 0.0;
+			obj.color[2] = 1.0;
+			obj.delay = TOTAL_FRAMES * MSG_FRAME_MS;
 		} else if (obj.type & Damage.TYPE.HEAL) {
-			// green
+			// MET_NUMBER_HEAL, green (0xFF00FF00)
 			obj.color[0] = 0.0;
 			obj.color[1] = 1.0;
 			obj.color[2] = 0.0;
-		} else if (obj.type & Damage.TYPE.ENEMY) {
-			// red
+			obj.delay = TOTAL_FRAMES * MSG_FRAME_MS;
+		} else if (obj.type & Damage.TYPE.ENEMY && !(obj.type & Damage.TYPE.CRIT)) {
+			// red (0xFFFF0000); a critical stays yellow on any target (AM_ATTACKED_CRITICAL)
 			obj.color[0] = 1.0;
 			obj.color[1] = 0.0;
 			obj.color[2] = 0.0;
 		} else if (obj.type & Damage.TYPE.COMBO) {
-			// yellow
-			obj.color[0] = 0.9;
-			obj.color[1] = 0.9;
-			obj.color[2] = 0.15;
-			obj.delay = 3000;
+			// MET_NUMBER_TOTAL, yellow (0xFFFFFF00)
+			obj.color[0] = 1.0;
+			obj.color[1] = 1.0;
+			obj.color[2] = 0.0;
+			obj.delay = TOTAL_FRAMES * MSG_FRAME_MS;
 		} else if (obj.type & Damage.TYPE.CRIT) {
-			// yellow
-			obj.color[0] = 0.9;
-			obj.color[1] = 0.9;
-			obj.color[2] = 0.15;
+			// yellow (0xFFFFFF00)
+			obj.color[0] = 1.0;
+			obj.color[1] = 1.0;
+			obj.color[2] = 0.0;
 
-			// Add CRIT background
+			// AM_MAKE_CRITICAL_EFFECT: the burst behind the number (MET_CRITICAL_EFFECT, 0xFFAAAAAA)
 			const bgObj = acquireDamage();
 			bgObj.type = Damage.TYPE.CRIT;
-			bgObj.color[0] = 0.66;
-			bgObj.color[1] = 0.66;
-			bgObj.color[2] = 0.66;
+			bgObj.isCritBurst = true;
+			bgObj.color[0] = 0xaa / 255;
+			bgObj.color[1] = 0xaa / 255;
+			bgObj.color[2] = 0xaa / 255;
 			bgObj.color[3] = 1.0;
-			bgObj.delay = 1500;
+			bgObj.delay = NUMBER_FRAMES * MSG_FRAME_MS;
 			bgObj.startTick = tick;
 			bgObj.entity = entity;
+			bgObj.drift = numberDrift(entity);
+			bgObj.baseZ = entity.position[2];
 			bgObj.texture = msgData.critbg.texture;
-			bgObj.width = msgData.critbg.canvas.width * 0.6;
-			bgObj.height = msgData.critbg.canvas.height * 0.6;
-			bgObj.offset[0] = 0.0;
-			bgObj.offset[1] = -6.0;
-			bgObj.hasOffset = true;
+			bgObj.width = msgData.critbg.canvas.width;
+			bgObj.height = msgData.critbg.canvas.height;
+			bgObj.hasOffset = false;
 			bgObj.soundFile = null;
 			bgObj.isDisposable = false;
 			_list.push(bgObj);
-
-			// Add hit effect
-			const EF_Init_Par = {
-				effectId: 1,
-				ownerAID: entity.GID,
-				position: entity.position,
-				startTick: tick
-			};
-			EffectManager.spam(EF_Init_Par);
 		} else if (obj.type & Damage.TYPE.COMBO_B) {
 			// white
 			obj.color[0] = 1.0;
 			obj.color[1] = 1.0;
 			obj.color[2] = 1.0;
 
-			// Add Blue CRIT background
+			obj.delay = TOTAL_FRAMES * MSG_FRAME_MS;
+
+			// AM_MAKE_BLUE_EFFECT (MET_BLUE_EFFECT): the blue burst behind the total
 			const bgObj = acquireDamage();
 			bgObj.type = obj.type;
-			bgObj.color[0] = 0.66;
-			bgObj.color[1] = 0.66;
-			bgObj.color[2] = 0.66;
+			bgObj.isBlueBurst = true;
+			bgObj.color[0] = 150 / 255;
+			bgObj.color[1] = 150 / 255;
+			bgObj.color[2] = 1.0;
 			bgObj.color[3] = 1.0;
-			bgObj.delay = 1500;
+			bgObj.delay = TOTAL_FRAMES * MSG_FRAME_MS;
 			bgObj.startTick = tick;
 			bgObj.entity = entity;
 			bgObj.texture = msgBlueData.critbg.texture;
-			bgObj.width = msgBlueData.critbg.canvas.width * 0.6;
-			bgObj.height = msgBlueData.critbg.canvas.height * 0.6;
-			bgObj.offset[0] = 0.0;
-			bgObj.offset[1] = -6.0;
-			bgObj.hasOffset = true;
+			bgObj.width = msgBlueData.critbg.canvas.width;
+			bgObj.height = msgBlueData.critbg.canvas.height;
+			bgObj.hasOffset = false;
 			bgObj.soundFile = null;
 			bgObj.isDisposable = false;
 			_list.push(bgObj);
@@ -462,6 +529,13 @@ class Damage {
 			obj.color[2] = 1.0;
 		}
 
+		// a number in a colour of its own (ZC_NOTIFY_EFFECT3's EF_*_NUMBER: 0xAARRGGBB)
+		if (color !== undefined) {
+			obj.color[0] = ((color >>> 16) & 0xff) / 255;
+			obj.color[1] = ((color >>> 8) & 0xff) / 255;
+			obj.color[2] = (color & 0xff) / 255;
+		}
+
 		// Miss
 		if (!damage) {
 			if (MapPreferences.miss) {
@@ -469,6 +543,7 @@ class Damage {
 				obj.width = msgData.miss.canvas.width;
 				obj.height = msgData.miss.canvas.height;
 				obj.isDisposable = false;
+				obj.delay = MISS_FRAMES * MSG_FRAME_MS;
 				_list.push(obj);
 			} else {
 				releaseDamage(obj);
@@ -476,11 +551,20 @@ class Damage {
 			return;
 		}
 
+		// the client draws one sprite a digit, centred DIGIT_PITCH pixels apart (SpawnDamageDigits); a
+		// damage number (MET_NUMBER) is one texture here with the digits at those places
+		const pitched = true;
+		let widest = 0;
+
 		// Calculate canvas width and height
 		for (i = 0, count = numbers.length; i < count; ++i) {
 			frame = numbersData[numbers[i]];
 			width += frame.width + PADDING;
+			widest = Math.max(widest, frame.width);
 			height = Math.max(height, frame.height);
+		}
+		if (pitched) {
+			width = DIGIT_PITCH * (numbers.length - 1) + widest;
 		}
 
 		// Set canvas size (pow of 2 for webgl).
@@ -499,10 +583,14 @@ class Damage {
 		const start_y = (finalHeight - height) >> 1;
 
 		// build texture
+		const centre = finalWidth / 2;
 		width = 0;
 		for (i = 0, count = numbers.length; i < count; ++i) {
 			frame = numbersData[numbers[i]];
-			procCtx.drawImage(frame, start_x + width, start_y + ((height - frame.height) >> 1));
+			const x = pitched
+				? Math.round(centre + (i - (count - 1) / 2) * DIGIT_PITCH - frame.width / 2)
+				: start_x + width;
+			procCtx.drawImage(frame, x, start_y + ((height - frame.height) >> 1));
 			width += frame.width + PADDING;
 		}
 
@@ -521,6 +609,11 @@ class Damage {
 		obj.width = finalWidth;
 		obj.height = finalHeight;
 		obj.isDisposable = true;
+		if (!(obj.type & (Damage.TYPE.COMBO | Damage.TYPE.COMBO_B | Damage.TYPE.HEAL | Damage.TYPE.SP))) {
+			obj.delay = NUMBER_FRAMES * MSG_FRAME_MS;
+			obj.drift = numberDrift(entity);
+			obj.baseZ = entity.position[2];
+		}
 
 		let hitSound;
 		if (entity.objecttype === Entity.TYPE_PC) {
@@ -607,57 +700,58 @@ class Damage {
 
 			perc = (tick - damage.startTick) / damage.delay;
 
-			// Combo title
+			// Combo total: MET_NUMBER_TOTAL (and its blue burst, MET_BLUE_EFFECT)
 			if (damage.type & Damage.TYPE.COMBO || damage.type & Damage.TYPE.COMBO_B) {
-				//Combo title need to remove if new one come up
+				// SpawnDamageDigits removes an actor's total when the next one comes
 				if (damage.startTick < prevCombo[damage.entity.GID]) {
 					continue;
 				}
 				prevCombo[damage.entity.GID] = damage.startTick;
 
-				// TODO: fix it
-				size = Math.min(perc, 0.05) * 70;
-
-				// Remove it
-				if (!(damage.type & Damage.TYPE.COMBO_FINAL) && perc > 0.15) {
-					damage.startTick = 0;
+				const frames = (tick - damage.startTick) / MSG_FRAME_MS;
+				const fade = frames > 90 ? (frames - 90) * 8 : 0;
+				if (damage.scale === undefined) {
+					damage.scale = damage.isBlueBurst ? 3.0 : 0.5;
 				}
+				let up;
+				if (damage.isBlueBurst) {
+					// from scale 3 held to 2; alpha 210 then fading; 15 above the total
+					damage.scale = Math.min(damage.scale + frames * 0.15, 2.0);
+					perc = 1 - Math.max(210 - fade, 0) / 255;
+					up = 12 + 15 + frames * 0.1;
+				} else {
+					// scale 0.5 growing by frames * 0.18 each update to 3; alpha 250 then fading 8 a frame
+					damage.scale = Math.min(damage.scale + frames * 0.18, 3.0);
+					perc = 1 - Math.max(250 - fade, 0) / 255;
+					up = 15 + 12 + frames * 0.1;
+				}
+				size = damage.scale;
 
 				SpriteRenderer.position[0] = damage.entity.position[0];
 				SpriteRenderer.position[1] = damage.entity.position[1];
-				SpriteRenderer.position[2] = damage.entity.position[2] + 7 + perc;
+				SpriteRenderer.position[2] = damage.entity.position[2] + up / 5;
 			}
 
-			// Damage
+			// Damage: MET_NUMBER / MET_NUMBER_CRITICAL, and the critical burst (MET_CRITICAL_EFFECT)
 			else if (damage.type & Damage.TYPE.DAMAGE || damage.type & Damage.TYPE.CRIT) {
-				size = (1 - perc) * 4;
-
-				const motionType = GraphicsSettings.damageMotion || 0;
-
-				// Base Z arc (Bounce)
-				const zArc = Math.sin(-Math.PI / 2 + Math.PI * (0.5 + perc * 1.5)) * 5;
-
-				switch (motionType) {
-					case 1: // Left (Drift X Negative)
-						SpriteRenderer.position[0] = damage.entity.position[0] - perc * 4;
-						SpriteRenderer.position[1] = damage.entity.position[1];
-						break;
-					case 2: // Top (Vertical - No horizontal drift)
-						SpriteRenderer.position[0] = damage.entity.position[0];
-						SpriteRenderer.position[1] = damage.entity.position[1];
-						break;
-					case 3: // Right (Drift X Positive)
-						SpriteRenderer.position[0] = damage.entity.position[0] + perc * 4;
-						SpriteRenderer.position[1] = damage.entity.position[1];
-						break;
-					case 0: // Default (Diagonal)
-					default:
-						SpriteRenderer.position[0] = damage.entity.position[0] + perc * 4;
-						SpriteRenderer.position[1] = damage.entity.position[1] - perc * 4;
-						break;
+				const frames = (tick - damage.startTick) / MSG_FRAME_MS;
+				if (damage.drift) {
+					numberPosition(damage, frames, SpriteRenderer.position);
+				} else {
+					SpriteRenderer.position[0] = damage.entity.position[0];
+					SpriteRenderer.position[1] = damage.entity.position[1];
+					SpriteRenderer.position[2] = damage.entity.position[2] + 2;
+				}
+				if (damage.isCritBurst) {
+					// scale 3 shrinking 0.144 a frame to 1; alpha 255 - 3.45 a frame
+					size = Math.max(3 - frames * 0.24 * 0.6, 1);
+					perc = 1 - Math.max(255 - frames * 3.45, 0) / 255;
+				} else {
+					// scale 5 shrinking 0.24 a frame to 1.2 (1.3 critical); alpha 250 - 3.4 a frame
+					size = Math.max(5 - frames * 0.24, damage.type & Damage.TYPE.CRIT ? 1.3 : 1.2);
+					perc = 1 - Math.max(250 - frames * 3.4, 0) / 255;
 				}
 
-				SpriteRenderer.position[2] = damage.entity.position[2] + 2 + zArc;
 				if (damage.soundFile) {
 					if (damage.type & Damage.TYPE.ENDURE) {
 						Sound.playPosition(EndureSound, damage.entity.position);
@@ -669,20 +763,25 @@ class Damage {
 			}
 
 			// Heal
-			else if (damage.type & Damage.TYPE.HEAL) {
-				size = Math.max((1 - perc * 2) * 3, 0.8);
+			else if (damage.type & (Damage.TYPE.HEAL | Damage.TYPE.SP)) {
+				// MET_NUMBER_HEAL: on the owner, 12 above its feet rising 0.18 a frame; scale 5 shrinking 0.24
+				// a frame to 1; alpha 250 - 2 a frame; 120 frames
+				const frames = (tick - damage.startTick) / MSG_FRAME_MS;
+				size = Math.max(5 - frames * 0.24, 1);
+				perc = 1 - Math.max(250 - frames * 2, 0) / 255;
 				SpriteRenderer.position[0] = damage.entity.position[0];
 				SpriteRenderer.position[1] = damage.entity.position[1];
-				SpriteRenderer.position[2] = damage.entity.position[2] + 2 + (perc < 0.4 ? 0 : (perc - 0.4) * 5);
+				SpriteRenderer.position[2] = damage.entity.position[2] + (12 + frames * 0.18) / 5;
 			}
 
-			// Miss
+			// MET_MISS: on the owner, 12 above its feet rising 0.54 a frame; alpha 250 - 3 a frame; 80 frames
 			else if (damage.type & Damage.TYPE.MISS) {
-				perc = (tick - damage.startTick) / 800;
+				const frames = (tick - damage.startTick) / MSG_FRAME_MS;
+				perc = 1 - Math.max(250 - frames * 3, 0) / 255;
 				size = 0.5;
 				SpriteRenderer.position[0] = damage.entity.position[0];
 				SpriteRenderer.position[1] = damage.entity.position[1];
-				SpriteRenderer.position[2] = damage.entity.position[2] + 3.5 + perc * 7;
+				SpriteRenderer.position[2] = damage.entity.position[2] + (12 + frames * 0.54) / 5;
 			}
 
 			// Miss
@@ -704,6 +803,12 @@ class Damage {
 
 			damage.color[3] = 1.0 - perc;
 
+			// msg.act action 2 (the critical and blue bursts) draws frame 3 at scale 1, 3 pixels up
+			if (damage.isCritBurst || damage.isBlueBurst) {
+				damage.offset[0] = 0;
+				damage.offset[1] = -3 * size;
+				damage.hasOffset = true;
+			}
 			if (damage.hasOffset) {
 				SpriteRenderer.offset[0] = damage.offset[0];
 				SpriteRenderer.offset[1] = damage.offset[1];
@@ -712,6 +817,8 @@ class Damage {
 				SpriteRenderer.offset[1] = 0;
 			}
 
+			SpriteRenderer.xSize = 5;
+			SpriteRenderer.ySize = 5;
 			SpriteRenderer.depth = i;
 
 			SpriteRenderer.color.set(damage.color);

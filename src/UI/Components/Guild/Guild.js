@@ -33,6 +33,7 @@ import cssText from './Guild.css?raw';
 import WinStats from 'UI/Components/WinStats/WinStats.js';
 import Configs from 'Core/Configs.js';
 import UIPreferences from 'Preferences/UI.js';
+import { formatClientTime } from 'UI/GUI/Format.js';
 
 /**
  * Access mask not received yet, which is the client's own sentinel for it
@@ -387,14 +388,7 @@ function _asValue(cell, text, clips) {
  * @return {string} the date, localtime, like the client shows it
  */
 function _formatLastLogin(timestamp) {
-	const date = new Date(timestamp * 1000);
-	const pad = value => `${value}`.padStart(2, '0');
-
-	return DB.getMessage(3011, '%Y.%m.%d')
-		.replace('%Y', date.getFullYear())
-		.replace('%y', pad(date.getFullYear() % 100))
-		.replace('%m', pad(date.getMonth() + 1))
-		.replace('%d', pad(date.getDate()));
+	return formatClientTime(DB.getMessage(3011, '%Y.%m.%d'), timestamp);
 }
 
 /**
@@ -1410,6 +1404,15 @@ Guild.getMemberName = function getMemberName(GID) {
 	// A roster generation that carries no name, or a member already dropped from
 	// it, both land here.
 	return name || DB.getMessage(581, 'Nameless');
+};
+
+/**
+ * GuildInfo::UpdateOnlineMemberCount: the members online, from the list
+ *
+ * @return {number|null} null before the list came
+ */
+Guild.countOnline = function countOnline() {
+	return _members.length ? _members.filter(member => member.CurrentState).length : null;
 };
 
 Guild.updateMemberStatus = function updateMemberStatus(member) {

@@ -29,6 +29,16 @@ EntityRoom.render = () => htmlText;
 EntityRoom.needFocus = false;
 
 /**
+ * @var {boolean} no scrollable regions inside EntityRoom (skips staggered getComputedStyle + MutationObserver)
+ */
+EntityRoom.hasScrollbars = false;
+
+/**
+ * @var {boolean} avoid redundant document.body attach/detach during prepare()
+ */
+EntityRoom.prepareDetached = true;
+
+/**
  * Initialize events
  */
 EntityRoom.init = function init() {};
@@ -124,6 +134,16 @@ EntityRoom.setTitle = function setTitle(title, url) {
 
 	titleEl.addEventListener('mouseenter', this._hoverEnter);
 	titleEl.addEventListener('mouseleave', this._hoverLeave);
+};
+
+/**
+ * The title of the shop the store search pointed to, 0x7DFAFF instead of
+ * white (UIMerchantShopTitle::Paint)
+ *
+ * @param {boolean} on
+ */
+EntityRoom.setHighlight = function setHighlight(on) {
+	this.getRoot().querySelector('.EntityRoom').classList.toggle('search-target', on);
 };
 
 /**

@@ -19,6 +19,8 @@ import Cursor from 'UI/CursorManager.js';
 import BattleMode from 'Controls/BattleMode.js';
 import History from './History.js';
 import UIManager from 'UI/UIManager.js';
+import { tipTagId, tipTagTitle, TIP_TAG_COLOR } from 'DB/TipBox/TipTag.js';
+import { onTipTagClick } from 'UI/GUI/TextLinks.js';
 import GUIComponent from 'UI/GUIComponent.js';
 import 'UI/Elements/Elements.js';
 import ContextMenu from 'UI/Components/ContextMenu/ContextMenu.js';
@@ -28,6 +30,7 @@ import Commands from 'Controls/ProcessCommand.js';
 import ChatBoxSettings from 'UI/Components/ChatBoxSettings/ChatBoxSettings.js';
 import Configs from 'Core/Configs.js';
 import EntityManager from 'Renderer/EntityManager.js';
+import { stripColorCodes } from 'UI/GUI/TextMarkup.js';
 
 /**
  * @var {number} max message in the chatbox
@@ -575,7 +578,7 @@ ChatBox.init = function init() {
 		chatboxEl.addEventListener('contextmenu', event => {
 			const target = event.target;
 			if (target.closest('.body, .contentwrapper, .content')) {
-				if (target.closest('a, .item-link, .event_add_cursor, .chat-function, td.tab')) {
+				if (target.closest('a, .item-link, .tip-link, .event_add_cursor, .chat-function, td.tab')) {
 					return;
 				}
 
@@ -597,7 +600,7 @@ ChatBox.init = function init() {
 	// Clicking interactive elements in chat should not trigger map movement
 	if (chatboxEl) {
 		chatboxEl.addEventListener('mousedown', event => {
-			if (event.target.closest('.content a, .content .item-link')) {
+			if (event.target.closest('.content a, .content .item-link, .content .tip-link')) {
 				event.stopPropagation();
 			}
 		});
@@ -1078,7 +1081,7 @@ ChatBox.onKeyDown = function OnKeyDown(event) {
 						event.stopImmediatePropagation();
 						return true;
 					}
-					messageBox.innerHTML = _historyMessage.previous();
+					messageBox.innerHTML = ChatBox.messageToInputHTML(_historyMessage.previous());
 					break;
 				}
 
@@ -1097,7 +1100,7 @@ ChatBox.onKeyDown = function OnKeyDown(event) {
 						event.stopImmediatePropagation();
 						return true;
 					}
-					messageBox.innerHTML = _historyMessage.next();
+					messageBox.innerHTML = ChatBox.messageToInputHTML(_historyMessage.next());
 					break;
 				}
 
@@ -1300,12 +1303,24 @@ ChatBox.escapeHTML = function escapeHTML(text) {
  * @see docs/reference/chat/text-parsing.md
  */
 ChatBox.messageToHTML = function messageToHTML(text) {
-	return text
-		.replace(/\^[0-9A-Fa-f]{6}/g, '')
+	return stripColorCodes(text)
 		.split(ITEM_LINK)
 		.map((part, i) => {
 			if (!(i % 2)) {
 				return ChatBox.escapeHTML(part);
+			}
+			// a tip tag: "<title>" opening the tip box, nothing for an unknown tip
+			const tipId = tipTagId(part);
+			if (tipId !== null) {
+				const tip = tipTagTitle(tipId);
+				if (!tip) {
+					return '';
+				}
+				const tooltip = tip.label !== tip.title ? ` title="${ChatBox.escapeHTML(tip.title)}"` : '';
+				return (
+					`<span data-tip="${tipId}" class="tip-link"${tooltip} style="color:${TIP_TAG_COLOR}; cursor:pointer;">` +
+					`&lt;${ChatBox.escapeHTML(tip.label)}&gt;</span>`
+				);
 			}
 			const item = DB.parseItemLink(part);
 			return (
@@ -1317,13 +1332,42 @@ ChatBox.messageToHTML = function messageToHTML(text) {
 };
 
 /**
+ * A sent message back in the chat line, as the line holds it while being
+ * written: text escaped, item links and tip tags as their tag spans (the
+ * history keeps the text that was sent, links included)
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+ChatBox.messageToInputHTML = function messageToInputHTML(text) {
+	return String(text || '')
+		.split(ITEM_LINK)
+		.map((part, i) => {
+			if (!(i % 2)) {
+				return ChatBox.escapeHTML(part);
+			}
+			const data = ChatBox.escapeHTML(part);
+			const tipId = tipTagId(part);
+			if (tipId !== null) {
+				const tip = tipTagTitle(tipId);
+				return tip
+					? `<span data-item="${data}" class="item-link" style="color:${TIP_TAG_COLOR};">&lt;${ChatBox.escapeHTML(tip.label)}&gt;</span>`
+					: '';
+			}
+			const item = DB.parseItemLink(part);
+			return `<span data-item="${data}" class="item-link" style="color:#A9B95F;">&lt;${ChatBox.escapeHTML(item.name)}&gt;</span>`;
+		})
+		.join('');
+};
+
+/**
  * Add text to chatbox
  *
  * @see docs/reference/chat/text-parsing.md
  */
 ChatBox.addText = function addText(text, colorType, filterType, color, override) {
 	// The client drops ^RRGGBB codes: a chat line has one colour.
-	text = text.replace(/\^[0-9A-Fa-f]{6}/g, '');
+	text = stripColorCodes(text);
 
 	// An item link turns the line into HTML: the text around it must stay text.
 	if (!override && ITEM_LINK.test(text)) {
@@ -1489,6 +1533,7 @@ ChatBox.updateHeight = function changeHeight(AlwaysVisible) {
 			break;
 
 		default:
+			this._host.style.display = 'block';
 			if (inputEl) inputEl.classList.remove('fix');
 			if (header) header.style.display = '';
 			if (body) body.style.display = '';
@@ -1512,16 +1557,24 @@ ChatBox.updateHeight = function changeHeight(AlwaysVisible) {
 };
 
 function getChatBottomAnchorPx(root, fallback) {
+	if (ChatBox._host && ChatBox._host.style.display === 'none') {
+		return fallback;
+	}
+
 	const inputEl = root.querySelector('.input');
 	if (inputEl && inputEl.style.display !== 'none') {
 		const rect = inputEl.getBoundingClientRect();
-		return rect.bottom;
+		if (rect.width > 0 || rect.height > 0) {
+			return rect.bottom;
+		}
 	}
 
 	const bmEl = root.querySelector('.battlemode');
 	if (bmEl && bmEl.style.display !== 'none') {
 		const rect = bmEl.getBoundingClientRect();
-		return rect.bottom;
+		if (rect.width > 0 || rect.height > 0) {
+			return rect.bottom;
+		}
 	}
 
 	return fallback;
@@ -1846,6 +1899,7 @@ ChatBox._setupItemLinkHandler = function _setupItemLinkHandler() {
 	if (!root) return;
 
 	root.addEventListener('click', event => {
+		if (onTipTagClick(event)) return;
 		const link = event.target.closest('.item-link');
 		if (!link) return;
 

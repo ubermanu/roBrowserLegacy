@@ -10,6 +10,7 @@
  */
 
 import CommonCSS from 'UI/Common.css?raw';
+import { attachFrameTooltips } from 'UI/GUI/ButtonTooltip.js';
 import Mouse from 'Controls/MouseEventHandler.js';
 import Session from 'Engine/SessionStorage.js';
 import ClampToViewport from 'UI/ClampToViewport.js';
@@ -21,6 +22,36 @@ import { MouseMode, frozenBy, setupMouseMode, setupShadowCursorEvents } from 'UI
 import { setupScrollbars } from 'UI/GUI/Scrollbars.js';
 import { parseHTML, processAllDataAttrs, processDataAttrs } from 'UI/GUI/DataAttrs.js';
 import { createUIProxy } from 'UI/GUI/UIProxy.js';
+
+const _supportsAdoptedSheets =
+	typeof CSSStyleSheet !== 'undefined' &&
+	typeof CSSStyleSheet.prototype.replaceSync === 'function' &&
+	typeof ShadowRoot !== 'undefined' &&
+	'adoptedStyleSheets' in ShadowRoot.prototype;
+
+let _commonStyleSheet = null;
+const _componentStyleSheets = new Map();
+
+function getCommonStyleSheet() {
+	if (!_commonStyleSheet) {
+		_commonStyleSheet = new CSSStyleSheet();
+		_commonStyleSheet.replaceSync(CommonCSS);
+	}
+	return _commonStyleSheet;
+}
+
+function getComponentStyleSheet(cssText) {
+	if (!cssText) {
+		return null;
+	}
+	let sheet = _componentStyleSheets.get(cssText);
+	if (!sheet) {
+		sheet = new CSSStyleSheet();
+		sheet.replaceSync(cssText);
+		_componentStyleSheets.set(cssText, sheet);
+	}
+	return sheet;
+}
 
 class GUIComponent {
 	/**
@@ -39,7 +70,10 @@ class GUIComponent {
 
 		this.mouseMode = MouseMode.STOP;
 		this.needFocus = true;
+		this.hasScrollbars = true;
+		this.prepareDetached = false;
 		this.manager = null; // Set by UIManager.addComponent()
+		this._compStyleSheet = null;
 
 		this.__loaded = false;
 		this.__preparing = false;
@@ -100,19 +134,29 @@ class GUIComponent {
 		// Attach Shadow DOM (open for devtools inspection)
 		this._shadow = this._host.attachShadow({ mode: 'open' });
 
-		// Inject Common CSS (shared, immutable)
-		const commonStyle = document.createElement('style');
-		commonStyle.textContent = CommonCSS;
-		this._shadow.appendChild(commonStyle);
+		// Share parsed CSSStyleSheets across ShadowRoots when supported (avoids
+		// reparsing Common.css + component CSS for every cloned component)
+		if (_supportsAdoptedSheets) {
+			const commonSheet = getCommonStyleSheet();
+			const compSheet = getComponentStyleSheet(this._cssText);
+			this._compStyleSheet = compSheet;
+			this._shadow.adoptedStyleSheets = compSheet ? [commonSheet, compSheet] : [commonSheet];
+			this._noCursorStyle = addNoCursorFallback(this._shadow);
+		} else {
+			// Inject Common CSS (shared, immutable)
+			const commonStyle = document.createElement('style');
+			commonStyle.textContent = CommonCSS;
+			this._shadow.appendChild(commonStyle);
 
-		// Hide native cursor where style queries are missing
-		this._noCursorStyle = addNoCursorFallback(this._shadow);
+			// Hide native cursor where style queries are missing
+			this._noCursorStyle = addNoCursorFallback(this._shadow);
 
-		// Inject component CSS (hot-reloadable)
-		const compStyle = document.createElement('style');
-		compStyle.setAttribute('data-component', this.name);
-		compStyle.textContent = this._cssText || '';
-		this._shadow.appendChild(compStyle);
+			// Inject component CSS (hot-reloadable)
+			const compStyle = document.createElement('style');
+			compStyle.setAttribute('data-component', this.name);
+			compStyle.textContent = this._cssText || '';
+			this._shadow.appendChild(compStyle);
+		}
 
 		// Create inner container for component content
 		this._container = document.createElement('div');
@@ -131,7 +175,9 @@ class GUIComponent {
 		// Create jQuery compatibility proxy
 		this._createUIProxy();
 
-		document.body.appendChild(this._host);
+		if (!this.prepareDetached) {
+			document.body.appendChild(this._host);
+		}
 
 		// Initialize (subclass provides this)
 		if (this.init) {
@@ -141,7 +187,12 @@ class GUIComponent {
 		// Mouse intersection handling
 		this._setupMouseMode();
 
-		this._host.remove();
+		// The close button names the key that does the same (client tooltip)
+		attachFrameTooltips(this);
+
+		if (!this.prepareDetached) {
+			this._host.remove();
+		}
 		whenDrawn.suspend(this._host);
 	}
 
@@ -197,8 +248,10 @@ class GUIComponent {
 			this.onAppend();
 		}
 
-		// Scrollbars
-		this._setupScrollbars();
+		// Scrollbars (skipped for lightweight non-scrolling components like EntityRoom)
+		if (this.hasScrollbars !== false) {
+			this._setupScrollbars();
+		}
 
 		// Fix position overflow
 		this._fixPositionOverflow();
@@ -356,6 +409,8 @@ class GUIComponent {
 		// Always inherit behavioral properties
 		cloned.mouseMode = this.mouseMode;
 		cloned.needFocus = this.needFocus;
+		cloned.hasScrollbars = this.hasScrollbars;
+		cloned.prepareDetached = this.prepareDetached;
 
 		if (full) {
 			for (const key of Object.keys(this)) {
@@ -363,6 +418,7 @@ class GUIComponent {
 					key === '_host' ||
 					key === '_shadow' ||
 					key === '_container' ||
+					key === '_compStyleSheet' ||
 					key === 'ui' ||
 					key === '__loaded' ||
 					key === '__preparing' ||
@@ -536,6 +592,11 @@ class GUIComponent {
 	// ─── CSS hot-reload ────────────────────────────────────
 
 	reloadCSS(newCssText) {
+		this._cssText = newCssText;
+		if (this._compStyleSheet) {
+			this._compStyleSheet.replaceSync(newCssText || '');
+			return;
+		}
 		if (this._shadow) {
 			const existing = this._shadow.querySelector('style[data-component]');
 			if (existing) {

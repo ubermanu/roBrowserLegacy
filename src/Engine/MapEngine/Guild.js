@@ -23,6 +23,7 @@ import EntityManager from 'Renderer/EntityManager.js';
 import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
 import Guild from 'UI/Components/Guild/Guild.js';
 import GuildCompanion from 'UI/Components/GuildCompanion/GuildCompanion.js';
+import GuildStorageLog from 'UI/Components/GuildStorageLog/GuildStorageLog.js';
 import UIManager from 'UI/UIManager.js';
 import Configs from 'Core/Configs.js';
 import MiniMap from 'UI/Components/MiniMap/MiniMap.js';
@@ -114,6 +115,7 @@ class GuildEngine {
 		Network.hookPacket(PACKET.ZC.ACK_REQ_ALLY_GUILD, onGuildAllianceResult);
 		Network.hookPacket(PACKET.ZC.ACK_REQ_HOSTILE_GUILD, onGuildHostilityResult);
 		Network.hookPacket(PACKET.ZC.GUILD_AGIT_INFO, onGuildCastleInfo);
+		Network.hookPacket(PACKET.ZC.ACK_GUILDSTORAGE_LOG, pkt => GuildStorageLog.onLog(pkt));
 
 		// Hook UI
 		Guild.onGuildInfoRequest = GuildEngine.requestInfo;
@@ -685,6 +687,8 @@ function onMemberMove(pkt) {
  * @param {object} pkt - PACKET.ZC.GUILD_INFO
  */
 function onGuildInfo(pkt) {
+	// The members online, which the battleground queue checks
+	Session.guildOnlineCount = pkt.userNum;
 	Guild.setGuildInformations(pkt);
 }
 
@@ -887,6 +891,7 @@ function onGuildMembers(pkt) {
 	// Only the oldest list carries a note, and only the later ones a last
 	// login. The column shown follows the packet.
 	Guild.setMembers(pkt.memberInfo, pkt instanceof PACKET.ZC.MEMBERMGR_INFO);
+	updateOnlineCount();
 }
 
 /**
@@ -1036,6 +1041,7 @@ function onGuildDestroy(pkt) {
 			Session.guildName = '';
 			Session.isGuildMaster = false;
 			Session.guildPermission = 0;
+			Session.guildOnlineCount = 0;
 			Session.Entity.GUID = 0;
 			// After the flags, never before: the window is a singleton and reset
 			// repaints from them.
@@ -1130,6 +1136,18 @@ function onGuildInviteResult(pkt) {
  */
 function onGuildMemberStatus(pkt) {
 	Guild.updateMemberStatus(pkt);
+	updateOnlineCount();
+}
+
+/**
+ * GuildInfo::UpdateOnlineMemberCount: a member list, once one came, counts
+ * the members online as they log in and out (the battleground queue checks it)
+ */
+function updateOnlineCount() {
+	const online = Guild.countOnline();
+	if (online !== null) {
+		Session.guildOnlineCount = online;
+	}
 }
 
 /**
@@ -1167,6 +1185,7 @@ function reportDeparture(charName, reasonDesc, isSelf, announceID, reasonID) {
 	Session.guildName = '';
 	Session.isGuildMaster = false;
 	Session.guildPermission = 0;
+	Session.guildOnlineCount = 0;
 	Session.Entity.GUID = 0;
 	Guild.reset();
 }

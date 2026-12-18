@@ -1,17 +1,42 @@
 import Client from 'Core/Client.js';
 import TextEncoding from 'Utils/CodepageManager.js';
 import { lua } from 'DB/Loaders/LuaRuntime.js';
+import ParsedTableCache from 'DB/Loaders/ParsedTableCache.js';
 import MapInfo from 'DB/Map/MapTable.js';
 import TownInfo from 'DB/TownInfo.js';
 
 export const MapTable = {};
 export const mapState = { mapalias: {} };
+export const LoadedMapInfo = {};
+export const LoadedTownInfo = {};
 const mapNames = new WeakMap();
 const loadedDisplayNames = new Set();
 const builtInDisplayNames = new Map(Object.entries(MapInfo).map(([key, info]) => [key, info.displayName]));
 
+export function getMapInfoEntry(mapname) {
+	if (Object.prototype.hasOwnProperty.call(LoadedMapInfo, mapname)) {
+		return LoadedMapInfo[mapname];
+	}
+	return MapInfo[mapname] || null;
+}
+
 export function resetLoadedMapNames() {
 	loadedDisplayNames.clear();
+	for (const key of Object.keys(LoadedMapInfo)) {
+		delete LoadedMapInfo[key];
+	}
+}
+
+export function mergeLoadedTownInfo(parsedTowns) {
+	if (parsedTowns && typeof parsedTowns === 'object') {
+		Object.assign(LoadedTownInfo, parsedTowns);
+	}
+}
+
+export function resetLoadedTownInfo() {
+	for (const key of Object.keys(LoadedTownInfo)) {
+		delete LoadedTownInfo[key];
+	}
 }
 
 function ensureMap(key) {
@@ -27,14 +52,14 @@ function attachMapName(key, map) {
 		configurable: true,
 		get() {
 			return (
-				(loadedDisplayNames.has(key) && MapInfo[key] && MapInfo[key].displayName) ||
+				(loadedDisplayNames.has(key) && LoadedMapInfo[key] && LoadedMapInfo[key].displayName) ||
 				state.legacyName ||
 				builtInDisplayNames.get(key)
 			);
 		},
 		set(value) {
-			if (loadedDisplayNames.has(key) && MapInfo[key] && MapInfo[key].displayName)
-				MapInfo[key].displayName = value;
+			if (loadedDisplayNames.has(key) && LoadedMapInfo[key] && LoadedMapInfo[key].displayName)
+				LoadedMapInfo[key].displayName = value;
 			else state.legacyName = value;
 		}
 	});
@@ -66,69 +91,119 @@ export function createMapDatabase(DB, getUserCharpage) {
 			.then(async file => {
 				let success = false;
 				try {
-					console.log('Loading file "' + filename + '"...');
-					// check if file is ArrayBuffer and convert to Uint8Array if necessary
-					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+					await ParsedTableCache.runSerializedForLuaVm(instance, async () => {
+						let mounted = false;
+						try {
+							console.log('Loading file "' + filename + '"...');
+							// check if file is ArrayBuffer and convert to Uint8Array if necessary
+							const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 
-					// get context, a proxy. It will be used to interact with lua conveniently
-					const ctx = instance.ctx;
-					const userCharpage = resolveUserCharpage();
+							// get context, a proxy. It will be used to interact with lua conveniently
+							const ctx = instance.ctx;
+							const userCharpage = resolveUserCharpage();
 
-					// create mapInfo required functions in context
-					ctx.AddMapDisplayName = (name, displayName, notify_enter) => {
-						const decoded_name = userStringDecoder.decode(name);
-						MapInfo[decoded_name] = {
-							displayName: userStringDecoder.decode(displayName, userCharpage),
-							notifyEnter: notify_enter,
-							signName: {
-								subTitle: null,
-								mainTitle: null
-							},
-							backgroundBmp: null
-						};
-						loadedDisplayNames.add(decoded_name);
+							// create mapInfo required functions in context
+							const parsedMapInfo = {};
+							const parsedDisplayNames = new Set();
 
-						return 1;
-					};
+							function ensureParsedMapInfo(decodedName) {
+								if (parsedMapInfo[decodedName]) {
+									return parsedMapInfo[decodedName];
+								}
+								const existing = getMapInfoEntry(decodedName);
+								if (!existing) {
+									return null;
+								}
+								parsedMapInfo[decodedName] = {
+									...existing,
+									signName: existing.signName
+										? { ...existing.signName }
+										: {
+												subTitle: null,
+												mainTitle: null
+											}
+								};
+								return parsedMapInfo[decodedName];
+							}
 
-					ctx.AddMapSignName = (name, subTitle, mainTitle) => {
-						const decoded_name = userStringDecoder.decode(name);
-						const decoded_subTitle =
-							subTitle && subTitle.length > 1 ? userStringDecoder.decode(subTitle, userCharpage) : null;
-						const decoded_mainTitle =
-							mainTitle && mainTitle.length > 1
-								? userStringDecoder.decode(mainTitle, userCharpage)
-								: null;
-						MapInfo[decoded_name].signName = {
-							subTitle: decoded_subTitle,
-							mainTitle: decoded_mainTitle
-						};
-						return 1;
-					};
+							ctx.AddMapDisplayName = (name, displayName, notify_enter) => {
+								const decoded_name = userStringDecoder.decode(name);
+								parsedMapInfo[decoded_name] = {
+									displayName: userStringDecoder.decode(displayName, userCharpage),
+									notifyEnter: notify_enter,
+									signName: {
+										subTitle: null,
+										mainTitle: null
+									},
+									backgroundBmp: null
+								};
+								parsedDisplayNames.add(decoded_name);
 
-					ctx.AddMapBackgroundBmp = (name, backgroundBmp) => {
-						const decoded_name = userStringDecoder.decode(name);
-						MapInfo[decoded_name].backgroundBmp = backgroundBmp
-							? userStringDecoder.decode(backgroundBmp)
-							: 'field';
-						return 1;
-					};
+								return 1;
+							};
 
-					// mount file
-					instance.mountFile(filename, buffer);
+							ctx.AddMapSignName = (name, subTitle, mainTitle) => {
+								const decoded_name = userStringDecoder.decode(name);
+								const entry = ensureParsedMapInfo(decoded_name);
+								if (entry) {
+									const decoded_subTitle =
+										subTitle && subTitle.length > 1
+											? userStringDecoder.decode(subTitle, userCharpage)
+											: null;
+									const decoded_mainTitle =
+										mainTitle && mainTitle.length > 1
+											? userStringDecoder.decode(mainTitle, userCharpage)
+											: null;
+									entry.signName = {
+										subTitle: decoded_subTitle,
+										mainTitle: decoded_mainTitle
+									};
+								}
+								return 1;
+							};
 
-					// execute file
-					await instance.doFile(filename);
+							ctx.AddMapBackgroundBmp = (name, backgroundBmp) => {
+								const decoded_name = userStringDecoder.decode(name);
+								const entry = ensureParsedMapInfo(decoded_name);
+								if (entry) {
+									entry.backgroundBmp = backgroundBmp
+										? userStringDecoder.decode(backgroundBmp)
+										: 'field';
+								}
+								return 1;
+							};
 
-					// execute main function
-					instance.doStringSync('main()');
-					updateMapTable();
-					success = true;
+							// mount file
+							instance.mountFile(filename, buffer);
+							mounted = true;
+
+							// execute file
+							await instance.doFile(filename);
+
+							// execute main function
+							instance.doStringSync('main()');
+							for (const [key, info] of Object.entries(parsedMapInfo)) {
+								LoadedMapInfo[key] = info;
+							}
+							for (const key of parsedDisplayNames) {
+								loadedDisplayNames.add(key);
+							}
+							updateMapTable();
+							success = true;
+						} finally {
+							// release file from memmory
+							if (mounted) {
+								try {
+									instance.unmountFile(filename);
+								} catch (_err) {
+									// Ignore cleanup errors so original Lua error is never masked
+								}
+							}
+						}
+					});
 				} catch (error) {
 					console.error('[loadMapTbl] Error: ', error);
 				} finally {
-					// release file from memmory
-					instance.unmountFile(filename);
 					// call onEnd
 					onEnd(success);
 				}
@@ -170,6 +245,9 @@ export function createMapDatabase(DB, getUserCharpage) {
 	}
 	class MapDatabase {
 		static getTownInfo(mapname) {
+			if (Object.prototype.hasOwnProperty.call(LoadedTownInfo, mapname)) {
+				return LoadedTownInfo[mapname];
+			}
 			return TownInfo[mapname] || null;
 		}
 		static getMap(mapname) {
@@ -197,7 +275,7 @@ export function createMapDatabase(DB, getUserCharpage) {
 		}
 
 		static getMapInfo(mapname) {
-			return MapInfo[mapname] || null;
+			return getMapInfoEntry(mapname);
 		}
 
 		static isIndoor(mapname) {

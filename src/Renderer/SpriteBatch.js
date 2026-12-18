@@ -11,6 +11,10 @@
  * with one drawArraysInstanced, in the order the sprites were recorded, so
  * blending and depth come out as they did one sprite at a time.
  *
+ * The sprites (not the shadows) are drawn twice, as the client draws its depth-sorted alpha queue
+ * (CRendererDX9::DrawDepthSortedAlphaQueue): first the fragments whose alpha is 159 or more, writing depth,
+ * then the rest without writing it. A sprite's soft edge so never hides what is drawn after it.
+ *
  * Two things make consecutive sprites share a run:
  * - every frame of every sprite file, and every palette, is packed into the
  *   textures of SpriteAtlas, which each sprite picks from with its own
@@ -28,6 +32,7 @@
 import WebGL from 'Utils/WebGL.js';
 import glMatrix from 'Utils/gl-matrix.js';
 import SpriteAtlas from './SpriteAtlas.js';
+import PerfProbe from 'Core/PerfProbe.js';
 import _vertexShader from './SpriteBatch.vs?raw';
 import _fragmentShader from './SpriteBatch.fs?raw';
 
@@ -39,7 +44,7 @@ const mat4 = glMatrix.mat4;
  *  4- 7 offset xy, size xy (world units)
  *  8-11 color
  * 12-15 texture rectangle (u0, v0, u1, v1)
- * 16-19 angle, depth, shadow, ignoreDepthMinCap (0 or 1)
+ * 16-19 angle, depth, shadow, padding
  * 20-23 source (see below), atlas layer, palette row, padding
  *
  * The source is where the sprite's pixels are: SOURCE_OWN its own texture
@@ -124,7 +129,7 @@ const _modelView = new Float32Array(16);
 const _viewModel = new Float32Array(16);
 const _projection = new Float32Array(16);
 const _fogColor = new Float32Array(3);
-const _frame = { fogUse: false, fogNear: 0, fogFar: 0, zoom: 1 };
+const _frame = { fogUse: false, fogNear: 0, fogFar: 0, zoom: 1, depthSlope: 0, rhwBias: [0, 0, 0] };
 
 // The GL state at open(), and as flush() leaves it
 const _glState = { depthTest: true, depthMask: true, blendOne: null };
@@ -222,7 +227,7 @@ class SpriteBatch {
 	 * Capture the uniforms SpriteRenderer.bind3DContext set, for the runs
 	 * recorded after it.
 	 */
-	static setFrame(modelView, projection, fog, zoom) {
+	static setFrame(modelView, projection, fog, zoom, depthSlope = 0, rhwBias = [0, 0, 0]) {
 		_modelView.set(modelView);
 		_projection.set(projection);
 		mat4.invert(_viewModel, _modelView);
@@ -231,6 +236,8 @@ class SpriteBatch {
 		_frame.fogFar = fog.far;
 		_fogColor.set(fog.color);
 		_frame.zoom = zoom;
+		_frame.depthSlope = depthSlope;
+		_frame.rhwBias = rhwBias;
 	}
 
 	/**
@@ -387,6 +394,8 @@ class SpriteBatch {
 
 		const gl = _gl;
 		const uniform = _program.uniform;
+		const perfOn = PerfProbe.enabled;
+		const upT0 = perfOn ? performance.now() : 0;
 
 		// One upload for both queues
 		if (_upload.length < total * FLOATS) {
@@ -399,6 +408,13 @@ class SpriteBatch {
 		// the one the previous frame's draws still read makes the driver wait.
 		gl.bindBuffer(gl.ARRAY_BUFFER, _instanceBuffer);
 		gl.bufferData(gl.ARRAY_BUFFER, _upload, gl.STREAM_DRAW, 0, total * FLOATS);
+		if (perfOn) {
+			PerfProbe.endPhase(PerfProbe.PHASE.BATCH_UPLOAD, upT0);
+			PerfProbe.inc(PerfProbe.COUNTER.BATCH_SPRITES, main.count);
+			PerfProbe.inc(PerfProbe.COUNTER.BATCH_SHADOW_SPRITES, shadow.count);
+			PerfProbe.inc(PerfProbe.COUNTER.BATCH_RUNS, shadow.runCount + main.runCount);
+		}
+		const drawT0 = perfOn ? performance.now() : 0;
 
 		gl.useProgram(_program);
 		gl.bindVertexArray(_vao);
@@ -407,6 +423,8 @@ class SpriteBatch {
 		gl.uniformMatrix4fv(uniform.uModelViewMat, false, _modelView);
 		gl.uniformMatrix4fv(uniform.uViewModelMat, false, _viewModel);
 		gl.uniform1f(uniform.uCameraZoom, _frame.zoom);
+		gl.uniform1f(uniform.uSpriteDepthSlope, _frame.depthSlope);
+		gl.uniform3fv(uniform.uSpriteRhwBias, _frame.rhwBias);
 		gl.uniform1i(uniform.uFogUse, _frame.fogUse);
 		gl.uniform1f(uniform.uFogNear, _frame.fogNear);
 		gl.uniform1f(uniform.uFogFar, _frame.fogFar);
@@ -434,9 +452,29 @@ class SpriteBatch {
 			palette = null,
 			draws = 0;
 
-		const play = (queue, base) => {
+		let alphaPass = -1;
+		/**
+		 * @param {object} queue
+		 * @param {number} base its first instance in the upload
+		 * @param {number} pass 0 every fragment as recorded; 1 the fragments at or over the client's 159, as
+		 * recorded; 2 those under it, without depth (CRendererDX9::DrawDepthSortedAlphaQueue). An additive run
+		 * is drawn whole in the first pass: the client queues it apart (DrawDepthSortedAdditiveQueue).
+		 */
+		const play = (queue, base, pass) => {
+			let blend = _glState.blendOne;
 			for (let r = 0; r < queue.runCount; r++) {
 				const run = queue.runs[r];
+				if (run.blendOne !== null) {
+					blend = run.blendOne;
+				}
+				const runPass = pass === 0 || blend ? 0 : pass;
+				if (pass === 2 && runPass === 0) {
+					continue;
+				}
+				if (runPass !== alphaPass) {
+					gl.uniform1i(uniform.uAlphaPass, (alphaPass = runPass));
+				}
+				const depthMask = pass === 2 ? false : run.depthMask;
 
 				if (run.depthTest !== _glState.depthTest) {
 					_glState.depthTest = run.depthTest;
@@ -446,12 +484,12 @@ class SpriteBatch {
 						gl.disable(gl.DEPTH_TEST);
 					}
 				}
-				if (run.depthMask !== _glState.depthMask) {
-					gl.depthMask((_glState.depthMask = run.depthMask));
+				if (depthMask !== _glState.depthMask) {
+					gl.depthMask((_glState.depthMask = depthMask));
 				}
-				if (run.blendOne !== null && run.blendOne !== _glState.blendOne) {
-					_glState.blendOne = run.blendOne;
-					gl.blendFunc(gl.SRC_ALPHA, run.blendOne ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+				if (blend !== null && blend !== _glState.blendOne) {
+					_glState.blendOne = blend;
+					gl.blendFunc(gl.SRC_ALPHA, blend ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
 				}
 				if (run.noCorrection !== noCorrection) {
 					gl.uniform1i(uniform.uDisableDepthCorrection, (noCorrection = run.noCorrection));
@@ -478,12 +516,24 @@ class SpriteBatch {
 			}
 		};
 
-		play(shadow, 0);
-		play(main, shadow.count);
+		play(shadow, 0, 0);
+		const blendBefore = _glState.blendOne;
+		play(main, shadow.count, 1);
+		// the second pass starts from the blend the first one did
+		if (blendBefore !== null && blendBefore !== _glState.blendOne) {
+			_glState.blendOne = blendBefore;
+			gl.blendFunc(gl.SRC_ALPHA, blendBefore ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+		}
+		play(main, shadow.count, 2);
 
 		gl.bindVertexArray(null);
 		shadow.clear();
 		main.clear();
+
+		if (perfOn) {
+			PerfProbe.endPhase(PerfProbe.PHASE.BATCH_DRAW, drawT0);
+			PerfProbe.inc(PerfProbe.COUNTER.BATCH_DRAWS, draws);
+		}
 
 		// Leave the state recording ended in, for whatever draws next
 		if (state.depthTest !== _glState.depthTest) {

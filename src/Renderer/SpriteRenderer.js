@@ -28,13 +28,22 @@ const MAX_COLORS_PER_PALETTE = 8;
  */
 function RenderCanvas3D(isBlendModeOne) {
 	// Nothing to render ?
-	if (!this.image.texture || !this.color[3]) {
+	if (!this.color[3]) {
 		return;
 	}
 
-	// Inside a batch (the entity pass): record it, SpriteBatch draws it later
+	// Inside a batch (the entity pass): record it, SpriteBatch draws it later.
+	// Allow texture === null when image.frame && image.spr are provided so
+	// SpriteAtlas can pack the frame without triggering lazy standalone GL uploads.
 	if (SpriteBatch.active) {
+		if (!this.image.texture && !(this.image.frame && this.image.spr)) {
+			return;
+		}
 		RecordCanvas3D.call(this, isBlendModeOne);
+		return;
+	}
+
+	if (!this.image.texture) {
 		return;
 	}
 
@@ -78,7 +87,6 @@ function RenderCanvas3D(isBlendModeOne) {
 		gl.uniform1i(uniform.uDisableDepthCorrection, disableDepthCorrection);
 	}
 
-	gl.uniform1i(uniform.uIgnoreZindexCap, this.ignoreDepthMinCap);
 	gl.uniform1f(uniform.uSpriteRendererZindex, this.zIndex++);
 
 	// Rotate
@@ -98,7 +106,11 @@ function RenderCanvas3D(isBlendModeOne) {
 	_size[0] = (this.size[0] / 175.0) * this.xSize;
 	_size[1] = (this.size[1] / 175.0) * this.ySize;
 
-	gl.uniform4fv(uniform.uSpriteRendererColor, this.color);
+	_litColor[0] = this.color[0] * this.light[0];
+	_litColor[1] = this.color[1] * this.light[1];
+	_litColor[2] = this.color[2] * this.light[2];
+	_litColor[3] = this.color[3];
+	gl.uniform4fv(uniform.uSpriteRendererColor, _litColor);
 	gl.uniform2fv(uniform.uSpriteRendererSize, _size);
 	gl.uniform2fv(uniform.uSpriteRendererOffset, _offset);
 	gl.uniform1i(uniform.uIsRGBA, this.sprite ? this.sprite.type : 1);
@@ -136,7 +148,11 @@ function RecordCanvas3D(isBlendModeOne) {
 	// A frame of a sprite file (set by Entity.renderLayer) is drawn from the
 	// shared atlas, and its palette from the palette atlas, so the next layer
 	// and the next entity, whatever files they use, can share the run.
-	if (image.frame && image.spr && image.frame.texture === texture) {
+	if (
+		image.frame &&
+		image.spr &&
+		(texture === null || image.frame._texture === texture || image.frame.texture === texture)
+	) {
 		const rect = SpriteBatch.atlasFor(image.spr, image.frame);
 
 		// RGBA frames have no palette, palette frames always have one
@@ -156,10 +172,17 @@ function RecordCanvas3D(isBlendModeOne) {
 					palette = null;
 				}
 			}
+		} else if (texture === null && image.frame.width > 0 && image.frame.height > 0) {
+			// Fallback outside the atlas: trigger lazy per-frame WebGLTexture upload
+			texture = image.frame.texture;
 		}
 	}
 	image.frame = null;
 	image.spr = null;
+
+	if (source === SpriteBatch.SOURCE_OWN && !texture) {
+		return;
+	}
 
 	const data = SpriteBatch.record(
 		this.shadowQueue ? SpriteBatch.SHADOW : SpriteBatch.MAIN,
@@ -182,9 +205,11 @@ function RecordCanvas3D(isBlendModeOne) {
 	data[o++] = (this.offset[1] / 175.0) * this.ySize - 0.5;
 	data[o++] = (this.size[0] / 175.0) * this.xSize;
 	data[o++] = (this.size[1] / 175.0) * this.ySize;
-	data[o++] = this.color[0];
-	data[o++] = this.color[1];
-	data[o++] = this.color[2];
+	// CRenderObject::DrawShadow colours the shadow with its cell alone, unlit (GameObject.cpp)
+	const light = this.shadowQueue ? _unlit : this.light;
+	data[o++] = this.color[0] * light[0];
+	data[o++] = this.color[1] * light[1];
+	data[o++] = this.color[2] * light[2];
 	data[o++] = this.color[3];
 	data[o++] = u0;
 	data[o++] = v0;
@@ -193,7 +218,7 @@ function RecordCanvas3D(isBlendModeOne) {
 	data[o++] = this.angle;
 	data[o++] = this.depth;
 	data[o++] = this.shadow;
-	data[o++] = this.ignoreDepthMinCap ? 1 : 0;
+	data[o++] = 0;
 	data[o++] = source;
 	data[o++] = layer;
 	data[o] = paletteRow;
@@ -297,6 +322,39 @@ function fillImageData(imageData, frame, pal, color) {
 			}
 		}
 	}
+}
+
+/**
+ * How much further a sprite point lies for each NDC unit it is below its actor on screen (SpriteRenderer.vs).
+ * The client's g_tangent (CameraSmoothing): 0.16 * tan(-pitch) * 480 / rows client units a pixel, with
+ * rows / 2 pixels an NDC unit and 5 client units a world unit.
+ *
+ * @param {number} latitude the camera's -pitch (Camera.getLatitude), in degrees
+ * @returns {number} world units
+ */
+export function spriteDepthSlope(latitude) {
+	// ClientSine / ClientCosine of the truncated degrees
+	const degrees = Math.min(Math.max(Math.trunc(latitude), 0), 89);
+	return 7.68 * Math.tan((degrees * Math.PI) / 180);
+}
+
+/**
+ * The client's rhw bias of a sprite point (CRenderObject::PrepareSprite), as SpriteRenderer.vs adds it:
+ * (depthLayer + 3 + layer) * g_cameraScaleY + distanceScale * g_cameraScaleX. CameraSmoothing scales both by
+ * 300 / the camera distance, g_cameraScaleY by sin(-pitch) / sin 45; distanceScale is the actor's rhw times
+ * viewport.scaleX / 7 / g_heightScale, which is 384 / (1.34 * 7 * tan 7.5deg) at any window size.
+ *
+ * @param {number} latitude the camera's -pitch (Camera.getLatitude), in degrees
+ * @param {number} zoom Camera.zoom: the client's camera distance / 2.5
+ * @returns {Array<number>} [per sprite, per layer, per actor rhw] (client units)
+ */
+export function spriteRhwBias(latitude, zoom) {
+	const degrees = Math.min(Math.max(Math.trunc(latitude), 0), 89);
+	const ratio = 300 / Math.max(zoom * 2.5, 1);
+	const scaleY = ((ratio * Math.sin((degrees * Math.PI) / 180)) / Math.sin(Math.PI / 4)) * 0.000009;
+	const scaleX = ratio * 0.000036;
+	const distanceScale = 384 / (1.34 * 7 * Math.tan(0.13089966773986816));
+	return [3 * scaleY, scaleY, distanceScale * scaleX];
 }
 
 export function getFrameCanvas(_cache, frame, pal, color) {
@@ -422,6 +480,12 @@ let _lastGroupId = 0;
  * @type {number} last shadow used
  */
 let _shadow = null;
+
+/**
+ * @type {Float32Array} sprite colour times its light
+ */
+const _unlit = [1, 1, 1];
+const _litColor = new Float32Array(4);
 
 /**
  * @type {number} last rotation angle used
@@ -563,9 +627,32 @@ class SpriteRenderer {
 	static render = null;
 
 	/**
-	 * @type {number} sprite shadow (mult * color)
+	 * @type {Float32Array} light the sprite colour is multiplied by: the ground's RGB light under an
+	 * actor (CRenderObject::PrepareSprite), else white
 	 */
-	static shadow = 1.0;
+	static light = new Float32Array([1, 1, 1]);
+
+	/**
+	 * Grey light, kept for the callers that set a shadow (mult * color)
+	 *
+	 * @type {number}
+	 */
+	static get shadow() {
+		return 1.0;
+	}
+
+	static set shadow(value) {
+		this.light[0] = this.light[1] = this.light[2] = value;
+	}
+
+	/**
+	 * Light the next sprites with an RGB colour
+	 */
+	static setLight(red, green, blue) {
+		this.light[0] = red;
+		this.light[1] = green;
+		this.light[2] = blue;
+	}
 
 	/**
 	 * @type {number} sprite angle rotation
@@ -631,14 +718,9 @@ class SpriteRenderer {
 	static groupId = 0;
 
 	/**
-	 * @type {boolean} disable depth correction (ray-plane) for current draw
+	 * @type {boolean} disable the client's sprite depth (clientSpriteDepth in SpriteRenderer.vs) for current draw
 	 */
 	static disableDepthCorrection = false;
-
-	/**
-	 * @type {boolean} cached depth test state
-	 */
-	static ignoreDepthMinCap = false;
 
 	/**
 	 * @type {number} width unity
@@ -694,7 +776,8 @@ class SpriteRenderer {
 			this.flushBatch();
 			SpriteBatch.invalidate();
 		}
-		SpriteBatch.setFrame(modelView, projection, fog, Camera.zoom);
+		const rhwBias = spriteRhwBias(Camera.getLatitude(), Camera.zoom);
+		SpriteBatch.setFrame(modelView, projection, fog, Camera.zoom, spriteDepthSlope(Camera.getLatitude()), rhwBias);
 
 		gl.useProgram(_program);
 		gl.uniformMatrix4fv(uniform.uProjectionMat, false, projection);
@@ -718,6 +801,8 @@ class SpriteRenderer {
 		// Camera position for billboarding
 		gl.uniform1f(uniform.uCameraZoom, Camera.zoom);
 		gl.uniform1f(uniform.uCameraLatitude, Camera.getLatitude());
+		gl.uniform1f(uniform.uSpriteDepthSlope, spriteDepthSlope(Camera.getLatitude()));
+		gl.uniform3fv(uniform.uSpriteRhwBias, rhwBias);
 		gl.uniform1i(uniform.uDisableDepthCorrection, (_disableDepthCorrection = false));
 
 		// Enable all attributes

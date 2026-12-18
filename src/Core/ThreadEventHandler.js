@@ -10,6 +10,7 @@
 
 import FileManager from 'Core/FileManager.js';
 import FileSystem from 'Core/FileSystem.js';
+import { collectLoadFileTransferables, collectMapDataTransferables } from 'Core/ThreadTransfer.js';
 import MapLoader from 'Loaders/MapLoader.js';
 
 /**
@@ -50,6 +51,13 @@ onmessage = function receive(event) {
 
 		// Save full client and use it
 		case 'CLIENT_INIT':
+			if (msg.data.cacheVersion !== undefined) {
+				FileManager.cacheVersion = msg.data.cacheVersion ?? '';
+			}
+			if (msg.data.enableResourceCache !== undefined) {
+				FileManager.enableResourceCache = !!msg.data.enableResourceCache;
+			}
+
 			FileSystem.bind('onprogress', function (progress) {
 				postMessage({ type: 'CLIENT_SAVE_PROGRESS', data: progress });
 			});
@@ -87,6 +95,35 @@ onmessage = function receive(event) {
 			FileManager.filesAlias = msg.data;
 			break;
 
+		// Update persistent resource cache version scope
+		case 'SET_CACHE_VERSION':
+			FileManager.cacheVersion = msg.data ?? '';
+			break;
+
+		// Clear persistent resource cache
+		case 'CLEAR_RESOURCE_CACHE':
+			FileManager.clearCache(!!msg.data?.currentNamespaceOnly).then(result => {
+				if (msg.uid) {
+					postMessage({
+						uid: msg.uid,
+						arguments: [result, null, msg.data]
+					});
+				}
+			});
+			break;
+
+		// Get persistent resource cache statistics
+		case 'GET_RESOURCE_CACHE_STATS':
+			FileManager.getCacheStats(!!msg.data?.currentNamespaceOnly).then(stats => {
+				if (msg.uid) {
+					postMessage({
+						uid: msg.uid,
+						arguments: [stats, null, msg.data]
+					});
+				}
+			});
+			break;
+
 		// Get a file from client/grf
 		case 'GET_FILE':
 			FileManager.get(msg.data.filename, function (result, error) {
@@ -113,10 +150,16 @@ onmessage = function receive(event) {
 					}
 
 					if (msg.uid) {
-						postMessage({
+						const payload = {
 							uid: msg.uid,
 							arguments: [result, error, msg.data]
-						});
+						};
+						const transferables = collectLoadFileTransferables(result);
+						if (transferables.length) {
+							postMessage(payload, transferables);
+						} else {
+							postMessage(payload);
+						}
 					}
 				},
 				msg.data.args
@@ -152,7 +195,13 @@ onmessage = function receive(event) {
 			};
 
 			map.ondata = function (type, data) {
-				postMessage({ type: type, data: data, request: msg.uid });
+				const payload = { type: type, data: data, request: msg.uid };
+				const transferables = collectMapDataTransferables(type, data);
+				if (transferables.length) {
+					postMessage(payload, transferables);
+				} else {
+					postMessage(payload);
+				}
 			};
 
 			map.load(msg.data);

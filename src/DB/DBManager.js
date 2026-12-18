@@ -17,11 +17,10 @@ import { getMonsterName } from 'DB/Monsters/MonsterDatabase.js';
 
 import { getSkillName, getSkillDescription } from 'DB/Skills/SkillDescriptions.js';
 
-import { getHatResource } from 'DB/Effects/HatEffectLoader.js';
-
 import { createItemLink, parseItemLink, getItemNameFromLink } from 'DB/Items/ItemLink.js';
 import { formatUnixDate, formatMsgToHtml } from 'DB/System/Formatting.js';
 import ExternalSettings from 'DB/System/ExternalSettings.js';
+import ParsedTableCache from 'DB/Loaders/ParsedTableCache.js';
 
 // Sex-specific asset path components.
 
@@ -63,8 +62,24 @@ class DB {
 	static isLoaded = false;
 	static count = 0;
 	static index = 0;
+
+	/**
+	 * @type {number} how many times the client's data was (re)loaded: after a server switch it
+	 * may come from another archive, so what was built from the previous one is stale
+	 */
+	static generation = 0;
+
 	static async lazyInit() {
+		DB.generation++;
 		return await bootstrap.lazyInit(...arguments);
+	}
+
+	static clearParsedTableCache(tableId = null) {
+		return ParsedTableCache.clear(tableId);
+	}
+
+	static getParsedTableCacheStats(tableId = null) {
+		return ParsedTableCache.getStats(tableId);
 	}
 
 	static getAllTitles() {
@@ -73,6 +88,10 @@ class DB {
 
 	static getAchievementTable() {
 		return systemDatabase.SystemDatabase.getAchievementTable(...arguments);
+	}
+
+	static getAchievementTableVersion() {
+		return systemDatabase.SystemDatabase.getAchievementTableVersion(...arguments);
 	}
 
 	static getTitleString(titleID) {
@@ -408,7 +427,11 @@ class DB {
 		return EquipmentRules.hasJobShieldSprite(...arguments);
 	}
 
-	static getPCAttackMotion(job, sex, itemID, isDualWeapon) {
+	static isSecondaryAttackMode(job, sex, weapon) {
+		return EquipmentRules.isSecondaryAttackMode(...arguments);
+	}
+
+	static getPCAttackMotion(job, sex, itemID, isSecondaryAttack) {
 		return EquipmentRules.getPCAttackMotion(...arguments);
 	}
 
@@ -477,8 +500,18 @@ class DB {
 	/**
 	 * @param {number} cart id
 	 */
-	static getCartPath(num) {
+	static getCartPath(num, baby = false) {
 		return EquipmentRules.getCartPath(...arguments);
+	}
+
+	/** Cart .act base path (baby carts of rows 0-5 differ from the sprite). */
+	static getCartActPath(num, baby = false) {
+		return EquipmentRules.getCartActPath(...arguments);
+	}
+
+	/** Body .act base path when it differs from getBodyPath (baby companions). */
+	static getBodyActPath(id, sex, alternative = -1, cashMountCostume = false) {
+		return ActorResourcePaths.getBodyActPath(...arguments);
 	}
 
 	/**
@@ -608,6 +641,19 @@ class DB {
 	 */
 	static getMessage(id, defaultText) {
 		return systemDatabase.SystemDatabase.getMessage(...arguments);
+	}
+
+	/**
+	 * Get a client message by its MSI_ name (msgstringtable.csv), or by id
+	 * for clients with msgstringtable.txt
+	 *
+	 * @param {string} name
+	 * @param {number} id
+	 * @param {string} [defaultText]
+	 * @return {string}
+	 */
+	static getClientMessage(name, id, defaultText) {
+		return systemDatabase.SystemDatabase.getClientMessage(...arguments);
 	}
 
 	/**
@@ -1128,6 +1174,15 @@ class DB {
 		return NavigationSystem.getNaviNpcDistanceTable(...arguments);
 	}
 
+	/**
+	 * Get the Navi_Map, Navi_Npc and Navi_Mob rows for the navigation window
+	 *
+	 * @returns {{maps: Array, npcs: Array, mobs: Array}}
+	 */
+	static getNaviTables() {
+		return NavigationSystem.getNaviTables(...arguments);
+	}
+
 	static createItemLink(item) {
 		return createItemLink(item);
 	}
@@ -1226,15 +1281,6 @@ class DB {
 	 */
 	static getReputeData(repute_id) {
 		return systemDatabase.SystemDatabase.getReputeData(...arguments);
-	}
-
-	/**
-	 * Get a Hateffect Info by ID
-	 * @param {number} id - Hateffect ID
-	 * @returns {Object|null} Hateffect info or null if not found
-	 */
-	static getHatResource(id) {
-		return getHatResource(id);
 	}
 
 	/**

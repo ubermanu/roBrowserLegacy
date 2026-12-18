@@ -199,6 +199,25 @@ const SHIELD_ITEM_UNSUPPORTED_JOBS = new Set([
 	JobId.MEISTER_RIDING
 ]);
 
+// Baby carts, indexed like getCartPath (client SpawnMsgEffect MAKETYPE_CART_EFFECT11..20 and the
+// _MINI_EFFECT carts). Rows 0-5 are actions only (the sprite stays the adult one).
+const BABY_CART_PATHS = [
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xba\xa3\xc0\xcc\xba\xf1\xbd\xb4\xb3\xeb\xbc\xd5\xbc\xf6\xb7\xb9', // 베이비슈노손수레
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xba\xa3\xc0\xcc\xba\xf1\xbc\xd5\xbc\xf6\xb7\xb9', // 베이비손수레
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xba\xa3\xc0\xcc\xba\xf1\xbc\xd5\xbc\xf6\xb7\xb91',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xba\xa3\xc0\xcc\xba\xf1\xbc\xd5\xbc\xf6\xb7\xb92',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xba\xa3\xc0\xcc\xba\xf1\xbc\xd5\xbc\xf6\xb7\xb93',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xba\xa3\xc0\xcc\xba\xf1\xbc\xd5\xbc\xf6\xb7\xb94',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbc\xd5\xbc\xf6\xb7\xb95\xba\xa3\xc0\xcc\xba\xf1', // 손수레5베이비
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbc\xd5\xbc\xf6\xb7\xb96\xba\xa3\xc0\xcc\xba\xf1',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbc\xd5\xbc\xf6\xb7\xb97\xba\xa3\xc0\xcc\xba\xf1',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbc\xd5\xbc\xf6\xb7\xb98\xba\xa3\xc0\xcc\xba\xf1',
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbc\xb1\xb9\xb0\xbb\xf3\xc0\xda\xc4\xab\xc6\xae_\xb9\xcc\xb4\xcf', // 선물상자카트_미니
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xc6\xf7\xb8\xb5\xbd\xc6\xc0\xba\xc4\xab\xc6\xae_\xb9\xcc\xb4\xcf', // 포링싣은카트_미니
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xc6\xf7\xb8\xb5\xc4\xab\xc6\xae_\xb9\xcc\xb4\xcf', // 포링카트_미니
+	'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xb8\xb6\xb5\xb5\xc4\xab\xc6\xae_\xb9\xcc\xb4\xcf' // 마도카트_미니
+];
+
 export function createEquipmentRules(DB, SexTable) {
 	return class EquipmentRules {
 		static isShieldItem(id) {
@@ -275,38 +294,307 @@ export function createEquipmentRules(DB, SexTable) {
 			}
 		}
 
-		static getPCAttackMotion(job, sex, itemID, isDualWeapon) {
-			if (DB.isAssassin(job) && ASSASSIN_DUAL_WEAPON_TYPES.has(DB.getWeaponType(itemID))) {
-				return 3.0;
+		/**
+		 * Determine whether a character uses secondary attack mode/motion
+		 * (matches desktop CSession::IsJobWeaponAllowed in JobInheritance.cpp:880-1210,
+		 * selecting ST_ATTACK2 / ATTACK_MOTION_SECONDARY vs ST_ATTACK / ATTACK_MOTION_PRIMARY).
+		 *
+		 * Kept separate from isDualWeapon().
+		 *
+		 * @param {number} job
+		 * @param {number} sex (0 = female, 1 = male)
+		 * @param {number} weapon itemID or weapon view/type ID
+		 * @returns {boolean}
+		 */
+		static isSecondaryAttackMode(job, sex, weapon) {
+			const view = DB.getWeaponType(weapon, true, true);
+			if (DB.isAssassin(job)) {
+				return ASSASSIN_DUAL_WEAPON_TYPES.has(view);
 			}
 
-			if (isDualWeapon) {
+			switch (job) {
+				case JobId.GUNSLINGER:
+				case JobId.REBELLION:
+				case JobId.GUNSLINGER_B:
+				case JobId.REBELLION_B:
+				case JobId.NIGHT_WATCH:
+					return (
+						view === WeaponType.GUN_RIFLE ||
+						view === WeaponType.GUN_GATLING ||
+						view === WeaponType.GUN_SHOTGUN ||
+						view === WeaponType.GUN_GRANADE
+					);
+
+				case JobId.NINJA:
+				case JobId.KAGEROU:
+				case JobId.OBORO:
+				case JobId.NINJA_B:
+				case JobId.KAGEROU_B:
+				case JobId.OBORO_B:
+				case JobId.SHINKIRO:
+				case JobId.SHIRANUI:
+					return view === WeaponType.SYURIKEN;
+
+				case JobId.WIZARD:
+				case JobId.WIZARD_H:
+				case JobId.WIZARD_B:
+				case JobId.LINKER:
+				case JobId.WARLOCK:
+				case JobId.WARLOCK_H:
+				case JobId.WARLOCK_B:
+				case JobId.LINKER_B:
+				case JobId.SOUL_REAPER:
+				case JobId.SOUL_REAPER_B:
+				case JobId.ARCH_MAGE:
+				case JobId.SOUL_ASCETIC:
+					if (view === WeaponType.SHORTSWORD && sex === 1) {
+						return true;
+					}
+					if ((view === WeaponType.ROD || view === WeaponType.TWOHANDROD) && sex === 0) {
+						return true;
+					}
+					return false;
+
+				case JobId.ARCHER:
+				case JobId.ARCHER_H:
+				case JobId.ARCHER_B:
+					return view !== WeaponType.BOW;
+
+				case JobId.NOVICE:
+				case JobId.SUPERNOVICE:
+				case JobId.NOVICE_H:
+				case JobId.NOVICE_B:
+				case JobId.SUPERNOVICE_B:
+				case JobId.SUPERNOVICE2:
+				case JobId.SUPERNOVICE2_B:
+				case JobId.HYPER_NOVICE:
+					if (sex === 0) {
+						return view === WeaponType.SHORTSWORD;
+					}
+					if (sex === 1) {
+						return (
+							view === WeaponType.SWORD ||
+							view === WeaponType.TWOHANDSWORD ||
+							view === WeaponType.AXE ||
+							view === WeaponType.TWOHANDAXE ||
+							view === WeaponType.MACE ||
+							view === WeaponType.TWOHANDMACE ||
+							view === WeaponType.ROD ||
+							view === WeaponType.TWOHANDROD
+						);
+					}
+					return false;
+
+				case JobId.MAGICIAN:
+				case JobId.MAGICIAN_H:
+				case JobId.MAGICIAN_B:
+				case JobId.MERCHANT:
+				case JobId.MERCHANT_H:
+				case JobId.MERCHANT_B:
+					return view === WeaponType.SHORTSWORD;
+
+				case JobId.PRIEST:
+				case JobId.PRIEST_H:
+				case JobId.PRIEST_B:
+				case JobId.ARCHBISHOP:
+				case JobId.ARCHBISHOP_H:
+				case JobId.ARCHBISHOP_B:
+				case JobId.CARDINAL:
+					return view === WeaponType.BOOK;
+
+				case JobId.BLACKSMITH:
+				case JobId.BLACKSMITH_H:
+				case JobId.BLACKSMITH_B:
+				case JobId.MECHANIC:
+				case JobId.MECHANIC_H:
+				case JobId.MECHANIC2:
+				case JobId.MECHANIC2_H:
+				case JobId.MECHANIC_B:
+				case JobId.MECHANIC2_B:
+				case JobId.MEISTER:
+				case JobId.MEISTER2:
+				case JobId.DRUID:
+				case JobId.DRUID_B:
+				case JobId.KARNOS:
+				case JobId.KARNOS_B:
+				case JobId.ALITEA:
+				case JobId.ALCHEMIST:
+				case JobId.ALCHEMIST_H:
+				case JobId.ALCHEMIST_B:
+				case JobId.GENETIC:
+				case JobId.GENETIC_H:
+				case JobId.GENETIC_B:
+				case JobId.BIOLO:
+					return (
+						view === WeaponType.SWORD ||
+						view === WeaponType.AXE ||
+						view === WeaponType.TWOHANDAXE ||
+						view === WeaponType.MACE
+					);
+
+				case JobId.ASSASSIN:
+				case JobId.ASSASSIN_H:
+				case JobId.ASSASSIN_B:
+				case JobId.GUILLOTINE_CROSS:
+				case JobId.GUILLOTINE_CROSS_H:
+				case JobId.GUILLOTINE_CROSS_B:
+				case JobId.SHADOW_CROSS:
+					return ASSASSIN_DUAL_WEAPON_TYPES.has(view);
+
+				case JobId.SAGE:
+				case JobId.SAGE_H:
+				case JobId.SAGE_B:
+				case JobId.SORCERER:
+				case JobId.SORCERER_H:
+				case JobId.SORCERER_B:
+				case JobId.ELEMENTAL_MASTER:
+					return (
+						view === WeaponType.TWOHANDSPEAR ||
+						view === WeaponType.ROD ||
+						view === WeaponType.BOOK ||
+						view === WeaponType.TWOHANDROD
+					);
+
+				case JobId.SWORDMAN:
+				case JobId.SWORDMAN_H:
+				case JobId.SWORDMAN_B:
+				case JobId.KNIGHT:
+				case JobId.KNIGHT2:
+				case JobId.CHICKEN:
+				case JobId.KNIGHT_H:
+				case JobId.KNIGHT2_H:
+				case JobId.CHICKEN_H:
+				case JobId.KNIGHT_B:
+				case JobId.KNIGHT2_B:
+				case JobId.CHICKEN_B:
+				case JobId.RUNE_KNIGHT:
+				case JobId.RUNE_KNIGHT_H:
+				case JobId.RUNE_KNIGHT2:
+				case JobId.RUNE_KNIGHT2_H:
+				case JobId.RUNE_CHICKEN2:
+				case JobId.RUNE_CHICKEN2_H:
+				case JobId.RUNE_CHICKEN3:
+				case JobId.RUNE_CHICKEN3_H:
+				case JobId.RUNE_CHICKEN4:
+				case JobId.RUNE_CHICKEN4_H:
+				case JobId.RUNE_CHICKEN5:
+				case JobId.RUNE_CHICKEN5_H:
+				case JobId.RUNE_KNIGHT_B:
+				case JobId.RUNE_KNIGHT2_B:
+				case JobId.DRAGON_KNIGHT:
+				case JobId.DRAGON_KNIGHT2:
+				case JobId.CRUSADER:
+				case JobId.CRUSADER2:
+				case JobId.CHICKEN2:
+				case JobId.CRUSADER_H:
+				case JobId.CRUSADER2_H:
+				case JobId.CHICKEN2_H:
+				case JobId.CRUSADER_B:
+				case JobId.CRUSADER2_B:
+				case JobId.CHICKEN2_B:
+				case JobId.ROYAL_GUARD:
+				case JobId.ROYAL_GUARD_H:
+				case JobId.ROYAL_GUARD2:
+				case JobId.ROYAL_GUARD2_H:
+				case JobId.ROYAL_GUARD_B:
+				case JobId.ROYAL_GUARD2_B:
+				case JobId.IMPERIAL_GUARD:
+				case JobId.IMPERIAL_GUARD2:
+					return view === WeaponType.SPEAR || view === WeaponType.TWOHANDSPEAR;
+
+				case JobId.MONK:
+				case JobId.MONK_H:
+				case JobId.MONK_B:
+				case JobId.SURA:
+				case JobId.SURA_H:
+				case JobId.SURA_B:
+				case JobId.INQUISITOR:
+					return view === WeaponType.NONE || view === WeaponType.KNUKLE;
+
+				case JobId.THIEF:
+				case JobId.THIEF_H:
+				case JobId.THIEF_B:
+				case JobId.HUNTER:
+				case JobId.HUNTER_H:
+				case JobId.HUNTER_B:
+				case JobId.RANGER:
+				case JobId.RANGER_H:
+				case JobId.RANGER2:
+				case JobId.RANGER2_H:
+				case JobId.RANGER_B:
+				case JobId.RANGER2_B:
+				case JobId.WINDHAWK:
+				case JobId.WINDHAWK2:
+				case JobId.ROGUE:
+				case JobId.ROGUE_H:
+				case JobId.ROGUE_B:
+				case JobId.SHADOW_CHASER:
+				case JobId.SHADOW_CHASER_H:
+				case JobId.SHADOW_CHASER_B:
+				case JobId.ABYSS_CHASER:
+				case JobId.BARD:
+				case JobId.DANCER:
+				case JobId.BARD_H:
+				case JobId.DANCER_H:
+				case JobId.BARD_B:
+				case JobId.DANCER_B:
+				case JobId.MINSTREL:
+				case JobId.WANDERER:
+				case JobId.MINSTREL_H:
+				case JobId.WANDERER_H:
+				case JobId.MINSTREL_B:
+				case JobId.WANDERER_B:
+				case JobId.TROUBADOUR:
+				case JobId.TROUVERE:
+					return view === WeaponType.BOW;
+
+				default:
+					return false;
+			}
+		}
+
+		/**
+		 * PC attack motion hit-frame length
+		 * (matches CSession::AttackMotionLength in AttackMotion.cpp:16-60).
+		 *
+		 * @param {number} job
+		 * @param {number} sex (0 = female, 1 = male)
+		 * @param {number} itemID
+		 * @param {boolean} [isSecondaryAttack]
+		 * @returns {number}
+		 */
+		static getPCAttackMotion(job, sex, itemID, isSecondaryAttack) {
+			const secondary =
+				typeof isSecondaryAttack === 'boolean'
+					? isSecondaryAttack
+					: EquipmentRules.isSecondaryAttackMode(job, sex, itemID);
+
+			if (!secondary) {
+				// ATTACK_MOTION_PRIMARY (0)
 				switch (job) {
-					case JobId.THIEF:
-					case JobId.THIEF_H:
-						return 5.75;
 					case JobId.MERCHANT:
-					case JobId.MERCHANT_H:
 						return 5.85;
+					case JobId.THIEF:
+						return 5.75;
 				}
 			} else {
+				// ATTACK_MOTION_SECONDARY (1)
+				if (DB.isAssassin(job) && ASSASSIN_DUAL_WEAPON_TYPES.has(DB.getWeaponType(itemID, true, true))) {
+					return 3.0;
+				}
 				switch (job) {
 					case JobId.NOVICE:
-					case JobId.NOVICE_H:
-					case JobId.NOVICE_B:
 					case JobId.SUPERNOVICE:
 					case JobId.SUPERNOVICE_B:
 					case JobId.SUPERNOVICE2:
 					case JobId.SUPERNOVICE2_B:
-					case JobId.HYPER_NOVICE:
-						switch (sex) {
-							case 1:
-								return 5.85;
+						if (sex === 1) {
+							return 5.85;
 						}
 						break;
 				}
 			}
-			return 6;
+			return 6.0;
 		}
 
 		static isDualWeapon(job, sex, weaponType) {
@@ -906,8 +1194,16 @@ export function createEquipmentRules(DB, SexTable) {
 			);
 		}
 
-		static getCartPath(num) {
+		/**
+		 * Cart sprite base path. A baby job's cart (client AM_MAKE_CART, second column):
+		 * rows 6-9 use their own 손수레N베이비 sprite and rows 10-13 the _미니 sprite; rows 0-5
+		 * keep the adult sprite and only swap the action (getCartActPath).
+		 */
+		static getCartPath(num, baby = false) {
 			const id = Math.max(Math.min(num, 13), 0); //cap 0-13
+			if (baby && id >= 6) {
+				return BABY_CART_PATHS[id];
+			}
 			return [
 				'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbd\xb4\xb3\xeb\xbc\xd5\xbc\xf6\xb7\xb9',
 				'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xbc\xd5\xbc\xf6\xb7\xb9',
@@ -924,6 +1220,12 @@ export function createEquipmentRules(DB, SexTable) {
 				'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xc6\xf7\xb8\xb5\xc4\xab\xc6\xae',
 				'data/sprite/\xc0\xcc\xc6\xd1\xc6\xae/\xb8\xb6\xb5\xb5\xc4\xab\xc6\xae'
 			][id];
+		}
+
+		/** Cart action base path: the baby carts of rows 0-5 use a 베이비 .act on the adult sprite. */
+		static getCartActPath(num, baby = false) {
+			const id = Math.max(Math.min(num, 13), 0);
+			return baby ? BABY_CART_PATHS[id] : EquipmentRules.getCartPath(id);
 		}
 
 		static getWeaponSound(id) {

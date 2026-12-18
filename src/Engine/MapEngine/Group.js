@@ -24,6 +24,9 @@ import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
 import WorldMap from 'UI/Components/WorldMap/WorldMap.js';
 import MiniMap from 'UI/Components/MiniMap/MiniMap.js';
 import PartyFriends from 'UI/Components/PartyFriends/PartyFriends.js';
+import AgencyJoinRequest from 'UI/Components/AdventurerAgency/AgencyJoinRequest.js';
+import AgencyService from 'UI/Components/AdventurerAgency/AgencyService.js';
+import { addPartyMemberEffect, removePartyMemberEffects } from 'Engine/MapEngine/PartyMemberEffect.js';
 
 /**
  * @var {string} temporary variable to store party name
@@ -57,6 +60,8 @@ class GroupEngine {
 		Network.hookPacket(PACKET.ZC.ADD_MEMBER_TO_GROUP4, onPartyMemberJoin);
 		Network.hookPacket(PACKET.ZC.DELETE_MEMBER_FROM_GROUP, onPartyMemberLeave);
 		Network.hookPacket(PACKET.ZC.ACK_MAKE_GROUP, onPartyCreate);
+		Network.hookPacket(PACKET.ZC.PARTY_REQ_MASTER_TO_JOIN, onAgencyJoinRequest);
+		Network.hookPacket(PACKET.ZC.PARTY_JOIN_REQ_ACK_FROM_MASTER, onAgencyJoinResult);
 		Network.hookPacket(PACKET.ZC.GROUP_ISALIVE, onPartyIsAlive);
 
 		const PartyUI = PartyFriends;
@@ -272,6 +277,8 @@ function onPartyIsAlive(pkt) {
  */
 function onPartyList(pkt) {
 	let entity;
+	// CSession's AddPartyMember: the members new to the list get the PK map's party ring
+	const added = pkt.groupInfo.map(member => member.AID).filter(aid => !PartyFriends.isPartyAccount(aid, false));
 
 	Session.hasParty = true;
 	const count = pkt.groupInfo.length;
@@ -295,6 +302,7 @@ function onPartyList(pkt) {
 
 	PartyFriends.setParty(pkt.groupName, pkt.groupInfo);
 	WorldMap.updatePartyMembers(pkt);
+	added.forEach(addPartyMemberEffect);
 }
 
 /**
@@ -321,8 +329,12 @@ function onPartyMemberJoin(pkt) {
 	if (pkt.AID === Session.AID) {
 		Session.hasParty = true;
 	}
+	const isNew = !PartyFriends.isPartyAccount(pkt.AID, false);
 	PartyFriends.setOptions(pkt.expOption, pkt.ItemPickupRule, pkt.ItemDivisionRule);
 	PartyFriends.addPartyMember(pkt);
+	if (isNew) {
+		addPartyMemberEffect(pkt.AID);
+	}
 }
 
 /**
@@ -345,6 +357,13 @@ function onPartyMemberLeave(pkt) {
 			// Cannot withdraw/break the party in this map
 			ChatBox.addText(DB.getMessage(1873), ChatBox.TYPE.ERROR, ChatBox.FILTER.PARTY_SETUP);
 			return;
+	}
+
+	// AM_DELETE_EFFECT EF_PARTY: the member's ring, or every member's when the player leaves (ClearPartyMembers)
+	if (Session.AID === pkt.AID) {
+		removePartyMemberEffects(PartyFriends.getPartyAccounts());
+	} else {
+		removePartyMemberEffects([pkt.AID]);
 	}
 
 	if (Session.AID === pkt.AID) {
@@ -508,6 +527,97 @@ function onPartyInvitationAnswer(pkt) {
 	}
 
 	ChatBox.addText(DB.getMessage(id).replace('%s', pkt.characterName), color, ChatBox.FILTER.PARTY_SETUP);
+}
+
+/**
+ * The Adventurer's Agency opens from 2019-12-04 (the /agency command and the
+ * menu button check the same date). Older clients still register the join
+ * packets so their bytes are read at the right length, but a request the
+ * player could never have made, or answer, is ignored.
+ */
+const AGENCY_PACKETVER = 20191204;
+
+/**
+ * Someone found the party in the Adventurer's Agency and asks to join
+ *
+ * @param {object} pkt - PACKET.ZC.PARTY_REQ_MASTER_TO_JOIN
+ */
+function onAgencyJoinRequest(pkt) {
+	if (pkt.legacy || PACKETVER.value < AGENCY_PACKETVER) {
+		return;
+	}
+	AgencyJoinRequest.add({ CID: pkt.CID, AID: pkt.AID, name: pkt.name, level: pkt.level, job: pkt.job });
+}
+
+/**
+ * What came of a request to join through the Adventurer's Agency
+ * (CGameMode::ReceivePartyJoinResult). The client reads the name at byte 2
+ * as the party's and the one at 26 as the player's, so a leader is told
+ * about the first and the one who asked about the second.
+ *
+ * @param {object} pkt - PACKET.ZC.PARTY_JOIN_REQ_ACK_FROM_MASTER
+ */
+function onAgencyJoinResult(pkt) {
+	if (pkt.legacy || PACKETVER.value < AGENCY_PACKETVER) {
+		return;
+	}
+	const RED = ChatBox.TYPE.ERROR;
+	const text = (id, name) =>
+		DB.getMessage(id)
+			.replace(/\\'/g, "'")
+			.replace('%s', name || '');
+	const leader = !!Session.isPartyLeader;
+	let color = RED;
+	let line;
+
+	switch (pkt.result) {
+		case 0: // accepted
+			color = ChatBox.TYPE.INFO;
+			line = leader ? text(3501, pkt.playerName) : text(3498, pkt.partyName);
+			break;
+		case 1: // refused
+			line = leader ? text(3502, pkt.playerName) : text(3499, pkt.partyName);
+			break;
+		case 2: // the party is full
+			line = text(3497);
+			break;
+		case 3: // the leader can't be asked
+			line = text(3442);
+			break;
+		case 4: // not on this map
+			line = text(3496);
+			break;
+		case 5:
+		case 6: // who asked is gone
+			line = text(3492);
+			break;
+		case 7: // already in a party
+			line = text(3500, pkt.playerName);
+			break;
+		case 8:
+			line = text(3503, pkt.playerName);
+			break;
+		case 9: // the leader is gone: the listing goes too
+			line = text(3494);
+			AgencyService.requestStop(pkt.AID);
+			break;
+		case 10:
+			line = text(3443);
+			break;
+		case 11:
+			line = text(3495);
+			break;
+		case 12:
+			line = text(608, pkt.playerName);
+			break;
+		case 13:
+			line = text(1816);
+			break;
+		default:
+			return;
+	}
+
+	ChatBox.addText(line, color, ChatBox.FILTER.PARTY_SETUP, color === RED ? undefined : '#64FFFF');
 }
 
 /**

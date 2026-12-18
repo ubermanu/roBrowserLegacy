@@ -12,6 +12,7 @@
 import DB from 'DB/DBManager.js';
 import UIManager from 'UI/UIManager.js';
 import SkillId from 'DB/Skills/SkillConst.js';
+import JobId from 'DB/Jobs/JobConst.js';
 import SkillInfo from 'DB/Skills/SkillInfo.js';
 import EffectConst from 'DB/Effects/EffectConst.js';
 import PathFinding from 'Utils/PathFinding.js';
@@ -21,12 +22,24 @@ import PACKETVER from 'Network/PacketVerManager.js';
 import PACKET from 'Network/PacketStructure.js';
 import EntityManager from 'Renderer/EntityManager.js';
 import EffectManager from 'Renderer/EffectManager.js';
+import { bindRagEffects } from 'Renderer/Effects/RagEffect/RagEffectEngine.js';
+import RagEffectRenderer from 'Renderer/Effects/RagEffect/RagEffectRenderer.js';
+import { g_effectMgr, g_modeMgr, timeGetTime } from 'Renderer/Effects/RagEffect/CppRuntime.js';
+import { CellCenterX, CellCenterZ } from 'Renderer/Effects/RagEffect/CppRuntime.js';
+import { EF } from 'Renderer/Effects/RagEffect/RagEffectData.js';
+import { getSkillScale, skillScaleCells } from 'DB/Skills/SkillScale.js';
+import StatusState from 'DB/Status/StatusState.js';
+import * as SkillActions from 'Renderer/Effects/RagEffect/SkillActions.js';
+import { preloadSkills } from 'Renderer/Effects/EffectPreload.js';
+import * as SkillDamage from 'Renderer/Effects/RagEffect/SkillDamage.js';
 import Altitude from 'Renderer/Map/Altitude.js';
 import ShortCut from 'UI/Components/ShortCut/ShortCut.js';
+import QuickSlot from 'UI/Components/QuickSlot/QuickSlot.js';
 import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
 import SkillTargetSelection from 'UI/Components/SkillTargetSelection/SkillTargetSelection.js';
 import Guild from 'UI/Components/Guild/Guild.js';
 import SkillListMH from 'UI/Components/SkillListMH/SkillListMH.js';
+import MovementController from 'Engine/MapEngine/MovementController.js';
 import ItemSelection from 'UI/Components/ItemSelection/ItemSelection.js';
 import MakeArrowSelection from 'UI/Components/MakeArrowSelection/MakeArrowSelection.js';
 import RefineWeaponSelection from 'UI/Components/RefineWeaponSelection/RefineWeaponSelection.js';
@@ -35,6 +48,7 @@ import NpcMenu from 'UI/Components/NpcMenu/NpcMenu.js';
 import Sense from 'UI/Components/Sense/Sense.js';
 import Announce from 'UI/Components/Announce/Announce.js';
 import Renderer from 'Renderer/Renderer.js';
+import Damage from 'Renderer/Effects/Damage.js';
 import SkillWindow from 'UI/Components/SkillList/SkillList.js';
 import CartDecoration from 'UI/Components/CartDecoration/CartDecoration.js';
 
@@ -43,6 +57,8 @@ import RainWeatherEffect from 'Renderer/Effects/RainWeather.js';
 import PokJukWeatherEffect from 'Renderer/Effects/PokJukWeatherEffect.js';
 import SakuraWeatherEffect from 'Renderer/Effects/SakuraWeatherEffect.js';
 import CloudWeatherEffect from 'Renderer/Effects/CloudWeatherEffect.js';
+import EquipmentPropertiesManager from 'DB/EquipmentProperties/EquipmentPropertiesManager.js';
+import { onEmotionShown } from './CashEmotion.js';
 
 /**
  * Spam an effect
@@ -89,7 +105,32 @@ function onSpecialEffect(pkt) {
  *
  * @param {object} pkt - PACKET.ZC.NOTIFY_EFFECT2
  */
+/**
+ * CGameMode::ReceiveActorStatusValuePacket (ZC_NOTIFY_EFFECT3): the numbers some effect ids draw on the
+ * actor, as MET_NUMBER_HEAL in their colour (0xAARRGGBB)
+ */
+const NUMBER_COLORS = {
+	[EffectConst.EF_HPTIME]: 0xff00ff00,
+	[EffectConst.EF_SPTIME]: 0xff0000ff,
+	[EffectConst.EF_GREEN_NUMBER]: 0xff00ff00,
+	[EffectConst.EF_BLUE_NUMBER]: 0xff0000ff,
+	[EffectConst.EF_RED_NUMBER]: 0xffff0000,
+	[EffectConst.EF_PURPLE_NUMBER]: 0xffff00ff,
+	[EffectConst.EF_BLACK_NUMBER]: 0xff000000,
+	[EffectConst.EF_WHITE_NUMBER]: 0xffffffff,
+	[EffectConst.EF_YELLOW_NUMBER]: 0xffffff00,
+	[EffectConst.EF_PINK_NUMBER]: 0xffff55b1
+};
+
 function onEffect(pkt) {
+	// (Damage draws 0 as a miss: the client would draw a 0)
+	if (pkt.numdata > 0 && pkt.effectID in NUMBER_COLORS) {
+		const actor = EntityManager.get(pkt.AID);
+		if (actor) {
+			Damage.add(pkt.numdata, actor, Renderer.tick, null, Damage.TYPE.HEAL, NUMBER_COLORS[pkt.effectID]);
+		}
+	}
+
 	// Weather toggles: some servers use NOTIFY_EFFECT3 with numdata=0 to stop. rAthena don't send it as default.
 	if (typeof pkt.numdata !== 'undefined') {
 		if (pkt.effectID === EffectConst.EF_SNOW) {
@@ -139,11 +180,45 @@ function onSkillToGround(pkt) {
 	position[1] = pkt.yPos;
 	position[2] = Altitude.getCellHeight(pkt.xPos, pkt.yPos);
 
-	EffectManager.spamSkill(pkt.SKID, pkt.AID, position, null, pkt.AID, pkt.level);
+	if (SkillDamage.handlesSkill(pkt.SKID)) {
+		// the client's own code: the caster's PlayGroundSkillEffect and ReceiveNotifyGroundSkill's switch, its
+		// default the skill's OnGroundSkillEffect (SkillDamage.groundSkill), in place of the SkillEffect rows
+		const caster = EntityManager.get(pkt.AID);
+		bindRagEffects(EffectManager);
+		SkillDamage.groundSkill(pkt, caster || null, !!caster && caster.objecttype === caster.constructor.TYPE_MOB);
+	} else {
+		EffectManager.spamSkill(pkt.SKID, pkt.AID, position, null, pkt.AID, pkt.level);
+	}
+
+	// ZC_NOTIFY_GROUNDSKILL's default case: CSkillActionMgr::OnGroundSkillEffect (the caster its actor)
+	if (!SkillDamage.handlesSkill(pkt.SKID) && SkillActions.HANDLED.ground.includes(pkt.SKID)) {
+		bindRagEffects(EffectManager);
+		SkillActions.onGroundSkillEffect(
+			pkt.SKID,
+			pkt.xPos,
+			pkt.yPos,
+			position[2],
+			pkt.level,
+			EntityManager.get(pkt.AID)
+		);
+	}
+
+	// Matches RenderObject.cpp:1060: caster faces ground skill target cell
+	const caster = EntityManager.get(pkt.AID);
+	if (caster) {
+		caster.faceTo(pkt.xPos, pkt.yPos);
+	}
 
 	// Ground Truth / Canonical C++ (GameActorMsgHandler.cpp line 1069):
 	// Relocation skills on ground: SKID_MO_BODYRELOCATION, SKID_NJ_SHADOWJUMP, SKID_RL_FALLEN_ANGEL, SKID_SU_LOPE
 	switch (pkt.SKID) {
+		case SkillId.HT_DETECTING: {
+			const entity = EntityManager.get(pkt.AID);
+			if (entity && entity.falcon) {
+				entity.falcon.triggerCompanionAttack(pkt.xPos, pkt.yPos, position[2]);
+			}
+			break;
+		}
 		case SkillId.MO_BODYRELOCATION: {
 			const entity = EntityManager.get(pkt.AID);
 			if (entity && entity.fastMoveTo(pkt.xPos, pkt.yPos, 15, null, false)) {
@@ -206,9 +281,30 @@ function onSkillToGround(pkt) {
  * @param {object} pkt - PACKET.ZC.ACK_TOUSESKILL
  */
 function onSkillResult(pkt) {
+	// Matches CGameMode::ReceiveSkillFailure (GameModePackets.cpp:10729)
+	if (Session.Entity) {
+		Session.Entity.isMotionFreezed = false;
+	}
+
 	// Yeah success !
 	if (pkt.result) {
 		return;
+	}
+
+	if (Session.Entity) {
+		Session.Entity.isCastingSkill = false;
+		if (Session.Entity.cast) {
+			Session.Entity.cast.clean();
+		}
+		EffectManager.removeCastLoops(Session.Entity.GID);
+		const inCastPose =
+			Session.Entity._castPose &&
+			Session.Entity.action === Session.Entity._castPose.action &&
+			Session.Entity.animation.tick === Session.Entity._castPose.tick;
+		Session.Entity._castPose = null;
+		if (inCastPose || (Session.Entity.action === Session.Entity.ACTION.SKILL && !Session.Entity.animation.play)) {
+			Session.Entity.setState(Session.Entity.ACTION.IDLE, false);
+		}
 	}
 
 	let error = 0;
@@ -222,6 +318,10 @@ function onSkillResult(pkt) {
 
 			case SkillId.NV_BASIC:
 				error = pkt.NUM < 7 ? 159 + pkt.NUM : pkt.NUM == 7 ? 383 : 0;
+				// ZCSK_EMOTION: the emotion list may ask again
+				if (pkt.NUM === 1) {
+					onEmotionShown();
+				}
 				break;
 
 			case SkillId.AL_WARP:
@@ -320,6 +420,10 @@ function onSkillResult(pkt) {
  */
 function onSkillList(pkt) {
 	SkillWindow.setSkills(pkt.skillList);
+	EquipmentPropertiesManager.refreshPretend();
+	// the client loads an effect as it spawns it, so the skills' first casts start on time: load their
+	// files now, once the map has had its turn
+	setTimeout(() => preloadSkills(pkt.skillList), 2000);
 }
 
 /**
@@ -329,6 +433,7 @@ function onSkillList(pkt) {
  */
 function onSkillUpdate(pkt) {
 	SkillWindow.updateSkill(pkt);
+	EquipmentPropertiesManager.refreshPretend();
 }
 
 /**
@@ -341,6 +446,7 @@ function onShortCutList(pkt) {
 		return;
 	} // not available yet
 	ShortCut.setList(pkt.ShortCutKey);
+	QuickSlot.setList(pkt.ShortCutKey);
 }
 
 /**
@@ -352,12 +458,17 @@ function onSkillAdded(pkt) {
 	SkillWindow.addSkill(pkt.data);
 }
 
+// Skill ID currently triggered by ZC_AUTORUN_SKILL (item/scroll/flywing),
+// matching desktop CGameMode::ignoreSkillInterval (GameMode.cpp:3930, 4038, 4118).
+let _autoCastBypassSkillId = 0;
+
 /**
  * Server notify use that we need to cast a skill
  *
  * @param {object} pkt - PACKET.ZC.AUTORUN_SKILL
  */
 function onAutoCastSkill(pkt) {
+	_autoCastBypassSkillId = pkt && pkt.data ? pkt.data.SKID || 0 : 0;
 	SkillWindow.useSkill(pkt.data);
 }
 
@@ -650,6 +761,16 @@ function onSetSkillDelay(pkt) {
 	ShortCut.setSkillDelay(pkt.SKID, pkt.DelayTM);
 }
 
+function onSetSkillDelayList(pkt) {
+	if (!pkt || !Array.isArray(pkt.delayList)) {
+		return;
+	}
+	for (let i = 0; i < pkt.delayList.length; ++i) {
+		const entry = pkt.delayList[i];
+		ShortCut.setSkillDelay(entry.SKID, entry.DelayTM);
+	}
+}
+
 /**
  * User want to level up a skill
  *
@@ -665,6 +786,24 @@ Guild.onIncreaseSkill =
 	SkillListMH.homunculus.onIncreaseSkill =
 	SkillListMH.mercenary.onIncreaseSkill =
 		onIncreaseSkill;
+
+/**
+ * Clear a pending moveAction only for the matching caster.
+ * Player casts clear the player's queued approach; companion casts only clear
+ * that companion's own queued skill without affecting the player's walk action.
+ *
+ * @param {boolean} isHomun
+ * @param {boolean} isMerc
+ */
+function clearPendingMoveActionForCaster(isHomun, isMerc) {
+	if (isHomun) {
+		MovementController.clearCompanionMoveAction(Session.homunId);
+	} else if (isMerc) {
+		MovementController.clearCompanionMoveAction(Session.mercId);
+	} else {
+		MovementController.clearPlayerMoveAction();
+	}
+}
 
 /**
  * Cast a skill on someone
@@ -696,9 +835,13 @@ function onUseSkill(id, level, targetID) {
 			}*/
 	}
 
-	// Client side minimum delay
-	if (entity && entity.amotionTick > Renderer.tick) {
-		// Can't spam skills faster than amotion
+	// Server-driven cooldown & global post-delay gate with 100ms early-send tolerance
+	// (matches CGameMode + CSession::IsRequestReady in GameMode.cpp:4038/4118, Session.cpp:2419-2427).
+	// Bypass when triggered by ZC_AUTORUN_SKILL (ignoreSkillInterval: Fly Wing, scrolls, item skills).
+	const bypassInterval = _autoCastBypassSkillId !== 0 && _autoCastBypassSkillId === id;
+	if (bypassInterval) {
+		_autoCastBypassSkillId = 0;
+	} else if (!isHomun && !isMerc && !Session.isRequestReady(id)) {
 		return;
 	}
 
@@ -746,30 +889,31 @@ function onUseSkill(id, level, targetID) {
 
 	// In range
 	if (count < 2 || target === entity) {
+		clearPendingMoveActionForCaster(isHomun, isMerc);
 		Network.sendPacket(pkt);
 		return;
 	}
 
-	// Save the packet
-	Session.moveAction = pkt;
-
 	// Move to position
+	const destX = out[(count - 1) * 2 + 0];
+	const destY = out[(count - 1) * 2 + 1];
 	if (isHomun) {
+		MovementController.setCompanionMoveAction(entity, Session.homunId, destX, destY, pkt);
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = Session.homunId;
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
+		Network.sendPacket(pkt);
 	} else if (isMerc) {
+		MovementController.setCompanionMoveAction(entity, Session.mercId, destX, destY, pkt);
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = Session.mercId;
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
+		Network.sendPacket(pkt);
 	} else {
-		if (PACKETVER.value >= 20180307) {
-			pkt = new PACKET.CZ.REQUEST_MOVE2();
-		} else {
-			pkt = new PACKET.CZ.REQUEST_MOVE();
-		}
+		MovementController.requestMoveWithAction(destX, destY, pkt);
 	}
-	pkt.dest[0] = out[(count - 1) * 2 + 0];
-	pkt.dest[1] = out[(count - 1) * 2 + 1];
-	Network.sendPacket(pkt);
 }
 Guild.onUseSkill =
 	SkillListMH.homunculus.onUseSkill =
@@ -804,9 +948,13 @@ SkillTargetSelection.onUseSkillToPos = function onUseSkillToPos(id, level, x, y)
 		}
 	}
 
-	// Client side minimum delay
-	if (entity && entity.amotionTick > Renderer.tick) {
-		// Can't spam skills faster than amotion
+	// Server-driven cooldown & global post-delay gate with 100ms early-send tolerance
+	// (matches CGameMode + CSession::IsRequestReady in GameMode.cpp:4038/4118, Session.cpp:2419-2427).
+	// Bypass when triggered by ZC_AUTORUN_SKILL (ignoreSkillInterval: Fly Wing, scrolls, item skills).
+	const bypassInterval = _autoCastBypassSkillId !== 0 && _autoCastBypassSkillId === id;
+	if (bypassInterval) {
+		_autoCastBypassSkillId = 0;
+	} else if (!isHomun && !isMerc && !Session.isRequestReady(id)) {
 		return;
 	}
 
@@ -847,54 +995,139 @@ SkillTargetSelection.onUseSkillToPos = function onUseSkillToPos(id, level, x, y)
 
 	// In range
 	if (count < 2) {
+		clearPendingMoveActionForCaster(isHomun, isMerc);
 		Network.sendPacket(pkt);
 		return;
 	}
 
-	// Save the packet
-	Session.moveAction = pkt;
-
 	// Move to the position
+	const destX = out[(count - 1) * 2 + 0];
+	const destY = out[(count - 1) * 2 + 1];
 	if (isHomun) {
+		MovementController.setCompanionMoveAction(entity, Session.homunId, destX, destY, pkt);
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = Session.homunId;
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
+		Network.sendPacket(pkt);
 	} else if (isMerc) {
+		MovementController.setCompanionMoveAction(entity, Session.mercId, destX, destY, pkt);
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = Session.mercId;
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
+		Network.sendPacket(pkt);
 	} else {
-		if (PACKETVER.value >= 20180307) {
-			pkt = new PACKET.CZ.REQUEST_MOVE2();
-		} else {
-			pkt = new PACKET.CZ.REQUEST_MOVE();
-		}
+		MovementController.requestMoveWithAction(destX, destY, pkt);
 	}
-	pkt.dest[0] = out[(count - 1) * 2 + 0];
-	pkt.dest[1] = out[(count - 1) * 2 + 1];
-	Network.sendPacket(pkt);
 };
 
 function onSpiritSphere(pkt) {
+	// CGameMode::UpdateActorSpiritCount: the Dragon Knight's count is its servant weapons, the Abyss
+	// Chaser's From the Abyss, the Rebellion's and Night Watch's coins; spirit spheres for the rest
+	if (SkillActions.updateSpiritCount(EntityManager.get(pkt.AID), pkt.num)) {
+		return;
+	}
 	EffectManager.remove(null, pkt.AID, [228, 504, 629, 833]);
 
 	if (pkt.num > 0) {
 		const entity = EntityManager.get(pkt.AID);
 		if (entity) {
-			const EF_Init_Par = {
-				effectId: EffectConst.EF_CHOOKGI,
-				ownerAID: pkt.AID,
-				spiritNum: pkt.num
+			// CGameMode::Zc_Spirits2: EF_CHOOKGI2 for the baby Monk, EF_CHOOKGI3 for the gun jobs, EF_CHOOKGI for
+			// the rest (Monk, Champion and Sura too), its count sent with AM_SETPOS
+			const job = entity._job;
+			const gun = [JobId.GUNSLINGER, JobId.REBELLION, JobId.GUNSLINGER_B, JobId.REBELLION_B, JobId.NIGHT_WATCH];
+			const effectId =
+				job === JobId.MONK_B
+					? EffectConst.EF_CHOOKGI2
+					: gun.includes(job)
+						? EffectConst.EF_CHOOKGI3
+						: EffectConst.EF_CHOOKGI;
+			// actor->LaunchEffect: always a CRagEffect on the actor (EF_CHOOKGI's CEnergyOrbEffect is the charms'),
+			// its count sent with AM_SETPOS (RagEffectRenderer's spiritCount)
+			bindRagEffects(EffectManager);
+			const Params = {
+				effect: { type: 'RAG', attachedEntity: true },
+				Inst: { effectID: effectId, position: entity.position, startTick: Date.now() },
+				Init: {
+					effectId,
+					ownerAID: pkt.AID,
+					ownerEntity: entity,
+					position: entity.position,
+					spiritNum: pkt.num
+				}
 			};
-
-			if (DB.isMonk(entity._job)) {
-				EF_Init_Par.effectId = EffectConst.EF_CHOOKGI2;
-			} else if (DB.isGunslinger(entity._job)) {
-				EF_Init_Par.effectId = EffectConst.EF_CHOOKGI3;
-			} else if (DB.isRoyalGuard(entity._job)) {
-				EF_Init_Par.effectId = EffectConst.EF_CHOOKGI_N;
-			}
-
-			EffectManager.spam(EF_Init_Par);
+			EffectManager.add(new RagEffectRenderer(Params), Params);
 		}
+	}
+}
+
+/**
+ * CGameMode::ReceiveSoulEnergy (GameModePackets.cpp): the soul spheres around a Soul Reaper or Soul Ascetic,
+ * EF_SOUL_COLLECT (CSoulCollectEffect) with the count as its level, opened again on every change
+ *
+ * @param {object} pkt - PACKET.ZC.SOULENERGY
+ */
+function onSoulEnergy(pkt) {
+	const entity = EntityManager.get(pkt.AID);
+	if (!entity || ![JobId.SOUL_REAPER, JobId.SOUL_REAPER_B, JobId.SOUL_ASCETIC].includes(entity._job)) {
+		return;
+	}
+	bindRagEffects(EffectManager);
+	const EF_SOUL_COLLECT = 1225;
+	if (entity.effectState & (StatusState.EffectState.HIDE | StatusState.EffectState.CLOAK)) {
+		g_effectMgr.Retire(pkt.AID, EF_SOUL_COLLECT);
+	}
+	let effect = g_effectMgr.Find(pkt.AID, EF_SOUL_COLLECT);
+	if (!effect) {
+		effect = g_effectMgr.Spawn(pkt.AID, EF_SOUL_COLLECT, 0.0, 0.0, 0.0, 0, -1, 0, 0);
+		if (!effect) {
+			return;
+		}
+	}
+	effect.effectLevel = pkt.num;
+	effect.Open();
+}
+
+/**
+ * ZC_SKILL_SCALE (ZC_EF_WARNING_PLANE, sent with a cast the server marks ShowScale):
+ * CGameMode::SpawnSkillWarningPlanes. A red warning square on every cell of the skill's
+ * GetSkillScale area (width x height cells centred on the packet's cell), on the caster
+ * (EF_WARNING_PLANE), for the packet's duration.
+ *
+ * @param {object} pkt - PACKET.ZC.SKILL_SCALE
+ */
+function onSkillScale(pkt) {
+	if (!EntityManager.get(pkt.AID)) {
+		return;
+	}
+
+	const [width, height] = getSkillScale(SkillInfo, pkt.SKID, pkt.level);
+	// The client spawns an effect with no square for a skill without a scale; nothing to draw
+	if (width <= 0 || height <= 0) {
+		return;
+	}
+
+	bindRagEffects(EffectManager);
+	const effect = g_effectMgr.Spawn(pkt.AID, EF.EF_WARNING_PLANE, 0.0, 0.0, 0.0, 0, -1, 0, 0);
+	if (!effect) {
+		return;
+	}
+
+	const terrain = g_modeMgr.GetGameMode().scene.terrain;
+	for (const [column, row] of skillScaleCells(pkt.xPos, pkt.yPos, width, height)) {
+		const x = CellCenterX(column);
+		const z = CellCenterZ(row);
+		effect.AddPlane({ x, y: terrain.Height(x, z), z });
+	}
+	effect.expireTime = timeGetTime() + pkt.duration;
+
+	// EffectManager skips render (and so IsAlive) for an effect culled by distance, and ends a culled
+	// one only by its parameters' end tick: give it the same deadline
+	const params = effect.ownerRenderer && effect.ownerRenderer._Params;
+	if (params && params.Inst) {
+		params.Inst.duration = pkt.duration;
+		params.Inst.endTick = Date.now() + pkt.duration;
 	}
 }
 
@@ -977,7 +1210,7 @@ export default function SkillEngine() {
 	Network.hookPacket(PACKET.ZC.NOTIFY_EFFECT2, onEffect);
 	Network.hookPacket(PACKET.ZC.NOTIFY_EFFECT3, onEffect);
 	Network.hookPacket(PACKET.ZC.NOTIFY_GROUNDSKILL, onSkillToGround);
-	Network.hookPacket(PACKET.ZC.SKILL_SCALE, onSkillToGround);
+	Network.hookPacket(PACKET.ZC.SKILL_SCALE, onSkillScale);
 	Network.hookPacket(PACKET.ZC.AUTORUN_SKILL, onAutoCastSkill);
 	Network.hookPacket(PACKET.ZC.ITEMIDENTIFY_LIST, onIdentifyList);
 	Network.hookPacket(PACKET.ZC.ACK_ITEMIDENTIFY, onIdentifyResult);
@@ -995,7 +1228,9 @@ export default function SkillEngine() {
 	Network.hookPacket(PACKET.ZC.SPIRITS, onSpiritSphere);
 	Network.hookPacket(PACKET.ZC.SPIRITS2, onSpiritSphere);
 	Network.hookPacket(PACKET.ZC.MILLENNIUMSHIELD, onMillenniumShield);
+	Network.hookPacket(PACKET.ZC.SOULENERGY, onSoulEnergy);
 	Network.hookPacket(PACKET.ZC.SKILL_POSTDELAY, onSetSkillDelay);
+	Network.hookPacket(PACKET.ZC.SKILL_POSTDELAY_LIST, onSetSkillDelayList);
 	Network.hookPacket(PACKET.ZC.STARSKILL, onTaekwonMission);
 	Network.hookPacket(PACKET.ZC.MSG_SKILL, onMessageSkill);
 	Network.hookPacket(PACKET.ZC.MONSTER_INFO, onSense);

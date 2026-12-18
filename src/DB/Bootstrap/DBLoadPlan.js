@@ -1,4 +1,13 @@
+import MapSkyData from 'DB/Effects/MapSkyData.js';
+import RobeLayer from 'DB/Items/RobeLayer.js';
+import DoramItemOffset from 'DB/Items/DoramItemOffset.js';
+import ShadowFactor from 'DB/Monsters/ShadowFactor.js';
+import MonsterSizeEffect from 'DB/Monsters/MonsterSizeEffect.js';
 import ViewPointTable from 'DB/Map/ViewPointTable.js';
+import { setSkillDelayList, SKILL_DELAY_LUA_GLOBALS } from 'DB/Skills/SkillDelayList.js';
+import SKID from 'DB/Skills/SkillConst.js';
+import { encodeSkidFingerprint, bindSkidToLua } from 'DB/Skills/SkillLoaders.js';
+import SelectPackageItemTable from 'DB/Items/SelectPackageItemTable.js';
 
 export function createDBLoadPlan(DB, context) {
 	const {
@@ -14,6 +23,7 @@ export function createDBLoadPlan(DB, context) {
 		mergeMonsterNames,
 		MsgEmotionCSV,
 		MsgStringTable,
+		MsgStringNames,
 		setMsgStringTable,
 		mergeSkillIds,
 		NaviLinkDistanceTable,
@@ -35,7 +45,10 @@ export function createDBLoadPlan(DB, context) {
 		setScreamRow,
 		parseBuyingStoreItem,
 		fillNaviTable,
+		fillNaviData,
+		getEnglishProjectAliases,
 		getSystemAliases,
+		getSystemFileCandidates,
 		loadAttendanceFile,
 		loadBSONFile,
 		loadCSV,
@@ -45,6 +58,7 @@ export function createDBLoadPlan(DB, context) {
 		loadHatEffectInfo,
 		loadItemDBTable,
 		loadItemInfo,
+		loadItemInfoList,
 		loadItemReformFile,
 		loadLaphineSysFile,
 		loadLaphineUpgFile,
@@ -82,6 +96,7 @@ export function createDBLoadPlan(DB, context) {
 	} = context;
 	const resolveUserCharpage = getUserCharpage ?? userCharpage;
 	function loadLazy(onLoad) {
+		const usingEnglishProject = Boolean(Configs.get('usingEnglishProject', false));
 		loadFontFromClient('System/Font/');
 
 		// Loading TXT Tables
@@ -111,7 +126,7 @@ export function createDBLoadPlan(DB, context) {
 			true
 		);
 		if (PACKETVER.value >= 20230302) {
-			loadCSV('data/msgstringtable.csv', MsgStringTable, 0, 1, onLoad());
+			loadCSV('data/msgstringtable.csv', MsgStringTable, 0, 1, onLoad(), MsgStringNames);
 		} else {
 			loadTable(
 				'data/msgstringtable.txt',
@@ -136,8 +151,16 @@ export function createDBLoadPlan(DB, context) {
 		);
 		// CSV Tables - Client Date is not sure since when they were added
 		if (PACKETVER.value >= 20230302) {
-			loadCSV('data/simplemsg/msg_emotion.csv', MsgEmotionCSV, 0, 2, onLoad());
+			// by key (EMSG_*) only: the client reads msg_emotion.csv by name, nothing reads it by line
+			loadCSV('data/simplemsg/msg_emotion.csv', null, 0, 2, onLoad(), MsgEmotionCSV);
 		}
+		// the actor tables are the server's own: a server without lua (or without the files) draws with the defaults
+		RobeLayer.reset();
+		DoramItemOffset.reset();
+		ShadowFactor.reset();
+		MonsterSizeEffect.reset();
+		// so is the delay list: a server without it shows no casting info
+		setSkillDelayList(null);
 		// TODO: load these load files by PACKETVER
 		if (Configs.get('loadLua')) {
 			// Item
@@ -147,9 +170,13 @@ export function createDBLoadPlan(DB, context) {
 			if (Array.isArray(customII) && customII.length > 0) {
 				// add custom client info table
 				iteminfoNames = iteminfoNames.concat(customII);
-				tryLoadLuaAliases(loadItemInfo, iteminfoNames, null, onLoad(), true);
+				if (typeof loadItemInfoList === 'function') {
+					loadItemInfoList(iteminfoNames, null, onLoad());
+				} else {
+					tryLoadLuaAliases(loadItemInfo, iteminfoNames, null, onLoad(), true);
+				}
 			} else {
-				iteminfoNames = iteminfoNames.concat(getSystemAliases('System/itemInfo.lub'));
+				iteminfoNames = iteminfoNames.concat(getSystemAliases('System/itemInfo.lub', usingEnglishProject));
 				tryLoadLuaAliases(loadItemInfo, iteminfoNames, null, onLoad());
 			}
 
@@ -169,6 +196,33 @@ export function createDBLoadPlan(DB, context) {
 				null,
 				false
 			);
+			// Sky of each map (CMapSkyMgr: MapSkyData)
+			const onMapSky = onLoad();
+			MapSkyData.load(DB.LUA_PATH)
+				.catch(error => console.warn('[MapSkyData] ', error))
+				.finally(() => onMapSky());
+			// Where the robe is drawn among the layers (SprEditInfo, IsTopLayer, TB_Layer_Priority)
+			const onRobeLayer = onLoad();
+			RobeLayer.load(DB.LUA_PATH)
+				.catch(error => console.warn('[RobeLayer] ', error))
+				.finally(() => onRobeLayer());
+			// A Doram's headgear and robe offsets (OffsetItemPos_GetOffsetForDoram)
+			const onDoramOffset = onLoad();
+			DoramItemOffset.load(DB.LUA_PATH)
+				.catch(error => console.warn('[DoramItemOffset] ', error))
+				.finally(() => onDoramOffset());
+
+			// Shadow size of each job (CSession::InitNpcLocationRadius: ShadowTable, NpcLocationRadius)
+			const onShadow = onLoad();
+			ShadowFactor.load(DB.LUA_PATH)
+				.catch(error => console.warn('[ShadowFactor] ', error))
+				.finally(() => onShadow());
+
+			// Champion monsters' sizes and effects (CChampionMonsterMgr::Load: System\monster_size_effect_new.lub)
+			const onMonsterSize = onLoad();
+			MonsterSizeEffect.load(undefined, MonsterSizeEffect.getFiles(usingEnglishProject))
+				.catch(error => console.warn('[MonsterSizeEffect] ', error))
+				.finally(() => onMonsterSize());
 
 			if (PACKETVER.value >= 20141008) {
 				const onMonsterEnd = onLoad();
@@ -184,7 +238,7 @@ export function createDBLoadPlan(DB, context) {
 						loadPetInfo(DB.LUA_PATH + 'datainfo/petinfo.lub', null, function () {
 							tryLoadLuaAliases(
 								loadPetEvolution,
-								getSystemAliases('System/PetEvolutionCln.lub'),
+								getSystemAliases('System/PetEvolutionCln.lub', usingEnglishProject),
 								null,
 								onMonsterEnd
 							);
@@ -210,7 +264,14 @@ export function createDBLoadPlan(DB, context) {
 				mergeRandomOptions,
 				onLoad()
 			);
-			loadItemDBTable(DB.LUA_PATH + 'ItemDBNameTbl.lub', null, onLoad());
+			const onItemDBEnd = onLoad();
+			loadItemDBTable(DB.LUA_PATH + 'ItemDBNameTbl.lub', null, () => {
+				if (PACKETVER.value >= 20200916) {
+					loadItemReformFile(DB.LUA_PATH + 'ItemReform/ItemReformSystem.lub', null, onItemDBEnd);
+				} else {
+					onItemDBEnd();
+				}
+			});
 
 			// Weapon tables
 			loadWeaponTable(DB.LUA_PATH + 'datainfo/weapontable.lub', null, onLoad());
@@ -221,7 +282,30 @@ export function createDBLoadPlan(DB, context) {
 			}
 
 			// Skill - load skillid.lub to populate SKID, then load description
-			const onSkillEnd = onLoad();
+			const onSkillLuaEnd = onLoad();
+			// Last, once SKID and the skill list are in: the skill casting info
+			// window's table, which clients ship from their 2025-07-16 build on.
+			const onSkillEnd = () => {
+				if (PACKETVER.value < 20250716) {
+					onSkillLuaEnd();
+					return;
+				}
+				const skidSnapshot = { ...SKID };
+				const skidBytes = encodeSkidFingerprint(skidSnapshot);
+				loadLuaValue(
+					DB.LUA_PATH + 'skillinfoz/skilldelaylist.lub',
+					'SKILL_DELAY_LIST',
+					setSkillDelayList,
+					onSkillLuaEnd,
+					{
+						extraBuffers: [skidBytes],
+						beforeParse: async instance => {
+							Object.assign(instance.ctx, SKILL_DELAY_LUA_GLOBALS);
+							await bindSkidToLua(instance, skidSnapshot);
+						}
+					}
+				);
+			};
 			loadLuaValue(DB.LUA_PATH + 'skillinfoz/skillid.lub', 'SKID', json => {
 				mergeSkillIds(json);
 				// Load description - skillid.lub is re-executed harmlessly (Lua just repopulates globals)
@@ -244,6 +328,18 @@ export function createDBLoadPlan(DB, context) {
 										])
 											.then(([EffectTable, SkillEffect]) => {
 												mergeEz2Effects(EffectTable.default, SkillEffect.default, Ez2streffect);
+												// EffectLists::RegisterAllocators: CEZ2STREffectEx for each named effect (10000 + index)
+												return import('Renderer/Effects/RagEffect/CppRuntime.js').then(
+													({ g_ez2strEffectMgr }) => {
+														for (const id of g_ez2strEffectMgr.EffectIds()) {
+															if (!(id in EffectTable.default)) {
+																EffectTable.default[id] = [
+																	{ type: 'CEFFECT', attachedEntity: true }
+																];
+															}
+														}
+													}
+												);
 											})
 											.catch(error => console.error('[DB] Failed to merge effects:', error))
 											.finally(onSkillEnd);
@@ -311,6 +407,21 @@ export function createDBLoadPlan(DB, context) {
 					},
 					onLoad()
 				);
+
+				// Not official: the English names of a translation project (ROenglishRE's
+				// Navi_Data.lub, which its navi_f.lub looks the names up in)
+				tryLoadLuaAliases(
+					(file, _callback, onEnd) =>
+						loadLuaValue(
+							file,
+							'{ npc = Navi_Data_NPC, map = Navi_Data_Map, mob = Navi_Data_Mob, link = Navi_Data_Link }',
+							fillNaviData,
+							onEnd
+						),
+					getSystemFileCandidates('System/Navi_Data.lub', usingEnglishProject),
+					null,
+					onLoad()
+				);
 			}
 
 			// HatEffect
@@ -328,11 +439,6 @@ export function createDBLoadPlan(DB, context) {
 				loadLaphineUpgFile(DB.LUA_PATH + 'datainfo/lapineupgradebox.lub', null, onLoad());
 			}
 
-			// ItemReform
-			if (PACKETVER.value >= 20200916) {
-				loadItemReformFile(DB.LUA_PATH + 'ItemReform/ItemReformSystem.lub', null, onLoad());
-			}
-
 			// EnchantList
 			if (PACKETVER.value >= 20211103) {
 				loadEnchantListFile(DB.LUA_PATH + 'Enchant/EnchantList', onLoad());
@@ -341,33 +447,59 @@ export function createDBLoadPlan(DB, context) {
 			// MapName
 			if (Configs.get('enableMapName') /*PACKETVER.value >= 20190605*/) {
 				// We allow this feature to be enabled on any version due to popular demand
-				tryLoadLuaAliases(loadMapTbl, getSystemAliases('System/mapInfo.lub'), null, onLoad());
+				tryLoadLuaAliases(
+					loadMapTbl,
+					getSystemAliases('System/mapInfo.lub', usingEnglishProject),
+					null,
+					onLoad()
+				);
 			}
 
 			// EntitySignBoard
 			const onSignBoardEnd = onLoad();
 			loadSignBoardList(DB.LUA_PATH + 'SignBoardList.lub', null, () => {
 				// this is not official, its a translation file
-				loadSignBoardData('SystemEN/Sign_Data.lub', null, onSignBoardEnd);
+				tryLoadLuaAliases(
+					loadSignBoardData,
+					getSystemFileCandidates('System/Sign_Data.lub', usingEnglishProject),
+					null,
+					onSignBoardEnd
+				);
 			});
 
 			// CheckAttendance
 			if (Configs.get('enableCheckAttendance') && PACKETVER.value >= 20180307) {
-				loadAttendanceFile('System/CheckAttendance.lub', null, onLoad());
+				tryLoadLuaAliases(
+					loadAttendanceFile,
+					getSystemFileCandidates('System/CheckAttendance.lub', usingEnglishProject),
+					null,
+					onLoad()
+				);
 			}
 
-			// Quest
+			// Quest: load standard rows first, then overlay English translations when enabled
+			// so server-specific or untranslated quest IDs are preserved under partial packs.
 			const onQuestEnd = onLoad();
-			tryLoadLuaAliases(loadQuestInfo, getSystemAliases('System/OngoingQuestInfoList.lub'), null, () => {
-				// this is not official, its a translation file
-				loadQuestInfo('SystemEN/OngoingQuests.lub', null, onQuestEnd);
-			});
+			const standardQuestAliases = getSystemAliases('System/OngoingQuestInfoList.lub', false);
+			if (usingEnglishProject) {
+				const englishQuestAliases = getEnglishProjectAliases('System/OngoingQuestInfoList.lub');
+				tryLoadLuaAliases(loadQuestInfo, standardQuestAliases, null, () => {
+					tryLoadLuaAliases(loadQuestInfo, englishQuestAliases, null, onQuestEnd);
+				});
+			} else {
+				tryLoadLuaAliases(loadQuestInfo, standardQuestAliases, null, onQuestEnd);
+			}
 
 			// TODO: System/RecommendedQuests.lub
 
 			// Achievements
 			if (Configs.get('enableAchievements') && PACKETVER.value >= 20150513) {
-				loadLuaValue('System/achievement_list.lub', 'achievement_tbl', mergeAchievements, onLoad());
+				tryLoadLuaAliases(
+					(filename, cb, done) => loadLuaValue(filename, 'achievement_tbl', cb, done),
+					getSystemFileCandidates('System/achievement_list.lub', usingEnglishProject),
+					mergeAchievements,
+					onLoad()
+				);
 			}
 
 			// Cash Shop Banner - implemented early 2018
@@ -419,24 +551,43 @@ export function createDBLoadPlan(DB, context) {
 		ExternalSettings.reset();
 		loadExternalSettings(DB.LUA_PATH + 'service_korea/externalsettings_kr.lub', null, onLoad());
 
+		// Selectable package boxes (CSelectPackageItemMgr::LoadScript), sent back with CZ_USE_PACKAGEITEM
+		SelectPackageItemTable.fill(null);
+		if (PACKETVER.value >= 20220216) {
+			loadLuaValue(
+				DB.LUA_PATH + 'SelectPackage/SelectPackageItem_Cln.lub',
+				'SelectPackageItemData',
+				json => SelectPackageItemTable.fill(json),
+				onLoad()
+			);
+		}
+
 		// Private Airship: where a flight may start and land, and what pays for it.
 		// Cleared first, so a server without the file never keeps the last one's.
 		PrivateAirship.reset();
 		if (PACKETVER.value >= 20180321) {
 			tryLoadLuaAliases(
 				loadPrivateAirship,
-				['System/PrivateAirplane_True.lub', ...getSystemAliases('System/PrivateAirplane.lub')],
+				getSystemAliases('System/PrivateAirplane.lub', usingEnglishProject, [
+					'System/PrivateAirplane_True.lub'
+				]),
 				null,
 				onLoad()
 			);
 		}
 
-		// Town Info
+		// Town Info: load standard rows first, then overlay English translations when enabled
+		// so server-specific or untranslated towns keep their service markers under partial packs.
 		const onTownInfoEnd = onLoad();
-		loadTownInfoFile('System/Towninfo.lub', null, () => {
-			// this is not official, its a translation file
-			loadTownInfoFile('SystemEN/Towninfo.lub', null, onTownInfoEnd);
-		});
+		const standardTownFiles = getSystemFileCandidates('System/Towninfo.lub', false);
+		if (usingEnglishProject) {
+			const englishTownFiles = getEnglishProjectAliases('System/Towninfo.lub');
+			tryLoadLuaAliases(loadTownInfoFile, standardTownFiles, null, () => {
+				tryLoadLuaAliases(loadTownInfoFile, englishTownFiles, null, onTownInfoEnd);
+			});
+		} else {
+			tryLoadLuaAliases(loadTownInfoFile, standardTownFiles, null, onTownInfoEnd);
+		}
 
 		// Forging/Creation
 		loadTable('data/metalprocessitemlist.txt', '#', 2, legacyItemRows.processitemlist, onLoad(), true);
