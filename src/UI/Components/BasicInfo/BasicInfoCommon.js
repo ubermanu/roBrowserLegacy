@@ -34,7 +34,6 @@ import CheckAttendance from 'UI/Components/CheckAttendance/CheckAttendance.js';
 import ChatRoomCreate from 'UI/Components/ChatRoomCreate/ChatRoomCreate.js';
 import Rodex from 'UI/Components/Rodex/Rodex.js';
 import WinStats from 'UI/Components/WinStats/WinStats.js';
-import Navigation from 'UI/Components/Navigation/Navigation.js';
 import SkillList from 'UI/Components/SkillList/SkillList.js';
 import Quest from 'UI/Components/Quest/Quest.js';
 import Achievement from 'UI/Components/Achievement/Achievement.js';
@@ -145,7 +144,10 @@ export function createBasicInfo(config) {
 				Rodex.toggle();
 				break;
 			case 'navigation':
-				Navigation.toggle();
+				{
+					const Navigation = UIManager.getComponent('Navigation');
+					Navigation.toggle();
+				}
 				break;
 			case 'attendance':
 				if (Configs.get('enableCheckAttendance') && PACKETVER.value >= 20180307) {
@@ -299,7 +301,7 @@ export function createBasicInfo(config) {
 			}
 		});
 
-		// The client has the button when its data has a guide (CAdventureGuideMgr::Create)
+		// The client has the button when its data has a guide
 		const guideButton = root.querySelector('#adventureguide');
 		if (guideButton) {
 			guideButton.style.display = 'none';
@@ -427,8 +429,8 @@ export function createBasicInfo(config) {
 	 * @param {string} color bar color prefix
 	 */
 	function updateBar(root, type, val1, val2, color) {
-		// UIBasicInfoWnd::DrawExpanded prints the percent only when the maximum is above 0, and
-		// UIBarGraphPlayer(AP)::Paint then draws just the empty background (a 4th class below
+		// The expanded window prints the percent only when the maximum is above 0, and
+		// the AP bar then draws just the empty background (a 4th class below
 		// base level 200 has Max AP 0). Without this, 0 / 0 gave "NaN%" and kept the old fill.
 		const perc = val2 > 0 ? Math.floor((val1 * 100) / val2) : 0;
 
@@ -561,7 +563,7 @@ export function createBasicInfo(config) {
 				if (!hasApBar) {
 					break;
 				}
-				// UIBarGraphPlayerAP::Paint: red only when AP is exactly full
+				// The AP bar: red only when AP is exactly full
 				updateBar(root, type, val1, val2, val2 > 0 && val1 === val2 ? 'red' : 'blue');
 				break;
 			}

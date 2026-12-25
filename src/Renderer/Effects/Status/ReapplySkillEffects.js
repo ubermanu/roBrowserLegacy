@@ -1,12 +1,11 @@
 /**
  * Renderer/Effects/Status/ReapplySkillEffects.js
  *
- * CPlayer::ReapplySkillEffects (Player.cpp), from CPlayer::Initialize on each map: the effects of the player's
- * statuses (g_activeSkillEffects) launched again, the darkness and level aura set again, a status with no case of
- * its own given to its CEfstAction (CSkillActionMgr::OnEfstUpdate).
+ * Reapplying the player's skill effects on each map: the effects of the player's
+ * statuses launched again, the darkness and level aura set again, a status with no case of
+ * its own given to its efst action.
  *
- * Written for roBrowser to do what the official client does, checked call by call against the reference port
- * (tests/renderer/StatusChangeEffectsDiff.test.js).
+ * Written for roBrowser to do what the official client does, checked call by call against the client.
  *
  * This file is part of ROBrowser, (http://www.robrowser.com/).
  */
@@ -41,10 +40,27 @@ import { findTetraBall, addTetraBall } from './EffectStates.js';
 const SKID_SG_DEVIL = 0x1b9;
 const SKID_SJ_PURIFY = 0xa1d;
 
-/** UIWindowMgr's WID_DEBUFFREMOVEWND (EFST_BLOCK) */
+/**
+ * The level the player has of a skill: reads from CSession's skill bundle if present, otherwise from
+ * the engine's skillLevel hook (SkillList). Returns 0 when not learned or unavailable, so map
+ * loading never throws on a missing skill bundle.
+ *
+ * @param {number} skillId
+ * @return {number}
+ */
+function sessionSkillLevel(skillId) {
+	const bundle = rt.g_session && rt.g_session.m_skillBundle;
+	if (bundle && typeof bundle.Lookup === 'function') {
+		const skill = bundle.Lookup(skillId);
+		return (skill && skill.level) | 0;
+	}
+	return rt.skillLevel(skillId);
+}
+
+/** WID_DEBUFFREMOVEWND (EFST_BLOCK) */
 const WID_DEBUFFREMOVEWND = 10032;
 
-/** CRenderObject's ST_SU_HIDE */
+/** The render object's ST_SU_HIDE */
 const ST_SU_HIDE = 48;
 
 /** the stacked effects' statuses, sent to the player's AM_STATUS_CHANGE again */
@@ -216,9 +232,9 @@ reapply(EFST.MANHOLE, player => {
 
 // Devil: the darkness of the skill's level (5 with its upgrade learned)
 reapply(EFST.DEVIL1, player => {
-	let level = rt.g_session.m_skillBundle.Lookup(SKID_SG_DEVIL).level;
+	let level = sessionSkillLevel(SKID_SG_DEVIL);
 	if (level > 0) {
-		if (rt.g_session.m_skillBundle.Lookup(SKID_SJ_PURIFY).level > 0) {
+		if (sessionSkillLevel(SKID_SJ_PURIFY) > 0) {
 			level = 5;
 		}
 		const effectId = level + EF.EF_DEVIL1 - 1;
@@ -267,7 +283,7 @@ reapply(EFST.ON_PUSH_CART, (player, value, argument3, argument4, type) =>
 );
 reapply(EFST.EQUIPED_FLOOR, (player, value) => player.StatusChange(EFST.EQUIPED_FLOOR, 1, value, 0, 0, 0));
 
-// the CEffect family: retired and spawned again where the player is, if there is such an effect
+// the client's effect family: retired and spawned again where the player is, if there is such an effect
 table(
 	{
 		[EFST.ANTI_M_BLAST]: EF.EF_RL_ANTI_MATERIAL_BLAST,
@@ -472,7 +488,7 @@ reapply([EFST.HOLY_OIL, EFST.FIRST_BRAND, EFST.SECOND_BRAND], () => {});
 
 /**
  * The default: a headgear's effect stacked again, the stacked effects' statuses sent again, the rest given to
- * their CEfstAction
+ * their efst action
  */
 function reapplyOther(player, type, value, argument3, argument4) {
 	if (type === EFST.HEAD_EQUIPMENT_EFFECT) {
@@ -488,7 +504,7 @@ function reapplyOther(player, type, value, argument3, argument4) {
 }
 
 /**
- * CPlayer::ReapplySkillEffects: each of g_activeSkillEffects (id, value1, value2, value3) as it stands, with
+ * Each of the player's active skill effects (id, value1, value2, value3) as it stands, with
  * Tetra Vortex's balls looked for once, before
  */
 export function ReapplySkillEffects() {

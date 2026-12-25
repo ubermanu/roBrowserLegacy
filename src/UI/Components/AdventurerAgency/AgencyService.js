@@ -1,7 +1,7 @@
 /**
  * UI/Components/AdventurerAgency/AgencyService.js
  *
- * CAdventurerAgencyMgr: the Adventurer's Agency lives on the web server
+ * The Adventurer's Agency lives on the web server
  * (rAthena's /party/* routes). The listings it last sent, and whether the
  * player's own party is listed.
  *
@@ -31,22 +31,7 @@ const AgencyService = {
 };
 
 /**
- * ResolveAccountServiceBase: the web server, reached on the page's own
- * address (proxied) unless the page is not served over http
- *
- * @param {string} path
- * @return {string}
- */
-function serviceUrl(path) {
-	let base = '';
-	if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
-		base = Configs.get('webserverAddress', 'http://127.0.0.1:8888');
-	}
-	return base + path;
-}
-
-/**
- * CCURLPostHander: a multipart form, answered with JSON
+ * A multipart form, answered with JSON
  *
  * @param {string} path
  * @param {object} fields
@@ -56,7 +41,7 @@ function post(path, fields) {
 	const form = new FormData();
 	Object.keys(fields).forEach(key => form.append(key, String(fields[key])));
 
-	return fetch(serviceUrl(path), { method: 'POST', body: form })
+	return fetch(Configs.getWebServerUrl(path), { method: 'POST', body: form })
 		.then(response => (response.ok ? response.json() : null))
 		.then(json => (json && !FAILED.includes(Number(json.Type)) ? json : null))
 		.catch(() => null);
@@ -77,7 +62,7 @@ function identity() {
 }
 
 /**
- * CAdvenPartyInfo from the server's JSON, with the client's defaults
+ * A party info from the server's JSON, with the client's defaults
  *
  * @param {object} json
  * @return {object}
@@ -100,11 +85,11 @@ AgencyService.parse = function parse(json) {
 };
 
 /**
- * RequestList / RequestSearch: one page of listings, all of them or those
+ * One page of listings, all of them or those
  * matching the filter
  *
  * @param {number} page
- * @param {object|null} filter - CAdvenPartyInfo, or null to browse
+ * @param {object|null} filter - the party info, or null to browse
  * @return {Promise<number|null>} the number of pages, 0 when the server
  *   gives none, or null when it failed
  */
@@ -134,7 +119,7 @@ AgencyService.requestList = function requestList(page, filter) {
 };
 
 /**
- * RequestMyParty: the player's own listing
+ * The player's own listing
  *
  * @return {Promise<object|null|undefined>} the listing, null when there is
  *   none, undefined when it failed
@@ -154,7 +139,7 @@ AgencyService.requestMyParty = function requestMyParty() {
 };
 
 /**
- * RequestInfo: one leader's listing, as it is now
+ * One leader's listing, as it is now
  *
  * @param {number} accountId - the leader
  * @return {Promise<object|null|undefined>} the listing, null when it is
@@ -174,9 +159,9 @@ AgencyService.requestInfo = function requestInfo(accountId) {
 };
 
 /**
- * RequestRegistration: list the player's party, or change its listing
+ * List the player's party, or change its listing
  *
- * @param {object} info - CAdvenPartyInfo
+ * @param {object} info - the party info
  * @return {Promise<boolean>}
  */
 AgencyService.requestRegistration = function requestRegistration(info) {
@@ -200,7 +185,7 @@ AgencyService.requestRegistration = function requestRegistration(info) {
 };
 
 /**
- * RequestStop: take a listing down (the player's own, or one whose leader
+ * Take a listing down (the player's own, or one whose leader
  * is gone)
  *
  * @param {number} masterAccountId
@@ -211,7 +196,7 @@ AgencyService.requestStop = function requestStop(masterAccountId) {
 	delete fields.GID;
 	fields.MasterAID = masterAccountId;
 	return post('/party/del', fields).then(json => {
-		// CompleteStopRecruiting clears it whoever's listing it was
+		// the client clears it on the reply, whoever's listing it was
 		if (json) {
 			this.registered = false;
 		}

@@ -480,7 +480,7 @@ PACKET.CZ.REQ_EMOTION_EXPANSION.prototype.build = function () {
 	return pkt_buf;
 };
 
-// 0xbec: buy an emotion pack with an item (CashEmotionPurchasePacket)
+// 0xbec: buy an emotion pack with an item
 PACKET.CZ.REQ_BUY_EMOTION_EXPANSION = function PACKET_CZ_REQ_BUY_EMOTION_EXPANSION() {
 	this.packId = 0;
 	this.itemId = 0;
@@ -1660,7 +1660,7 @@ PACKET.ZC.NPC_MARKET_OPEN = function PACKET_ZC_NPC_MARKET_OPEN(fp, end) {
 			out[i].ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort(); // uint32 or uint16
 			out[i].type = fp.readUChar();
 			out[i].price = fp.readULong();
-			out[i].qty = fp.readULong();
+			out[i].qty = fp.readLong(); // -1: unlimited stock
 			out[i].weight = fp.readUShort();
 		}
 		return out;
@@ -7059,7 +7059,7 @@ PACKET.ZC.SPIRITS = function PACKET_ZC_SPIRITS(fp, end) {
 };
 PACKET.ZC.SPIRITS.size = 8;
 
-// 0xb73: a Soul Reaper's / Soul Ascetic's soul energy (CGameMode::ReceiveSoulEnergy's ActorValuePacket)
+// 0xb73: a Soul Reaper's / Soul Ascetic's soul energy (an actor value packet)
 PACKET.ZC.SOULENERGY = function PACKET_ZC_SOULENERGY(fp, end) {
 	this.AID = fp.readULong();
 	this.num = fp.readShort();
@@ -11088,7 +11088,7 @@ PACKET.ZC.NOTIFY_ACT3 = function PACKET_ZC_NOTIFY_ACT3(fp, end) {
 	this.attackMT = fp.readLong();
 	this.attackedMT = fp.readLong();
 	this.damage = fp.readLong();
-	this.isSPDamage = fp.readUChar(); // blue numbers (0xFF1E90FF, CGameActor AM_ATTACKED_*)
+	this.isSPDamage = fp.readUChar(); // blue numbers (0xFF1E90FF, AM_ATTACKED_*)
 	this.count = fp.readShort();
 	this.action = fp.readUChar();
 	this.leftDamage = fp.readLong();
@@ -11167,7 +11167,7 @@ PACKET.ZC.MSG_STATE_CHANGE3 = function PACKET_ZC_MSG_STATE_CHANGE3(fp, end) {
 };
 PACKET.ZC.MSG_STATE_CHANGE3.size = 24;
 
-// Battleground queue (CEntryQueueMgr). Queue names are the 24-byte
+// Battleground queue. Queue names are the 24-byte
 // BattleFieldName of EntryQueueList.lub; the client sends at most 23 of them.
 
 // 0x8d7
@@ -14514,7 +14514,7 @@ PACKET.ZC.ITEM_FALL_ENTRY3 = function PACKET_ZC_ITEM_FALL_ENTRY3(fp, end) {
 	this.subY = fp.readUChar();
 	this.count = fp.readUShort();
 	this.showdropeffect = fp.readUChar();
-	this.dropeffectmode = fp.readShort();
+	this.dropeffectmode = fp.readUShort();
 };
 PACKET.ZC.ITEM_FALL_ENTRY3.size = PACKETVER.value >= 20181121 ? 24 : 22;
 
@@ -15664,7 +15664,7 @@ PACKET.ZC.NPC_MARKET_OPEN2 = function PACKET_ZC_NPC_MARKET_OPEN2(fp, end) {
 			out[i].ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort(); // uint32 or uint16
 			out[i].type = fp.readUChar();
 			out[i].price = fp.readULong();
-			out[i].qty = fp.readULong();
+			out[i].qty = fp.readLong(); // -1: unlimited stock
 			out[i].weight = fp.readUShort();
 			out[i].location = fp.readULong();
 		}
@@ -16370,12 +16370,12 @@ PACKET.ZC.ACK_OPEN_ROULETTE = function PACKET_ZC_ACK_OPEN_ROULETTE(fp, end) {
 	this.serial = fp.readLong(); // 4 bytes - Serial
 	this.step = fp.readChar(); // 1 byte - Step
 	this.idx = fp.readChar(); // 1 byte - Idx
-	this.additionItemID = fp.readUShort(); // 2 bytes - AdditionItemID
+	this.additionItemID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 	this.goldPoint = fp.readLong(); // 4 bytes - Gold points
 	this.silverPoint = fp.readLong(); // 4 bytes - Silver points
 	this.bronzePoint = fp.readLong(); // 4 bytes - Bronze points
 };
-PACKET.ZC.ACK_OPEN_ROULETTE.size = 23;
+PACKET.ZC.ACK_OPEN_ROULETTE.size = PACKETVER.value >= 20181121 ? 25 : 23;
 
 // 0xA1B - CZ_REQ_ROULETTE_INFO (request roulette item list)
 PACKET.CZ.REQ_ROULETTE_INFO = function PACKET_CZ_REQ_ROULETTE_INFO() {};
@@ -16388,16 +16388,20 @@ PACKET.CZ.REQ_ROULETTE_INFO.prototype.build = function () {
 
 // 0xA1C - ZC_ACK_ROULETTE_INFO (roulette item list)
 PACKET.ZC.ACK_ROULETTE_INFO = function PACKET_ZC_ACK_ROULETTE_INFO(fp, end) {
-	fp.readUShort(); // 2 bytes - packet length
+	// NetworkManager has consumed the opcode and variable-length header.
 	this.serial = fp.readULong(); // 4 bytes - RouletteSerial
 	this.items = [];
-	// Read items until end of packet (42 items max)
-	while (fp.tell() < end) {
+	// Read complete rows within the packet (42 items max).
+	const rowSize = PACKETVER.value >= 20180511 ? 12 : 8;
+	while (fp.tell() + rowSize <= end) {
 		const item = {};
 		item.row = fp.readUShort(); // 2 bytes
 		item.position = fp.readUShort(); // 2 bytes
-		item.itemId = fp.readUShort(); // 2 bytes
+		item.itemId = PACKETVER.value >= 20180511 ? fp.readULong() : fp.readUShort();
 		item.count = fp.readUShort(); // 2 bytes
+		if (PACKETVER.value >= 20180511) {
+			fp.readUShort(); // unused
+		}
 		this.items.push(item);
 	}
 };
@@ -16432,12 +16436,12 @@ PACKET.ZC.ACK_GENERATE_ROULETTE = function PACKET_ZC_ACK_GENERATE_ROULETTE(fp, e
 	this.result = fp.readUChar(); // 1 byte - Result
 	this.step = fp.readUShort(); // 2 bytes - Step
 	this.idx = fp.readUShort(); // 2 bytes - Idx
-	this.additionItemID = fp.readUShort(); // 2 bytes - AdditionItemID
+	this.additionItemID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 	this.remainGold = fp.readLong(); // 4 bytes - RemainGold
 	this.remainSilver = fp.readLong(); // 4 bytes - RemainSilver
 	this.remainBronze = fp.readLong(); // 4 bytes - RemainBronze
 };
-PACKET.ZC.ACK_GENERATE_ROULETTE.size = 21;
+PACKET.ZC.ACK_GENERATE_ROULETTE.size = PACKETVER.value >= 20181121 ? 23 : 21;
 
 // 0xA21 - CZ_RECV_ROULETTE_ITEM (request to receive roulette item)
 PACKET.CZ.RECV_ROULETTE_ITEM = function PACKET_CZ_RECV_ROULETTE_ITEM() {
@@ -16454,9 +16458,9 @@ PACKET.CZ.RECV_ROULETTE_ITEM.prototype.build = function () {
 // 0xA22 - ZC_RECV_ROULETTE_ITEM (receive roulette item result)
 PACKET.ZC.RECV_ROULETTE_ITEM = function PACKET_ZC_RECV_ROULETTE_ITEM(fp, end) {
 	this.result = fp.readUChar(); // 1 byte - Result (0=success, 1=failed, 2=overcount, 3=overweight)
-	this.additionItemID = fp.readUShort(); // 2 bytes - AdditionItemID
+	this.additionItemID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 };
-PACKET.ZC.RECV_ROULETTE_ITEM.size = 5;
+PACKET.ZC.RECV_ROULETTE_ITEM.size = PACKETVER.value >= 20181121 ? 7 : 5;
 
 // 0x097f - ZC_SELECTCART
 PACKET.ZC.SELECTCART = function PACKET_ZC_SELECTCART(fp, end) {
@@ -16600,7 +16604,7 @@ PACKET.ZC.CONFIG_INFO_ALL = function PACKET_ZC_CONFIG_INFO_ALL(fp, end) {
 };
 PACKET.ZC.CONFIG_INFO_ALL.size = 10;
 
-// 0xbf3: the completion of quests the adventure guide shows (CRenewQuestMgr::SendQuestStatusRequest)
+// 0xbf3: the completion of quests the adventure guide shows (the quest status request)
 PACKET.CZ.QUEST_STATUS_REQ = function PACKET_CZ_QUEST_STATUS_REQ() {
 	this.questIds = [];
 };
@@ -16615,7 +16619,7 @@ PACKET.CZ.QUEST_STATUS_REQ.prototype.build = function () {
 	return pkt;
 };
 
-// 0xbf4: {questId, state} each, 1 being completed (CGameMode::ReceiveQuestStates)
+// 0xbf4: {questId, state} each, 1 being completed
 PACKET.ZC.QUEST_STATUS_LIST = function PACKET_ZC_QUEST_STATUS_LIST(fp, end) {
 	this.states = [];
 	while (end - fp.tell() >= 5) {
@@ -16653,7 +16657,7 @@ PACKET.ZC.VIEW_CAMERAINFO = function PACKET_ZC_VIEW_CAMERAINFO(fp) {
 PACKET.ZC.VIEW_CAMERAINFO.size = 15;
 
 /*
- * Rune tablet (UIRuneSystemWnd, clients from 2023-08-02; rewards from 2024-10-16)
+ * Rune tablet (clients from 2023-08-02; rewards from 2024-10-16)
  */
 
 // 0x0bcb - CZ_RUNE_REQ_TAG_INFO: the activated runes and sets of a tag (episode)
@@ -16668,7 +16672,7 @@ PACKET.CZ.RUNE_REQ_TAG_INFO.prototype.build = function () {
 };
 
 /**
- * The tag and rune of 0x0bce, 0x0bd0, 0x0bd2 and 0x0bd6 (RuneItemPacket, RuneSetEquipPacket)
+ * The tag and rune of 0x0bce, 0x0bd0, 0x0bd2 and 0x0bd6
  *
  * @param {number} id - packet id
  * @param {string} name
@@ -16699,7 +16703,7 @@ PACKET.CZ.RUNESET_REQ_UPGRADE = runeRequest(0xbd2, 'PACKET_CZ_RUNESET_REQ_UPGRAD
 // 0x0bd6 - CZ_RUNESET_REQ_EQUIP: rune 0 takes the equipped set off
 PACKET.CZ.RUNESET_REQ_EQUIP = runeRequest(0xbd6, 'PACKET_CZ_RUNESET_REQ_EQUIP');
 
-// 0x0bd8 - CZ_RUNE_REQ_DECOMPOSE: an inventory item, mode 1 or 2 (RuneDecomRequestPacket)
+// 0x0bd8 - CZ_RUNE_REQ_DECOMPOSE: an inventory item, mode 1 or 2
 PACKET.CZ.RUNE_REQ_DECOMPOSE = function PACKET_CZ_RUNE_REQ_DECOMPOSE() {
 	this.itemId = 0;
 	this.index = 0;
@@ -16725,7 +16729,7 @@ PACKET.CZ.RUNE_UI_OPEN.prototype.build = function () {
 	return pkt_buf;
 };
 
-// 0x0c16 - CZ_RUNESET_REQ_REWARD: a set's collection reward, step 1..7 (RuneSelectPacket)
+// 0x0c16 - CZ_RUNESET_REQ_REWARD: a set's collection reward, step 1..7
 PACKET.CZ.RUNESET_REQ_REWARD = function PACKET_CZ_RUNESET_REQ_REWARD() {
 	this.tagId = 0;
 	this.runeId = 0;
@@ -16741,7 +16745,7 @@ PACKET.CZ.RUNESET_REQ_REWARD.prototype.build = function () {
 };
 
 /**
- * The list header the client reads (RuneListPacket): a byte, the tag, the
+ * The list header the client reads: a byte, the tag, the
  * count; the count is taken from the length when the two disagree
  *
  * @param {object} fp
@@ -16831,7 +16835,7 @@ PACKET.ZC.RUNESET_EQUIP_RESULT = runeResult(9, 'PACKET_ZC_RUNESET_EQUIP_RESULT')
 // 0x0bf2 - ZC_RUNESET_CURRENT_WITH_GRADE: the equipped set, its grade and active rune count
 PACKET.ZC.RUNESET_CURRENT_WITH_GRADE = runeResult(13, 'PACKET_ZC_RUNESET_CURRENT_WITH_GRADE');
 
-// 0x0bd9 - ZC_RUNE_DECOMPOSE_RESULT: eight items, their counts, the result (RuneDecomResultPacket)
+// 0x0bd9 - ZC_RUNE_DECOMPOSE_RESULT: eight items, their counts, the result
 PACKET.ZC.RUNE_DECOMPOSE_RESULT = function PACKET_ZC_RUNE_DECOMPOSE_RESULT(fp) {
 	this.itemIds = [];
 	this.counts = [];

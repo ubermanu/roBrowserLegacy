@@ -1,7 +1,7 @@
 /**
  * DB/RuneSystem/RuneSystemManager.js
  *
- * The rune tablet's tables and state (the client's CRuneSystemMgr): the
+ * The rune tablet's tables and state: the
  * System\Rune files run in a Lua state of their own with the client's Add*
  * functions registered, then main_rune() and main_runeset_reward(). Tags
  * (episodes) hold runes and rune sets; the server tells which are active,
@@ -14,8 +14,9 @@ import Client from 'Core/Client.js';
 import Configs from 'Core/Configs.js';
 import TextEncoding from 'Utils/CodepageManager.js';
 import { getSystemFileCandidates } from 'DB/Loaders/LuaAliases.js';
+import { lua } from 'DB/Loaders/LuaRuntime.js';
 
-/** CRuneSystemMgr::LoadScripts, in its order */
+/** Loading the scripts, in their order */
 export const RUNE_FILES = [
 	'runeSystem_table',
 	'itemDecom',
@@ -30,13 +31,13 @@ export const RUNE_FILES = [
 /** The collection rewards (clients from 2024-10-16): the tablet works without them */
 export const REWARD_FILE = 'runeset_reward';
 
-/** LoadDefaultTag reads GetDefultTag() from this one */
+/** The default tag is read through GetDefultTag() from this one */
 export const INFO_FILE = 'runesystemInfo';
 
-/** RuneData::m_kind, and the index of CTagData::m_runes */
+/** A rune's kind, and the index of a tag's runes */
 export const RUNE_TYPE = Object.freeze({ SET: 0, RUNE: 1 });
 
-/** RuneGradeUpdateResult */
+/** What a grade update did */
 export const GRADE_UPDATE = Object.freeze({
 	NOT_FOUND: -1,
 	NO_INCREASE: 0,
@@ -44,7 +45,7 @@ export const GRADE_UPDATE = Object.freeze({
 	GRADE_INCREASED: 2
 });
 
-/** Grades kept per set (m_gradeList[15]) */
+/** Grades kept per set (15) */
 export const MAX_GRADE = 15;
 
 /**
@@ -84,7 +85,7 @@ function luaInt(value) {
 }
 
 /**
- * RuneData: a rune (kind 1) or, with the RuneSetData members, a set (kind 0)
+ * A rune (kind 1) or, with the set's own members, a set (kind 0)
  *
  * @param {number} type - RUNE_TYPE
  * @param {number} tagId
@@ -113,35 +114,35 @@ export function createRune(type, tagId, id, resName, activeType) {
 			gradeType: 0,
 			gradeFailType: 0,
 			rewardStep: 0,
-			// RuneSetReward: values[0] says the set has rewards, 1..7 the items
+			// Values[0] says the set has rewards, 1..7 the items
 			reward: new Array(8).fill(0)
 		});
 	}
 	return rune;
 }
 
-/** RuneData::IsSame */
+/** Whether two runes are the same */
 export function isSameRune(a, b) {
 	return !!a && !!b && a.id === b.id && a.tagId === b.tagId;
 }
 
-/** RuneSetData::CountSlots */
+/** Counting a set's slots */
 export function countSlots(set) {
 	return set.slots.filter(Boolean).length;
 }
 
-/** RuneSetData::CountActiveSlots */
+/** Counting a set's active slots */
 export function countActiveSlots(set) {
 	return set.slots.reduce((count, rune) => count + (rune && rune.active ? 1 : 0), 0);
 }
 
-/** RuneSetData::GetGradeValue: the item list of the next upgrade */
+/** Grade value: the item list of the next upgrade */
 export function getSetGradeList(set) {
 	return set.grade < MAX_GRADE ? set.gradeList[set.grade] : 0;
 }
 
 /**
- * RuneSetData::FindLastReward: the last slot below count with a reward
+ * Finding the last reward: the last slot below count with a reward
  * (slot 0 never counts, as in the client)
  *
  * @param {object} set
@@ -161,7 +162,7 @@ export function findLastReward(set, count) {
 }
 
 /**
- * RuneSetData::IsRewardStep: whether the reward at this step (0..6) is the next to claim
+ * Whether the reward at this step (0..6) is the next to claim
  *
  * @param {object} set
  * @param {number} step
@@ -174,7 +175,7 @@ export function isRewardStep(set, step) {
 	return set.rewardStep === findLastReward(set, step + 1);
 }
 
-/** UIRuneSetReWard m_state */
+/** The rune set reward's state */
 export const REWARD_STATE = Object.freeze({
 	EMPTY: 0,
 	LOCKED: 1,
@@ -183,7 +184,7 @@ export const REWARD_STATE = Object.freeze({
 });
 
 /**
- * UIRuneSet_Info::UpdateRewards: each of the seven reward buttons' item and state
+ * Updating the rewards: each of the seven reward buttons' item and state
  *
  * @param {?object} set
  * @return {Array<{itemId: number, state: number}>}
@@ -220,7 +221,7 @@ export function rewardStates(set) {
 }
 
 /**
- * The decomposition chance as UIRune_Decom::Paint writes it: per 100000,
+ * The decomposition chance as the disassembly page writes it: per 100000,
  * with up to three decimals ("100%", "2.5%", "0.025%")
  *
  * @param {number} percent
@@ -263,7 +264,7 @@ const RuneSystemManager = {
 	ownedDecomItems: [],
 
 	/**
-	 * LookupClientItem(itemId).quantity, set by the map engine
+	 * How many of the item the inventory holds, set by the map engine
 	 *
 	 * @param {number} itemId
 	 * @return {number}
@@ -271,7 +272,7 @@ const RuneSystemManager = {
 	countItem: () => 0,
 
 	/**
-	 * The inventory's stacks (GetInventoryItemAt), set by the map engine
+	 * The inventory's stacks, set by the map engine
 	 *
 	 * @return {Array<{itemId: number, index: number, count: number}>}
 	 */
@@ -293,7 +294,7 @@ RuneSystemManager.addRune = function addRune(tagId, type, id, resName, activeTyp
 	}
 };
 
-/** InsertTag */
+/** Adds a tag, unlocked and empty */
 RuneSystemManager.insertTag = function insertTag(tagId, name) {
 	this.tables.tags.push({ id: tagId, name, locked: false, activeCount: [0, 0], runes: [[], []] });
 };
@@ -308,7 +309,7 @@ function insertGrade(map, gradeId, index, value) {
 }
 
 /**
- * The Lua functions LoadScripts registers (AddTag, AddRune...), each
+ * The Lua functions the client registers for the rune scripts (AddTag, AddRune...), each
  * answering (true, "good") as the client's do
  *
  * @return {object}
@@ -405,7 +406,7 @@ RuneSystemManager.luaFunctions = function luaFunctions() {
 			}
 			return ok();
 		},
-		// AddRuneSetReward(tag, set, item1..item7): nine arguments, which wasmoon
+		// Nine arguments, which wasmoon
 		// can't pass to JS, so a Lua wrapper hands them over as one string
 		__AddRuneSetReward: packed => {
 			const values = luaString(packed).split(',').map(luaInt);
@@ -445,21 +446,14 @@ async function loadRuneFile(name) {
 	return null;
 }
 
-async function createVm() {
-	const wasmUrl = (await import('Vendors/liblua5.1.wasm?url')).default;
-	const CLua = (await import('Vendors/wasmoon-lua5.1.js')).default;
-	return CLua.Lua.create({ customWasmUri: wasmUrl });
-}
-
 /**
- * CRuneSystemMgr::LoadScripts, once per client data
+ * Loading the scripts, once per client data
  *
- * @param {{vm?: object}} [options] - the Lua state, for tests
  * @return {Promise<boolean>} whether the client has the rune tablet tables
  */
-RuneSystemManager.load = function load({ vm = null } = {}) {
+RuneSystemManager.load = function load() {
 	if (!this._loading) {
-		this._loading = this._run(vm).then(
+		this._loading = this._run().then(
 			ok => (this.loaded = ok),
 			error => {
 				console.error('[RuneSystem] load error', error);
@@ -470,20 +464,20 @@ RuneSystemManager.load = function load({ vm = null } = {}) {
 	return this._loading;
 };
 
-RuneSystemManager._run = async function run(vm) {
+RuneSystemManager._run = async function run() {
 	const files = await Promise.all(RUNE_FILES.map(loadRuneFile));
 	if (files.some(file => !file)) {
 		return false;
 	}
 	const reward = await loadRuneFile(REWARD_FILE);
 	const info = await loadRuneFile(INFO_FILE);
-	vm = vm || (await createVm());
+
 	this.tables = newState();
 	const functions = this.luaFunctions();
 	for (const name in functions) {
-		vm.global.set(name, functions[name]);
+		lua.global.set(name, functions[name]);
 	}
-	await vm.doString(`
+	await lua.doString(`
 		function AddRuneSetReward(...)
 			local n, t = select('#', ...), {}
 			for i = 1, n do t[i] = tostring((select(i, ...))) end
@@ -494,25 +488,25 @@ RuneSystemManager._run = async function run(vm) {
 	try {
 		for (let i = 0; i < files.length; i++) {
 			const path = 'rune_' + RUNE_FILES[i] + '.lub';
-			vm.mountFile(path, files[i]);
+			lua.mountFile(path, files[i]);
 			mounted.push(path);
-			await vm.doFile(path);
+			await lua.doFile(path);
 		}
 		if (reward) {
 			const path = 'rune_' + REWARD_FILE + '.lub';
-			vm.mountFile(path, reward);
+			lua.mountFile(path, reward);
 			mounted.push(path);
-			await vm.doFile(path);
+			await lua.doFile(path);
 		}
 		const main = luaString(
-			await vm.doString('local ok, msg = main_rune() return tostring(ok) .. ":" .. tostring(msg)')
+			await lua.doString('local ok, msg = main_rune() return tostring(ok) .. ":" .. tostring(msg)')
 		);
 		if (!/^true/.test(main)) {
 			console.error('[RuneSystem] main_rune', main);
 		}
 		if (reward) {
 			const result = luaString(
-				await vm.doString(
+				await lua.doString(
 					'if not main_runeset_reward then return "true:none" end ' +
 						'local ok, msg = main_runeset_reward() return tostring(ok) .. ":" .. tostring(msg)'
 				)
@@ -522,20 +516,20 @@ RuneSystemManager._run = async function run(vm) {
 			}
 		}
 		this.tables.tags.sort((a, b) => a.id - b.id);
-		// LoadDefaultTag: runesystemInfo dofile()s runesystemid, already loaded here
+		// loading the default tag: runesystemInfo dofile()s runesystemid, already loaded here
 		let defaultTag = 0;
 		if (info) {
 			const path = 'rune_' + INFO_FILE + '.lub';
-			vm.mountFile(path, info);
+			lua.mountFile(path, info);
 			mounted.push(path);
-			await vm.doString('dofile = function() end');
-			await vm.doFile(path);
-			defaultTag = luaInt(await vm.doString('return GetDefultTag and GetDefultTag() or 0'));
+			await lua.doString('dofile = function() end');
+			await lua.doFile(path);
+			defaultTag = luaInt(await lua.doString('return GetDefultTag and GetDefultTag() or 0'));
 		}
 		this.defaultTag = defaultTag;
 		this.loadDefaultTag();
 	} finally {
-		mounted.forEach(path => vm.unmountFile(path));
+		mounted.forEach(path => lua.unmountFile(path));
 	}
 	return this.tables.tags.length > 0;
 };
@@ -559,8 +553,8 @@ RuneSystemManager.reset = function reset() {
 
 /**
  * The client's check before a disassembly: weight up to 70%, and the inventory (the equipped
- * arrows are in it) with every equipped item but the arrows (CountDistinctEquippedItems and
- * CountDistinctCostumeItems, as the inventory window's count) leaving room for eight more. The
+ * arrows are in it) with every equipped item but the arrows (the distinct equipped and costume items, as the
+ * inventory window counts them) leaving room for eight more. The
  * client compares with >=: exactly eight free slots is refused too.
  *
  * @param {object} entity - weight, max_weight
@@ -576,7 +570,7 @@ RuneSystemManager.decomHasRoom = function decomHasRoom(entity, inventoryCount, e
 	return inventoryCount + equippedCount + 8 < limit;
 };
 
-/** LoadDefaultTag: GetDefultTag() if it names a tag, else the first */
+/** The default tag: GetDefultTag() if it names a tag, else the first */
 RuneSystemManager.loadDefaultTag = function loadDefaultTag() {
 	const tags = this.tables.tags;
 	if (!tags.length) {
@@ -586,7 +580,7 @@ RuneSystemManager.loadDefaultTag = function loadDefaultTag() {
 };
 
 /**
- * CRuneSystemMgr::Reset, on each connection to a map server: nothing known
+ * Reset, on each connection to a map server: nothing known
  * of the character, every tag to be asked again
  */
 RuneSystemManager.resetState = function resetState() {
@@ -610,7 +604,7 @@ RuneSystemManager.resetState = function resetState() {
 	this.requestPending = false;
 };
 
-/** GetTag: -1 is the selected tag */
+/** The tag at an index: -1 is the selected tag */
 RuneSystemManager.getTag = function getTag(tagId) {
 	if (tagId === -1) {
 		tagId = this.selectTag;
@@ -629,7 +623,7 @@ RuneSystemManager.getTagCount = function getTagCount() {
 	return this.tables.tags.length;
 };
 
-/** SetSelectTag: an unknown tag selects the first */
+/** Selecting a tag: an unknown tag selects the first */
 RuneSystemManager.setSelectTag = function setSelectTag(tagId) {
 	const tags = this.tables.tags;
 	if (!tags.length) {
@@ -639,7 +633,7 @@ RuneSystemManager.setSelectTag = function setSelectTag(tagId) {
 };
 
 /**
- * FindRune
+ * A rune of a tag, by kind and id
  *
  * @param {number} tagId - -1 for the selected one
  * @param {number} type - RUNE_TYPE
@@ -654,7 +648,7 @@ RuneSystemManager.findRune = function findRune(tagId, type, id) {
 	return tag.runes[type].find(rune => rune.id === id) || null;
 };
 
-/** FindRune with its index (the client's out parameter) */
+/** The rune's index in its tag (the client's out parameter), or -1 */
 RuneSystemManager.findRuneIndex = function findRuneIndex(tagId, type, id) {
 	const tag = this.getTag(tagId);
 	if (!tag || (type !== 0 && type !== 1)) {
@@ -667,7 +661,7 @@ RuneSystemManager.getRuneSet = function getRuneSet(tagId, id) {
 	return this.findRune(tagId, RUNE_TYPE.SET, id);
 };
 
-/** GetCurrentRune: the selected tag's rune or set at this index */
+/** The current rune: the selected tag's rune or set at this index */
 RuneSystemManager.getCurrentRune = function getCurrentRune(type, index) {
 	const tag = this.getTag(-1);
 	if (!tag || index < 0) {
@@ -676,18 +670,18 @@ RuneSystemManager.getCurrentRune = function getCurrentRune(type, index) {
 	return tag.runes[type][index] || null;
 };
 
-/** CTagData::GetRuneCount */
+/** A tag's rune count */
 RuneSystemManager.getRuneCount = function getRuneCount(type) {
 	const tag = this.getTag(-1);
 	return tag ? tag.runes[type].length : 0;
 };
 
-/** CTagData::UpdateActiveCount */
+/** Updating a tag's active count */
 RuneSystemManager.updateActiveCount = function updateActiveCount(tag, type) {
 	tag.activeCount[type] = tag.runes[type].reduce((count, rune) => count + (rune.active ? 1 : 0), 0);
 };
 
-/** GetItemListEntry: [itemId, count], [0, 0] past the list */
+/** An entry of the item list: [itemId, count], [0, 0] past the list */
 RuneSystemManager.getItemListEntry = function getItemListEntry(listId, index) {
 	const list = this.tables.itemLists.get(listId);
 	return (list && list[index]) || [0, 0];
@@ -698,7 +692,7 @@ RuneSystemManager.getItemListCount = function getItemListCount(listId) {
 	return list ? list.length : 0;
 };
 
-/** HasRequiredItems: every item of the list in the inventory, enough of each */
+/** Every item of the list in the inventory, enough of each */
 RuneSystemManager.hasRequiredItems = function hasRequiredItems(listId) {
 	const list = this.tables.itemLists.get(listId);
 	if (!list) {
@@ -707,7 +701,7 @@ RuneSystemManager.hasRequiredItems = function hasRequiredItems(listId) {
 	return list.every(([itemId, count]) => count <= this.countItem(itemId));
 };
 
-/** GetGradeFailValue: what a failed upgrade adds to the chance, per 100000 */
+/** The grade fail value: what a failed upgrade adds to the chance, per 100000 */
 RuneSystemManager.getGradeFailValue = function getGradeFailValue(set) {
 	if (set) {
 		const list = this.tables.gradeFailTypes.get(set.gradeFailType);
@@ -718,7 +712,7 @@ RuneSystemManager.getGradeFailValue = function getGradeFailValue(set) {
 	return 0;
 };
 
-/** GetGradeValue: the upgrade chance, per 100000 */
+/** The grade value: the upgrade chance, per 100000 */
 RuneSystemManager.getGradeValue = function getGradeValue(set) {
 	if (set) {
 		const list = this.tables.gradeTypes.get(set.gradeType);
@@ -729,12 +723,12 @@ RuneSystemManager.getGradeValue = function getGradeValue(set) {
 	return 0;
 };
 
-/** GetDecomItem: how many of an item each decomposition mode takes (1, 30) */
+/** Decomposition cost: how many of an item each decomposition mode takes (1, 30) */
 RuneSystemManager.getDecomItem = function getDecomItem(index) {
 	return this.tables.decomItems[index] || 0;
 };
 
-/** GetDecomList: what a mode (0, 1) of an item gives */
+/** Decomposition result: what a mode (0, 1) of an item gives */
 RuneSystemManager.getDecomList = function getDecomList(itemId, which) {
 	const types = this.tables.itemDecoms.get(itemId);
 	if (!types) {
@@ -743,7 +737,7 @@ RuneSystemManager.getDecomList = function getDecomList(itemId, which) {
 	return this.tables.decomTypes.get(which === 0 ? types.first : types.second) || null;
 };
 
-/** UpdateOwnedDecomItems: the inventory's stacks that can be decomposed, one row per stack */
+/** The owned decomposable items: the inventory's stacks that can be decomposed, one row per stack */
 RuneSystemManager.updateOwnedDecomItems = function updateOwnedDecomItems() {
 	this.ownedDecomItems = this.inventoryStacks().filter(stack => this.tables.itemDecoms.has(stack.itemId));
 	return this.ownedDecomItems.length;
@@ -761,7 +755,7 @@ RuneSystemManager.getOwnedDecomStack = function getOwnedDecomStack(index) {
 };
 
 /**
- * SetRuneGrade: a rune or set the server says is active, with a set's grade
+ * Set a rune grade: a rune or set the server says is active, with a set's grade
  *
  * @return {number} GRADE_UPDATE
  */
@@ -786,7 +780,7 @@ RuneSystemManager.setRuneGrade = function setRuneGrade(tagId, type, id, grade, g
 	return GRADE_UPDATE.NO_INCREASE;
 };
 
-/** SetRewardStep */
+/** Sets a rune set's reward step; false when there is no such set */
 RuneSystemManager.setRewardStep = function setRewardStep(tagId, id, step) {
 	const set = this.getRuneSet(tagId, id);
 	if (!set) {
@@ -797,7 +791,7 @@ RuneSystemManager.setRewardStep = function setRewardStep(tagId, id, step) {
 };
 
 /**
- * SetCurRuneSet: the equipped set (id 0: none); grade and slot count -1 keep theirs
+ * Set the current rune set: the equipped set (id 0: none); grade and slot count -1 keep theirs
  */
 RuneSystemManager.setCurRuneSet = function setCurRuneSet(tagId, id, grade = -1, slotCount = -1) {
 	if (!id) {

@@ -1,18 +1,20 @@
 /**
  * DB/Monsters/ShadowFactor.js
  *
- * An actor's shadow size as the client takes it from its lua (CSession::GetNpcLocationRadius,
- * CSession::InitNpcLocationRadius; `DataInfo\ShadowTable`, `DataInfo\NpcLocationRadius`):
+ * An actor's shadow size as the client takes it from its lua:
+ * `DataInfo\ShadowTable`, `DataInfo\NpcLocationRadius`:
  *
  * - GetNpcLocationRadius(job) not 0: the shadow is radius × 2 + 1 (the large NPCs);
  * - else ReqshadowFactor(job), asked once for every job under 32003 and kept when it is 0 or more;
  * - else 1.
  *
- * The riding job is the key while riding (CSession::GetRidingJob); roBrowser keeps it as the costume.
+ * The riding job is the key while riding; roBrowser keeps it as the costume.
  * The lua runs in an engine of its own once, at load. Without it, roBrowser's own ShadowTable is used.
  */
 import Client from 'Core/Client.js';
 import ShadowTable from 'DB/Monsters/ShadowTable.js';
+import { lua } from 'DB/Loaders/LuaRuntime.js';
+import ParsedTableCache from 'DB/Loaders/ParsedTableCache.js';
 
 // NPCIdentity and JobIdentity define jobtbl, which the other two read
 const FILES = [
@@ -48,12 +50,6 @@ function fetchFile(path) {
 			() => resolve(null)
 		);
 	});
-}
-
-async function createVm() {
-	const wasmUrl = (await import('Vendors/liblua5.1.wasm?url')).default;
-	const CLua = (await import('Vendors/wasmoon-lua5.1.js')).default;
-	return CLua.Lua.create({ customWasmUri: wasmUrl });
 }
 
 function parsePairs(text, out) {
@@ -107,46 +103,53 @@ export function reset() {
  * Load the tables
  *
  * @param {string} luaPath - DB.LUA_PATH
- * @param {object} [vm] - lua engine, a new one by default
  */
-export async function load(luaPath, vm) {
+export async function load(luaPath) {
 	reset();
 	const files = await Promise.all(FILES.map(name => fetchFile(luaPath + name)));
 	// the shadow table itself is needed; the radius files may be missing
 	if (!files[4] || !files[5]) {
 		return false;
 	}
-	vm = vm || (await createVm());
-	const mounted = [];
-	try {
-		for (let i = 0; i < FILES.length; i++) {
-			if (!files[i]) {
-				continue;
+
+	await ParsedTableCache.runSerializedForLuaVm(lua, async () => {
+		const mounted = [];
+		try {
+			for (let i = 0; i < FILES.length; i++) {
+				if (!files[i]) {
+					continue;
+				}
+				const path = luaPath + FILES[i];
+				lua.mountFile(path, files[i]);
+				mounted.push(path);
+				try {
+					await lua.doFile(path);
+				} catch (error) {
+					console.warn('[ShadowFactor] ' + FILES[i], error);
+				}
 			}
-			const path = luaPath + FILES[i];
-			vm.mountFile(path, files[i]);
-			mounted.push(path);
-			try {
-				await vm.doFile(path);
-			} catch (error) {
-				console.warn('[ShadowFactor] ' + FILES[i], error);
+			let text = await lua.doString(DUMP);
+			if (text instanceof Uint8Array) {
+				text = new TextDecoder().decode(text);
+			}
+			apply(parseDump(text));
+		} catch (error) {
+			console.warn('[ShadowFactor] ', error);
+		} finally {
+			for (const path of mounted) {
+				try {
+					lua.unmountFile(path);
+				} catch (_err) {
+					// Ignore cleanup errors
+				}
 			}
 		}
-		let text = await vm.doString(DUMP);
-		if (text instanceof Uint8Array) {
-			text = new TextDecoder().decode(text);
-		}
-		apply(parseDump(text));
-	} catch (error) {
-		console.warn('[ShadowFactor] ', error);
-	} finally {
-		mounted.forEach(path => vm.unmountFile(path));
-	}
+	});
 	return loaded;
 }
 
 /**
- * The shadow size of a job (CSession::GetNpcLocationRadius)
+ * The shadow size of a job
  *
  * @param {number} job - the riding job while riding
  * @returns {number}

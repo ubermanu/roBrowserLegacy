@@ -1,8 +1,8 @@
 /**
  * UI/Components/NpcStore/NpcStoreDeals.js
  *
- * Deal rules of the client's NPC buy and sell windows (UIItemPurchaseWnd,
- * UIItemSellWnd, CGameMode's purchase and sell results), kept free of the DOM
+ * Deal rules of the client's NPC buy and sell windows
+ * and their purchase and sell results, kept free of the DOM
  *
  * This file is part of ROBrowser, (http://www.robrowser.com/).
  */
@@ -26,7 +26,7 @@ export function isOneEach(type) {
 }
 
 /**
- * What UIItemPurchaseWnd's UM_DROP does with an item put in the purchase cart
+ * What the purchase window's UM_DROP does with an item put in the purchase cart
  *
  * @param {object} deal
  * @param {number} deal.type - item type
@@ -66,7 +66,7 @@ export function purchaseDrop({ type, requested, inCart, price, cartTotal, budget
 }
 
 /**
- * Chat line for ZC_PC_PURCHASE_RESULT (CGameMode::ReceiveItem1718Result)
+ * Chat line for ZC_PC_PURCHASE_RESULT
  *
  * @param {number} result
  * @return {{id: number, success: boolean}|null} message id, and whether it is the cyan
@@ -117,7 +117,7 @@ export function sellResultMessage(result) {
 }
 
 /**
- * What UIMerchantItemPurchaseWnd's UM_DROP does with an item put in a vendor's cart, or,
+ * What the vendor purchase window's UM_DROP does with an item put in a vendor's cart, or,
  * for a buying store, in the cart of items to sell
  *
  * @param {object} deal
@@ -169,7 +169,7 @@ export function merchantDrop({ buyingStore, requested, inCart, limit, price, pen
 export const VENDING_FAIL_COLOR = '#FF6464';
 
 /**
- * Chat line for ZC_PC_PURCHASE_RESULT_FROMMC (CGameMode::ReceiveEquipItemNotice): nothing on
+ * Chat line for ZC_PC_PURCHASE_RESULT_FROMMC: nothing on
  * success; the arguments fill the message's %s and %d in order, a {message} one being
  * another message's text
  *
@@ -217,4 +217,23 @@ export function vendingResultMessage(result, known, value) {
  */
 export function formatMessage(text, values) {
 	return values.reduce((out, value) => out.replace(/%[sd]/, () => String(value)), text);
+}
+
+/**
+ * Whether adding a market item overloads the player, as the client's market cart checks it
+ * (MSI_PARA_PURCHASE_ITEM_WEIGHT). The client keeps weights in whole units: the packets'
+ * tenths / 10, truncated, for the player (SP_WEIGHT, SP_MAXWEIGHT) and each shop item.
+ *
+ * @param {object} drop
+ * @param {number} drop.weight - the player's weight, in tenths as the packet sends it
+ * @param {number} drop.maxWeight - in tenths
+ * @param {number} drop.itemWeight - the item's weight from the shop packet, in tenths
+ * @param {number} drop.count - how many are added
+ * @param {Array<{weight: number, count: number}>} drop.cart - what the cart holds, weights in tenths
+ * @return {boolean}
+ */
+export function marketOverweight({ weight, maxWeight, itemWeight, count, cart }) {
+	const whole = tenths => Math.trunc((tenths || 0) / 10);
+	const total = cart.reduce((sum, entry) => sum + whole(entry.weight) * entry.count, whole(itemWeight) * count);
+	return total + whole(weight) > whole(maxWeight);
 }

@@ -1,14 +1,14 @@
 /**
  * DB/Monsters/MonsterSizeEffect.js
  *
- * The client's champion monsters (CChampionMonsterMgr, rodecomp Contents/Monster/ChampionMonsterMgr.cpp):
+ * The client's champion monsters:
  * `System\monster_size_effect_new.lub` registers, through AddItem(job, size) and AddEffect(job, effect), a
  * sprite size and effects for some jobs (763 in the 2026-02-19 client: every MVP with the green aura
  * 678-680, many monsters drawn 1.2 times their size).
  *
- * - The size multiplies the sprite's distance scale (CRenderObject::DrawSprite), not its shadow.
+ * - The size multiplies the sprite's distance scale, not its shadow.
  * - The effects play on the actor while it is visible and not cloaked, and are deleted otherwise
- *   (ApplyEffects, on every entry packet and on CGameActor::SetStatusStates).
+ *   (checked on every entry packet and when the status states change).
  *
  * Older clients read `System\monster_size_effect.lub` (sizes only). Without either file nothing changes.
  *
@@ -16,6 +16,8 @@
  */
 import Client from 'Core/Client.js';
 import { getSystemFileCandidates } from 'DB/Loaders/LuaAliases.js';
+import { lua } from 'DB/Loaders/LuaRuntime.js';
+import ParsedTableCache from 'DB/Loaders/ParsedTableCache.js';
 
 /**
  * The client's file first, then the one older clients read; with the English
@@ -44,14 +46,8 @@ function fetchFile(path) {
 	});
 }
 
-async function createVm() {
-	const wasmUrl = (await import('Vendors/liblua5.1.wasm?url')).default;
-	const CLua = (await import('Vendors/wasmoon-lua5.1.js')).default;
-	return CLua.Lua.create({ customWasmUri: wasmUrl });
-}
-
 /**
- * CChampionMonsterMgr::AddItem: a job's size (the first one kept, as std::map::insert does)
+ * AddItem: a job's size (the first one kept, as std::map::insert does)
  *
  * @param {number} job
  * @param {number} size
@@ -63,7 +59,7 @@ export function addItem(job, size) {
 }
 
 /**
- * CChampionMonsterMgr::AddEffect: an effect for a job that has a size (ignored otherwise)
+ * AddEffect: an effect for a job that has a size (ignored otherwise)
  *
  * @param {number} job
  * @param {number} effect
@@ -86,10 +82,9 @@ export function reset() {
 /**
  * Run the client's file: AddItem and AddEffect as the client registers them, then main()
  *
- * @param {object} [vm] - lua engine, a new one by default
  * @returns {Promise<boolean>} whether a file was read
  */
-export async function load(vm, files = FILES) {
+export async function load(files = FILES) {
 	reset();
 	let file = null;
 	let path = null;
@@ -103,42 +98,48 @@ export async function load(vm, files = FILES) {
 	if (!file) {
 		return false;
 	}
-	vm = vm || (await createVm());
-	// LuaAddItem / LuaAddEffect: two numbers, answered (ok, message)
-	vm.global.set('AddItem', (job, size) => {
-		if (typeof job !== 'number' || typeof size !== 'number') {
-			return [false, 'argument is must number'];
+
+	await ParsedTableCache.runSerializedForLuaVm(lua, async () => {
+		// LuaAddItem / LuaAddEffect: two numbers, answered (ok, message)
+		lua.global.set('AddItem', (job, size) => {
+			if (typeof job !== 'number' || typeof size !== 'number') {
+				return [false, 'argument is must number'];
+			}
+			addItem(job | 0, size);
+			return [true, 'good'];
+		});
+		lua.global.set('AddEffect', (job, effect) => {
+			if (typeof job !== 'number' || typeof effect !== 'number') {
+				return [false, 'argument is must number'];
+			}
+			addEffect(job | 0, effect | 0);
+			return [true, 'good'];
+		});
+		lua.mountFile(path, file);
+		try {
+			await lua.doFile(path);
+			// main() answers (ok, message): a false ok fails the load, as the client's loader does
+			await lua.doString(
+				"local ok, msg = main() if type(msg) ~= 'string' then error('second return value is not string...') end " +
+					"if not ok then error('error found :' .. msg) end"
+			);
+			loaded = true;
+		} catch (error) {
+			console.warn('[MonsterSizeEffect] ' + path, error);
+			reset();
+		} finally {
+			try {
+				lua.unmountFile(path);
+			} catch (_err) {
+				// Ignore cleanup errors
+			}
 		}
-		addItem(job | 0, size);
-		return [true, 'good'];
 	});
-	vm.global.set('AddEffect', (job, effect) => {
-		if (typeof job !== 'number' || typeof effect !== 'number') {
-			return [false, 'argument is must number'];
-		}
-		addEffect(job | 0, effect | 0);
-		return [true, 'good'];
-	});
-	vm.mountFile(path, file);
-	try {
-		await vm.doFile(path);
-		// main() answers (ok, message): a false ok fails the load, as CChampionMonsterMgr::Load
-		await vm.doString(
-			"local ok, msg = main() if type(msg) ~= 'string' then error('second return value is not string...') end " +
-				"if not ok then error('error found :' .. msg) end"
-		);
-		loaded = true;
-	} catch (error) {
-		console.warn('[MonsterSizeEffect] ' + path, error);
-		reset();
-	} finally {
-		vm.unmountFile(path);
-	}
 	return loaded;
 }
 
 /**
- * CChampionMonsterMgr::IsChampion
+ * Whether the job is listed (a champion monster)
  *
  * @param {number} job
  * @returns {boolean}
@@ -148,7 +149,7 @@ export function isChampion(job) {
 }
 
 /**
- * CChampionMonsterMgr::GetValue: the job's size, 0 when it has none
+ * GetValue: the job's size, 0 when it has none
  *
  * @param {number} job
  * @returns {number}
@@ -170,7 +171,7 @@ export function getEffects(job) {
 }
 
 /**
- * CChampionMonsterMgr::ApplyEffects: start the job's effects the actor lacks while it is shown and not
+ * Start the job's effects the actor lacks while it is shown and not
  * cloaked, delete them otherwise
  *
  * @param {number} job

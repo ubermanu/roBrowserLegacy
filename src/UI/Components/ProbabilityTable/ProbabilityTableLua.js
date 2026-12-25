@@ -2,10 +2,10 @@
  * UI/Components/ProbabilityTable/ProbabilityTableLua.js
  *
  * The probability table's data: ProbabilityInfo/PackageItem.lub, whose main()
- * calls InsertPackage for every item of every package box
- * (CNeoPackageItemMgr::LoadScript), and SimpleCashShopScript.lub, whose
- * LoadItemSoldTbl() calls C_AddItemSold for the items sold for cash
- * (CPaidPackageItemMgr::LoadScript). The client runs both at start-up; they
+ * calls InsertPackage for every item of every package box,
+ * and SimpleCashShopScript.lub, whose
+ * LoadItemSoldTbl() calls C_AddItemSold for the items sold for cash.
+ * The client runs both at start-up; they
  * are run here the first time an item's description is shown.
  *
  * This file is part of ROBrowser, (http://www.robrowser.com/).
@@ -16,6 +16,7 @@ import DB from 'DB/DBManager.js';
 import TextEncoding from 'Utils/CodepageManager.js';
 import SelectPackageItemTable from 'DB/Items/SelectPackageItemTable.js';
 import { buildPackages, paidItems, resolvePackageId } from './ProbabilityTableData.js';
+import { lua } from 'DB/Loaders/LuaRuntime.js';
 
 const PACKAGE_FILE = 'ProbabilityInfo/PackageItem.lub';
 const SOLD_FILE = 'ProbabilityInfo/SimpleCashShopScript.lub';
@@ -50,34 +51,28 @@ function fetchFile(path) {
 	});
 }
 
-async function createVm() {
-	const wasmUrl = (await import('Vendors/liblua5.1.wasm?url')).default;
-	const CLua = (await import('Vendors/wasmoon-lua5.1.js')).default;
-	return CLua.Lua.create({ customWasmUri: wasmUrl });
-}
-
 /**
  * Run a file, then call its function
  *
  * @return {Promise<boolean>}
  */
-async function runFile(vm, file, entry) {
+async function runFile(file, entry) {
 	const path = DB.LUA_PATH + file;
 	const data = await fetchFile(path);
 	if (!data) {
 		console.warn(`[ProbabilityTable] ${path} not found`);
 		return false;
 	}
-	vm.mountFile(path, data);
+	lua.mountFile(path, data);
 	try {
-		await vm.doFile(path);
-		vm.doStringSync(`${entry}()`);
+		await lua.doFile(path);
+		lua.doStringSync(`${entry}()`);
 		return true;
 	} catch (error) {
 		console.warn(`[ProbabilityTable] ${path}: `, error);
 		return false;
 	} finally {
-		vm.unmountFile(path);
+		lua.unmountFile(path);
 	}
 }
 
@@ -86,7 +81,7 @@ function text(value) {
 }
 
 /**
- * GetPackageId: the iteminfo's PackageID, or 0
+ * The iteminfo's PackageID, or 0
  *
  * @param {number} itemId
  * @return {number}
@@ -97,7 +92,7 @@ function packageIdOf(itemId) {
 }
 
 /**
- * FindPackage
+ * The groups of the package an item opens
  *
  * @param {number} itemId
  * @return {?Map} the package's groups
@@ -110,7 +105,7 @@ export function findPackage(itemId) {
 }
 
 /**
- * IsPaidItem: the help button is shown for it
+ * The help button is shown for it
  *
  * @param {number} itemId
  * @return {boolean}
@@ -140,14 +135,13 @@ export function load() {
 	const generation = DB.generation;
 	_generation = generation;
 	const loading = (async () => {
-		const vm = await createVm();
 		try {
-			vm.doStringSync(COLLECT);
+			lua.doStringSync(COLLECT);
 			// main() returns its own (ok, message); the calls are what counts
-			await runFile(vm, PACKAGE_FILE, 'main');
-			await runFile(vm, SOLD_FILE, 'LoadItemSoldTbl');
-			const calls = text(vm.doStringSync('return table.concat(__calls, "\\1")'));
-			const sold = text(vm.doStringSync('return table.concat(__sold, ",")'));
+			await runFile(PACKAGE_FILE, 'main');
+			await runFile(SOLD_FILE, 'LoadItemSoldTbl');
+			const calls = text(lua.doStringSync('return table.concat(__calls, "\\1")'));
+			const sold = text(lua.doStringSync('return table.concat(__sold, ",")'));
 			if (generation !== _generation) {
 				return false;
 			}
@@ -174,7 +168,6 @@ export function load() {
 			_paid = paidItems(sold.split(',').filter(Boolean).map(Number), findPackage, selectItems);
 			return true;
 		} finally {
-			vm.global.close();
 			loading.done = true;
 		}
 	})();

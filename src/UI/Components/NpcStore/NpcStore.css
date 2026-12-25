@@ -63,7 +63,7 @@
 	padding-left: 20px;
 }
 
-/* Rows as UIItemShopWnd::Paint draws them: slot frames from (40, 17), 32px apart */
+/* Rows as the client draws them: slot frames from (40, 17), 32px apart */
 #NpcStore .container {
 	padding-left: 40px;
 	border-right: 1px solid #ccc;
@@ -93,10 +93,6 @@
 	height: 28px;
 	padding-top: 4px;
 	font-family: Arial, 'Liberation Sans', Arimo, sans-serif;
-}
-
-#NpcStore .content .item.expanded-barter {
-	padding-bottom: 30px !important;
 }
 
 #NpcStore .content .item.selected {
@@ -142,7 +138,7 @@
 	left: 4px;
 }
 /* Buying stores: "%d ea." ends where "  100,000,000Z" (81px) would start before
-   width - 18, so the price never runs into it (UIMerchantItemShopWnd::Paint) */
+   width - 18, so the price never runs into it (as the vendor shop paints it) */
 #NpcStore .content .item .amount.amountBuying {
 	position: absolute;
 	white-space: nowrap;
@@ -161,10 +157,10 @@
 	left: 36px;
 	line-height: 16px;
 	white-space: nowrap;
-	/* DrawShadowedText: a #E0E0E0 copy 1px right and down */
+	/* The shadowed text: a #E0E0E0 copy 1px right and down */
 	text-shadow: 1px 1px #e0e0e0;
 }
-/* Two lines start lineHeight / 2 higher and sit 13px apart (DrawItemNameSegments) */
+/* Two lines start lineHeight / 2 higher and sit 13px apart */
 #NpcStore .content .item .name.wrapped {
 	top: 6px;
 }
@@ -194,7 +190,7 @@
 	text-align: right;
 }
 
-/* UIParaItemShopWnd::Paint (markets): slot frames from (30, 17), name at 70, price still at width - 18 */
+/* The market shop (markets): slot frames from (30, 17), name at 70, price still at width - 18 */
 #NpcStore .InputWindow.market .container {
 	padding-left: 30px;
 }
@@ -263,113 +259,4 @@
 }
 #NpcStore .content .item .nameOverlay {
 	display: none;
-}
-
-#NpcStore .content .item .currency_icon {
-	position: absolute;
-	top: 4px;
-	left: 170px;
-	width: 24px;
-	height: 24px;
-	border: none;
-	background-color: transparent;
-	background-repeat: no-repeat;
-}
-#NpcStore .content .item .currency_amount {
-	position: absolute;
-	white-space: nowrap;
-	top: 12px;
-	right: calc(100% - 215px);
-	line-height: 16px;
-	text-align: left;
-	text-shadow: -1px -1px white;
-}
-#NpcStore .content .item .currency_nameOverlay {
-	position: relative;
-	display: none;
-	top: -17px;
-	left: 0px;
-	background-color: rgba(0, 0, 0, 0.6);
-	text-shadow: 1px 1px black;
-	color: white;
-	padding: 5px;
-	white-space: nowrap;
-	font-size: 0.6rem;
-}
-#NpcStore .content .item:hover .currency_nameOverlay {
-	display: table;
-}
-#NpcStore .content .item .currency_nameOverlay {
-	display: none;
-}
-
-#NpcStore .currency_section {
-	display: flex;
-	height: 25px;
-	position: relative;
-	left: 30px;
-	width: 200px;
-}
-#NpcStore .currency_slot {
-	width: 24px;
-	padding-right: 15px;
-}
-#NpcStore .expanded_currency_holder {
-	height: 27px;
-	width: 30px;
-	position: relative;
-}
-#NpcStore .expanded_currency_icon {
-	height: 24px;
-	width: 24px;
-	position: relative;
-	left: 5px;
-}
-#NpcStore .expanded_currency_amount {
-	position: relative;
-	white-space: nowrap;
-	top: -10px;
-	left: 15px;
-	text-align: left;
-	text-shadow: -1px -1px white;
-}
-#NpcStore .expanded_currency_refinelvl {
-	position: relative;
-	white-space: nowrap;
-	top: -43px;
-	left: 12px;
-	text-align: left;
-	color: white;
-	font-weight: 850;
-	-webkit-text-stroke: 1px red;
-}
-#NpcStore .expanded_price {
-	position: relative;
-	top: -10px;
-	left: 215px;
-	white-space: nowrap;
-	text-align: right;
-	width: 80px;
-}
-#NpcStore .content .item .expanded_currency_nameOverlay {
-	position: relative;
-	visibility: hidden;
-	opacity: 0;
-	top: -17px;
-	left: 0px;
-	background-color: rgba(0, 0, 0, 0.6);
-	text-shadow: 1px 1px black;
-	color: white;
-	padding: 5px;
-	white-space: nowrap;
-	font-size: 0.6rem;
-	transition:
-		opacity 0.2s ease-in-out,
-		visibility 0.2s ease-in-out;
-	pointer-events: none;
-	z-index: 10;
-}
-#NpcStore .content .item:hover .expanded_currency_nameOverlay {
-	visibility: visible;
-	opacity: 1;
 }

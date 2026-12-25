@@ -1,7 +1,7 @@
 /**
  * UI/Components/AdventureGuide/AdventureGuide.js
  *
- * The adventure guide (CUIAdventureGuide, WID_ADVENTUREGUIDE 10002): tabs on
+ * The adventure guide: tabs on
  * the left, the chosen tab's page on the right. The tabs and what they list
  * come from the guide's Lua (DB/AdventureGuide/AdventureGuideManager), for
  * the character's level:
@@ -31,7 +31,6 @@ import UIManager from 'UI/UIManager.js';
 import GUIComponent from 'UI/GUIComponent.js';
 import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
 import ItemInfo from 'UI/Components/ItemInfo/ItemInfo.js';
-import Navigation from 'UI/Components/Navigation/Navigation.js';
 import { mobAttributeLines, SEARCH } from 'UI/Components/Navigation/NavigationWindowModel.js';
 import TipBoxManager from 'DB/TipBox/TipBoxManager.js';
 import AdventureGuideManager, { GUIDE } from 'DB/AdventureGuide/AdventureGuideManager.js';
@@ -51,7 +50,7 @@ import htmlText from './AdventureGuide.html?raw';
 import cssText from './AdventureGuide.css?raw';
 
 /**
- * Client message ids (MSGSTRINGID.h)
+ * Client message ids
  */
 const MSI = {
 	ADVENTURE_GUIDE: [4053, 'Adventure Guide'],
@@ -77,7 +76,7 @@ const QUEST_STATUS_PACKETVER = 20230802;
 /** ZC_QUEST_STATUS_LIST states */
 const QUEST_STATE = { COMPLETED: 1, UNKNOWN: 2 };
 
-/** Each type's page (CUIAdventureGuide::OnInit) */
+/** Each type's page */
 const PAGE_OF_TYPE = {
 	[GUIDE.INTRO]: 'intro',
 	[GUIDE.EPISODE]: 'quest',
@@ -99,7 +98,7 @@ const AdventureGuide = new GUIComponent('AdventureGuide', cssText + LINK_CSS);
 
 AdventureGuide.render = () => htmlText;
 
-/** CRenewQuestMgr's m_newQuests (completed) and m_statusRequests, for the session */
+/** The completed new quests and the status requests made, for the session */
 const _completedQuests = new Set();
 const _statusRequests = new Set();
 let _questsOf = null;
@@ -172,7 +171,7 @@ function el(parent, className, tag = 'div') {
 	return element;
 }
 
-/** ^i[id]: the item's icon (UIItemImage), filled once in the page */
+/** ^i[id]: the item's icon, filled once in the page */
 function itemIconHtml(id) {
 	return `<span class="item-icon" data-item="${id}"></span>`;
 }
@@ -188,7 +187,7 @@ function paintItemIcons(root) {
 }
 
 /**
- * CUITextViewer: its lines, each wrapped, under the viewer's own style
+ * The text viewer: its lines, each wrapped, under the viewer's own style
  *
  * @param {HTMLElement} viewer
  * @param {Array<{text: string, bold?: boolean, color?: string}>} lines
@@ -210,7 +209,7 @@ function setViewerLines(viewer, lines) {
 }
 
 /**
- * CUITextViewer::Relayout with textY 6 (centred) or 8 (bottom): the lines
+ * Text viewer layout with textY 6 (centred) or 8 (bottom): the lines
  * moved down by what is left of the height, halved and truncated for the
  * centre; at the top when they do not fit
  */
@@ -236,7 +235,7 @@ function viewerObserver() {
 }
 
 /**
- * CUIListBoxEx: rows of `rowHeight`, those of `data`, under a scroll bar;
+ * The list box: rows of `rowHeight`, those of `data`, under a scroll bar;
  * a row's bitmap is list_N_normal, _over under the mouse, _press when chosen
  *
  * @param {HTMLElement} list
@@ -288,7 +287,7 @@ function createList(list, { images, rowHeight, itemWidth, bar, bind, onSelect, o
 			width: itemWidth + 'px',
 			height: rowHeight + 'px'
 		});
-		// SetOnHover: the row under the mouse lit, the others not
+		// hover: the row under the mouse lit, the others not
 		row.addEventListener('mouseenter', () => {
 			state.hovered = index;
 			refreshAll();
@@ -299,7 +298,7 @@ function createList(list, { images, rowHeight, itemWidth, bar, bind, onSelect, o
 				refreshRow(row);
 			}
 		});
-		// SetOnPress: the row chosen, onSelect when it is another one
+		// press: the row chosen, onSelect when it is another one
 		row.addEventListener('mousedown', event => {
 			if (event.button !== 0 || event.target.closest('.ro-link') || state.selected === index) {
 				return;
@@ -355,7 +354,7 @@ function createList(list, { images, rowHeight, itemWidth, bar, bind, onSelect, o
 
 	return {
 		scroll,
-		/** ClearData, the data pushed, UpdateScrollBar */
+		/** The rows cleared, the data set, the scroll bar updated */
 		setData(data) {
 			Array.from(state.elements.keys()).forEach(removeRow);
 			state.data = data;
@@ -402,7 +401,7 @@ AdventureGuide.init = function init() {
 	paint(q('.titlebar .right'), 'basic_interface/titlebar_right.bmp');
 	paint(q('.intro .banner'), 'AdventureGuide/bg_banner.bmp');
 	q('.titlebar .close').addEventListener('click', () => this.close());
-	// CUITextViewer::SendMsg: a link's click
+	// Text viewer: a link's click
 	_root.addEventListener('click', event => onLinkClick(event));
 	_root.addEventListener('contextmenu', event => event.preventDefault());
 
@@ -414,7 +413,7 @@ AdventureGuide.init = function init() {
 };
 
 /**
- * Build the pages' lists (their OnCreate)
+ * Build the pages' lists (when the window is created)
  */
 function createPages() {
 	const bar = (x, height, step = 20) => ({ x, y: 0, width: 8, height, step });
@@ -422,7 +421,7 @@ function createPages() {
 		images: ['AdventureGuide/list_1.bmp', 'AdventureGuide/list_1.bmp', 'AdventureGuide/list_1.bmp'],
 		rowHeight: 44,
 		itemWidth: 603,
-		// at (595, 0) of the list, hidden (CUIIntro::OnInit)
+		// at (595, 0) of the list, hidden
 		bar: { ...bar(10 + 595, 166, 44), y: 207, hidden: true },
 		bind: bindIntroRow
 	});
@@ -458,7 +457,7 @@ function createPages() {
 	});
 }
 
-/** CUIIntro::BindContents */
+/** Binding the intro contents */
 function bindIntroRow(row, contents) {
 	const title = el(row, 'text title');
 	title.textContent = contents.first;
@@ -466,7 +465,7 @@ function bindIntroRow(row, contents) {
 	desc.textContent = contents.second;
 }
 
-/** BindQuestInfo */
+/** A quest row filled: its stamp, titles, lines and status */
 function bindQuestRow(row, data) {
 	const stamp = el(row, 'stamp');
 	paint(stamp, 'AdventureGuide/stamp_completed.bmp');
@@ -487,7 +486,7 @@ function bindQuestRow(row, data) {
 	stamp.classList.toggle('shown', !!row._questId && _completedQuests.has(row._questId));
 }
 
-/** CUIMonster::BindMonster, CUIMonsterInfo::SetMonster */
+/** Binding a monster and its info */
 function bindMonsterRow(row, data) {
 	const canvas = el(row, 'sprite', 'canvas');
 	canvas.width = 124;
@@ -499,7 +498,7 @@ function bindMonsterRow(row, data) {
 		values,
 		data.values.map(text => ({ text }))
 	);
-
+	const Navigation = UIManager.getComponent('Navigation');
 	const mob = Navigation.findMobByTitle(data.name);
 	if (!mob) {
 		name.textContent = data.name;
@@ -518,7 +517,7 @@ function bindMonsterRow(row, data) {
 	row._dispose = Navigation.renderMobSprite(canvas, mob, 124);
 }
 
-/** CUIItem::BindItem */
+/** Binding an item */
 function bindItemRow(row, data) {
 	const it = DB.getItemInfo(data.id) || {};
 	const picture = el(row, 'picture');
@@ -531,7 +530,7 @@ function bindItemRow(row, data) {
 	const options = el(row, 'viewer options bottom');
 	const sources = el(row, 'viewer sources middle');
 
-	// SetStatusLines
+	// The refine, enchant and grade enchant lines
 	const status = (flag, yes, no) => ({
 		text: msg(flag ? yes : no),
 		color: flag ? COLOR.POSSIBLE : COLOR.IMPOSSIBLE
@@ -553,7 +552,7 @@ function bindItemRow(row, data) {
 }
 
 /**
- * OnSelectQuest, OnSelectMonster, OnSelectItem: the row's target kept, the
+ * Selecting a quest, a monster or an item: the row's target kept, the
  * page's buttons shown while there is one
  */
 function selectTarget(page, target) {
@@ -563,7 +562,7 @@ function selectTarget(page, target) {
 }
 
 /**
- * CUIItemInfo::OnRBtnDown: the item's description
+ * Item info right click: the item's description
  */
 function showItem(data) {
 	if (ItemInfo.uid === data.id) {
@@ -575,7 +574,7 @@ function showItem(data) {
 }
 
 /**
- * RequestNavigation (Find): the navigation to "map,x,y", to the map when
+ * The Find button: the navigation to "map,x,y", to the map when
  * x or y is -1
  *
  * @param {string} target
@@ -585,6 +584,7 @@ function requestNavigation(target) {
 	if (!where) {
 		return;
 	}
+	const Navigation = UIManager.getComponent('Navigation');
 	if (!Navigation.__active) {
 		Navigation.append();
 	}
@@ -603,7 +603,7 @@ function requestNavigation(target) {
 }
 
 /**
- * SearchNavigation (Move): the map searched in the navigation window, then
+ * The Move button: the map searched in the navigation window, then
  * the Private Airship to it. A quest whose map is not found (an indoor map)
  * is guided to instead.
  *
@@ -615,6 +615,7 @@ function searchNavigation(target, quest) {
 	if (!text) {
 		return;
 	}
+	const Navigation = UIManager.getComponent('Navigation');
 	const found = Navigation.searchFor(text, SEARCH.ALL);
 	if (!found && quest) {
 		requestNavigation(target);
@@ -629,19 +630,20 @@ function searchNavigation(target, quest) {
 }
 
 /**
- * CUIMonster::SearchNavigation (Navi): the monster searched in the
+ * Monster navigation search: the monster searched in the
  * navigation window
  *
  * @param {string} name
  */
 function searchMonster(name) {
 	if (name) {
+		const Navigation = UIManager.getComponent('Navigation');
 		Navigation.searchFor(name, SEARCH.MOB);
 	}
 }
 
 /**
- * CUICharacterInfo::OnInit
+ * Character info initialisation
  */
 function fillCharacter() {
 	const entity = Session.Entity;
@@ -655,12 +657,12 @@ function fillCharacter() {
 }
 
 /**
- * CUIAdventureGuide::OnInit: a tab for each of the guide's menus, with the
+ * Initialisation: a tab for each of the guide's menus, with the
  * sub tabs that have something for the level, the first tab chosen
  */
 function createTabs() {
 	const level = characterLevel();
-	// g_session.m_job
+	// the player's job
 	const job = Session.Entity ? Session.Entity._job : -1;
 	const items = q('.tabs .items');
 	items.innerHTML = '';
@@ -712,7 +714,7 @@ function createTabs() {
 		if (!details.length) {
 			continue;
 		}
-		// CreateSubTabList: 98 wide at (0, 40), a row of 26 for each
+		// the sub tab list: 98 wide at (0, 40), a row of 26 for each
 		const list = el(element, 'subtabs');
 		for (const [id, detail] of details) {
 			const sub = el(list, 'subtab');
@@ -768,16 +770,15 @@ function setHovered(tab) {
 	});
 }
 
-/** The tabs' heights, under their scroll bar (CUIListBox::UpdateScrollBar) */
+/** The tabs' heights, under their scroll bar */
 function updateTabScroll() {
 	const total = _tabs.reduce((sum, tab) => sum + 40 + (tab.open ? tab.subTabs.length * 26 : 0), 0);
 	_tabScroll.update(total, 372);
 }
 
 /**
- * CUIListBox<CUITab>::SelectItem: the other tabs closed, this one chosen;
+ * Selecting a tab: the other tabs closed, this one chosen;
  * choosing the chosen tab again opens or closes its sub tabs
- * (CUITab::SetSelected)
  */
 function selectTab(tab) {
 	for (const other of _tabs) {
@@ -806,7 +807,7 @@ function setTabSelected(tab, selected) {
 }
 
 /**
- * CUIAdventureGuide::OnSelectTab: the tab's title, its first sub tab
+ * Selecting a tab: the tab's title, its first sub tab
  * chosen, its page loaded
  */
 function onSelectTab(tab) {
@@ -823,7 +824,7 @@ function onSelectTab(tab) {
 	}
 }
 
-/** CUITab::OnSelectSubTab */
+/** Selecting a sub tab */
 function selectSubTab(tab, sub) {
 	if (tab.selectedSub === sub) {
 		return;
@@ -834,7 +835,7 @@ function selectSubTab(tab, sub) {
 }
 
 /**
- * The pages' LoadPage
+ * A page's rows loaded for its tab and id
  */
 function loadPage(tab, id) {
 	switch (tab.page) {
@@ -875,7 +876,7 @@ function hideButtons(page) {
 }
 
 /**
- * CRenewQuestMgr::SendQuestStatusRequest: the episodes' quests not known
+ * Sending the quest status request: the episodes' quests not known
  * to be completed
  */
 function sendQuestStatusRequest() {
@@ -888,7 +889,7 @@ function sendQuestStatusRequest() {
 }
 
 /**
- * CGameMode::ReceiveQuestStates: completed quests get their stamp
+ * Receiving quest states: completed quests get their stamp
  *
  * @param {Array<{questId: number, state: number}>} states
  */
@@ -907,7 +908,7 @@ AdventureGuide.onQuestStates = function onQuestStates(states) {
 	}
 };
 
-/** CUIAdventureGuide::MarkQuest */
+/** Marking a quest */
 function markQuest(questId) {
 	for (const tab of _tabs) {
 		if (tab.type !== GUIDE.EPISODE) {
@@ -925,7 +926,7 @@ function markQuest(questId) {
 }
 
 /**
- * Open: centred (CUIAdventureGuide::Initialize), filled for the character
+ * Open: centred, filled for the character
  */
 AdventureGuide.open = async function open() {
 	const charset = DB.userCharpage || null;
@@ -967,7 +968,7 @@ AdventureGuide.open = async function open() {
 
 	fillCharacter();
 
-	// CUIIntro::OnInit
+	// Intro initialisation
 	const texts = AdventureGuideManager.getIntroTexts();
 	_lists.intro.setData(texts);
 	const news = AdventureGuideManager.tables.introPage.title;
@@ -979,14 +980,14 @@ AdventureGuide.open = async function open() {
 		});
 	}
 
-	// CUIMonster::OnInit
+	// Monster page initialisation
 	_lists.monster.setData(AdventureGuideManager.getEpisodeList(characterLevel()));
 
 	createTabs();
 };
 
 /**
- * CloseWindow(WID_ADVENTUREGUIDE)
+ * Close
  */
 AdventureGuide.close = function close() {
 	this.remove();
@@ -999,7 +1000,7 @@ AdventureGuide.onRemove = function onRemove() {
 };
 
 /**
- * MENUICON_ADVENTURE_GUIDE: ToggleWindow
+ * MENUICON_ADVENTURE_GUIDE: the window opened or closed
  */
 AdventureGuide.toggle = function toggle() {
 	if (this.__active) {
@@ -1010,7 +1011,7 @@ AdventureGuide.toggle = function toggle() {
 };
 
 /**
- * Whether the client data has a guide (CAdventureGuideMgr::Create), read
+ * Whether the client data has a guide, read
  * once per client data on the first map
  *
  * @return {Promise<boolean>}
