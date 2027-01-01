@@ -179,7 +179,7 @@ export function createEquipment({
 					Component._host.style.display = '';
 					Component._host.parentNode.appendChild(Component._host);
 					if (Component._host.style.display !== 'none') {
-						Renderer.render(renderCharacter);
+						Renderer.render(renderCharacter, 'Equipment.renderCharacter');
 					}
 				});
 			}
@@ -467,7 +467,7 @@ export function createEquipment({
 		const root = Component.getRoot();
 		const canvas = root.querySelector('canvas');
 		if (canvas && this._host.style.display !== 'none') {
-			Renderer.render(renderCharacter);
+			Renderer.render(renderCharacter, 'Equipment.renderCharacter');
 		}
 
 		if (switchEquip) {
@@ -512,7 +512,7 @@ export function createEquipment({
 	Component.toggle = function toggle() {
 		if (this._host.style.display === 'none') {
 			this._host.style.display = '';
-			Renderer.render(renderCharacter);
+			Renderer.render(renderCharacter, 'Equipment.renderCharacter');
 			if (UIVersionManager.getEquipmentVersion() > 0) {
 				if (_btnLevelUp && _btnLevelUp.parentNode) _btnLevelUp.remove();
 				if (embedWinStats && _preferences.stats) {
@@ -583,6 +583,9 @@ export function createEquipment({
 
 		const root = Component.getRoot();
 		const selector = getSelectorFromLocation(location);
+		if (!root || !selector) {
+			return;
+		}
 		const gradeInner = enchantGrade ? '<div class="grade"></div>' : '';
 		root.querySelectorAll(selector).forEach(cell => {
 			cell.innerHTML =
@@ -638,12 +641,27 @@ export function createEquipment({
 		}
 		EquipmentPropertiesManager.unequip(index, location);
 
-		root.querySelectorAll(selector).forEach(el => {
-			el.innerHTML = '';
-		});
+		if (root && selector) {
+			root.querySelectorAll(selector).forEach(el => {
+				el.innerHTML = '';
+			});
+		}
 		delete _list[index];
 
 		return item;
+	};
+
+	/**
+	 * @param {number} location - equip location mask
+	 * @return {object|null} the equipped item covering it
+	 */
+	Component.getItemByLocation = function getItemByLocation(location) {
+		for (const key in _list) {
+			if (_list[key].equipped & location) {
+				return _list[key];
+			}
+		}
+		return null;
 	};
 
 	Component.onLevelUp = function onLevelUp() {
@@ -898,12 +916,14 @@ export function createEquipment({
 				) {
 					const selector = getSelectorFromLocation('location' in item ? item.location : item.WearLocation);
 					const root = Component.getRoot();
-					const cells = root.querySelectorAll(selector);
-					Client.loadFile(DB.INTERFACE_PATH + 'basic_interface/item_invert.bmp', _data => {
-						cells.forEach(c => {
-							c.style.backgroundImage = `url(${_data})`;
+					if (root && selector) {
+						const cells = root.querySelectorAll(selector);
+						Client.loadFile(DB.INTERFACE_PATH + 'basic_interface/item_invert.bmp', _data => {
+							cells.forEach(c => {
+								c.style.backgroundImage = `url(${_data})`;
+							});
 						});
-					});
+					}
 				}
 			}
 		}

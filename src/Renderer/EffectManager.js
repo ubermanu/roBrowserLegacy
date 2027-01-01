@@ -9,7 +9,8 @@
 /**
  * Load dependencies
  */
-import EffectDB from 'DB/Effects/EffectTable.js';
+import 'DB/Effects/EffectTable.js';
+import EffectRegistry from 'DB/Effects/EffectRegistry.js';
 import SkillEffect from 'DB/Skills/SkillEffect.js';
 import { motionEffectForPacket } from 'DB/Skills/SkillMotionEffect.js';
 import SkillUnit, { SkillUnitEnd, SkillUnitFallback, SkillUnitModel } from 'DB/Skills/SkillUnit.js';
@@ -72,6 +73,12 @@ const _initializedCtors = new Set();
 const AURA_EFFECT_IDS = new Set([
 	200, 201, 202, 362, 397, 398, 881, 976, 977, 978, 979, 1022, 1023, 1226, 1227, 2275, 2276
 ]);
+
+function getSceneTick() {
+	return typeof Session !== 'undefined' && Session.isReplay
+		? Renderer.sceneTick || Session.getReplayNow()
+		: Renderer.tick;
+}
 
 function isEffectOwnerAlive(effect) {
 	const init = effect._Params && effect._Params.Init;
@@ -147,7 +154,7 @@ function PrepareInit(callParams) {
 	Object.assign(Params, callParams);
 
 	if (!Params.startTick) {
-		Params.startTick = Renderer.tick;
+		Params.startTick = getSceneTick();
 	}
 
 	Params.ownerEntity = callParams.ownerEntity || EntityManager.get(Params.ownerAID);
@@ -354,10 +361,11 @@ function repeatEffect(effect) {
 	}
 
 	if ((Params.Inst.persistent || Params.Inst.repeatEnd) && !effect._AlreadyRepeated) {
+		const sceneTick = getSceneTick();
 		if (
 			Params.Inst.duration &&
 			Params.Inst.duration > 0 &&
-			Renderer.tick > Params.Inst.endTick + Params.Inst.repeatDelay
+			sceneTick > Params.Inst.endTick + Params.Inst.repeatDelay
 		) {
 			// Has predefined duration and time to repeat (negative delay)
 
@@ -368,9 +376,9 @@ function repeatEffect(effect) {
 		} else if (effect.needCleanUp) {
 			// Finished rendering and need to set a repeat (0 or positive delay)
 
-			if (!Params.Inst.repeatEnd || Params.Inst.repeatEnd > Renderer.tick + Params.Inst.repeatDelay) {
+			if (!Params.Inst.repeatEnd || Params.Inst.repeatEnd > sceneTick + Params.Inst.repeatDelay) {
 				// Repeat period not ended
-				restartTick = Renderer.tick + Params.Inst.repeatDelay;
+				restartTick = sceneTick + Params.Inst.repeatDelay;
 			}
 		}
 
@@ -396,6 +404,34 @@ function repeatEffect(effect) {
 	}
 
 	return 0;
+}
+
+function spamRowList(effects, EF_Init_Par) {
+	for (let i = 0, count = effects.length; i < count; ++i) {
+		const row = effects[i];
+		if (!row) {
+			continue;
+		}
+		if (row.duplicate == -1) {
+			row.duplicate = 999;
+		} else {
+			row.duplicate = row.duplicate ? Math.min(row.duplicate, 999) : 1;
+		}
+
+		row.timeBetweenDupli = !isNaN(row.timeBetweenDupli) ? row.timeBetweenDupli : 200;
+
+		for (let j = 0; j < row.duplicate; ++j) {
+			EffectManager.spamEffect({
+				effect: row,
+				Inst: {
+					effectID: EF_Init_Par.effectId,
+					duplicateID: j,
+					startTick: EF_Init_Par.startTick + row.timeBetweenDupli * j
+				},
+				Init: EF_Init_Par
+			});
+		}
+	}
 }
 
 function clean(name, AID, effectID) {
@@ -802,52 +838,25 @@ class EffectManager {
 	static spam(EF_Init_Par) {
 		// Empty call
 		if (!EF_Init_Par) {
-			return;
+			return false;
 		}
 
-		// No effect mode (/effect)
-		if (!Preferences.effect) {
-			return;
+		// No effect mode (/effect), unless caller explicitly opts out (e.g. level auras gated by /aura)
+		if (!Preferences.effect && !EF_Init_Par.ignoreEffectPref) {
+			return false;
 		}
 
 		// Prepare params
 		EF_Init_Par = PrepareInit(EF_Init_Par);
 
-		// Not found
-		if (!(EF_Init_Par.effectId in EffectDB)) {
-			return;
+		// Resolve via EffectRegistry (ensuring dynamic GRF/hat/mode state is honored)
+		const resolved = EffectRegistry.resolve(EF_Init_Par.effectId);
+		if (!resolved.rows || !resolved.rows.length) {
+			return false;
 		}
 
-		const effects = EffectDB[EF_Init_Par.effectId];
-		let EF_Inst_Par;
-		let Params;
-		let i, j, count;
-
-		for (i = 0, count = effects.length; i < count; ++i) {
-			if (effects[i].duplicate == -1) {
-				effects[i].duplicate = 999;
-			} else {
-				effects[i].duplicate = effects[i].duplicate ? Math.min(effects[i].duplicate, 999) : 1;
-			}
-
-			effects[i].timeBetweenDupli = !isNaN(effects[i].timeBetweenDupli) ? effects[i].timeBetweenDupli : 200;
-
-			for (j = 0; j < effects[i].duplicate; ++j) {
-				EF_Inst_Par = {
-					effectID: EF_Init_Par.effectId,
-					duplicateID: j,
-					startTick: EF_Init_Par.startTick + effects[i].timeBetweenDupli * j
-				};
-
-				Params = {
-					effect: effects[i],
-					Inst: EF_Inst_Par,
-					Init: EF_Init_Par
-				};
-
-				EffectManager.spamEffect(Params);
-			}
-		}
+		spamRowList(resolved.rows, EF_Init_Par);
+		return true;
 	}
 
 	/**
@@ -918,13 +927,18 @@ class EffectManager {
 				);
 			}
 
-			Events.setTimeout(
-				function () {
-					//calculate the sound volume from distance
-					Sound.playPosition(filename + '.wav', Params.Inst.position);
-				},
-				Params.Inst.startTick + (!isNaN(Params.effect.delayWav) ? Params.effect.delayWav : 0) - Renderer.tick
-			);
+			const delay =
+				Params.Inst.startTick + (!isNaN(Params.effect.delayWav) ? Params.effect.delayWav : 0) - getSceneTick();
+			const playSound = function () {
+				//calculate the sound volume from distance
+				Sound.playPosition(filename + '.wav', Params.Inst.position);
+			};
+
+			if (typeof Session !== 'undefined' && Session.isReplay) {
+				Events.setSceneTimeout(playSound, delay);
+			} else {
+				Events.setTimeout(playSound, delay);
+			}
 		}
 
 		Params.Inst.direction =
@@ -992,19 +1006,29 @@ class EffectManager {
 				break;
 
 			// An effect id ported from the client's effect classes
-			case 'RAG':
+			case 'RAG': {
 				// the converted client effects read the map, actors and camera through these
 				bindRagEffects(EffectManager);
+				if (Params.effect.fallback && !Params.Inst.onFallback) {
+					Params.Inst.onFallback = EffectManager.spamFallback;
+				}
 				EffectManager.add(new RagEffectRenderer(Params), Params);
 				break;
+			}
 
 			// An effect id of the client's effect family ported from it: the max level auras
-			case 'CEFFECT':
+			case 'CEFFECT': {
 				bindRagEffects(EffectManager);
 				Params.Init.ownerAID =
 					Params.Init.ownerAID || (Params.Init.ownerEntity ? Params.Init.ownerEntity.GID : 0);
-				EffectManager.add(new ClientEffectRenderer(Params), Params);
+				const renderer = new ClientEffectRenderer(Params);
+				if (renderer.needCleanUp && !renderer.spawned) {
+					EffectManager.spamFallback(Params);
+				} else {
+					EffectManager.add(renderer, Params);
+				}
 				break;
+			}
 
 			case 'AREA_SPAWN':
 				EffectManager.add(
@@ -1087,7 +1111,7 @@ class EffectManager {
 		// a trap that went off (clif_changetraplook: the client's AM_SETJOB) keeps its model, which plays once
 		// (the client has no trap model for UNT_USED_TRAPS, so it leaves the old one)
 		if (unit_id === SU.UNT_USED_TRAPS) {
-			EffectManager.playUnitModel(uid, Renderer.tick);
+			EffectManager.playUnitModel(uid, getSceneTick());
 		}
 
 		// a song's unit draws its pre-renewal ground mark unless config songEffects is 'new' (SongEffectMode.js)
@@ -1102,12 +1126,14 @@ class EffectManager {
 		}
 
 		// A unit can play several effects (an official unit's start and loop rows)
-		let effectIds = clientDraws ? [] : [SkillUnit[unit_id]].flat().filter(effectId => effectId in EffectDB);
+		let effectIds = clientDraws
+			? []
+			: [SkillUnit[unit_id]].flat().filter(effectId => EffectRegistry.hasEffect(effectId));
 
 		// Without the client's EZ2 table, the unit's older effect, played once
 		let persistent = true;
 		if (!clientDraws && !effectIds.length && unit_id in SkillUnitFallback) {
-			effectIds = SkillUnitFallback[unit_id].filter(effectId => effectId in EffectDB);
+			effectIds = SkillUnitFallback[unit_id].filter(effectId => EffectRegistry.hasEffect(effectId));
 			persistent = false;
 		}
 
@@ -1140,21 +1166,22 @@ class EffectManager {
 		if (clientDraws) {
 			bindRagEffects(EffectManager);
 			const creator = creatorUid ? EntityManager.get(creatorUid) : null;
+			const sceneTick = getSceneTick();
 			onSkillStandEntry(unit_id, level, actorFor(entity), creator ? actorFor(creator) : null);
 			// the effects the unit plays again on its own timer (Fire Rain, Severe Rainstorm...)
 			if (processesSkillObject(unit_id)) {
-				EffectManager.add(new SkillObjectProcess(unit_id, entity, actorFor, Renderer.tick), {
+				EffectManager.add(new SkillObjectProcess(unit_id, entity, actorFor, sceneTick), {
 					Init: { ownerAID: uid },
 					Inst: { position: entity.position }
 				});
 			}
 			// the unit's model, which that code does not draw
-			if (unit_id in SkillUnitModel && SkillUnitModel[unit_id] in EffectDB) {
+			if (unit_id in SkillUnitModel && EffectRegistry.hasEffect(SkillUnitModel[unit_id])) {
 				EffectManager.spam({
 					effectId: SkillUnitModel[unit_id],
 					ownerAID: uid,
 					position: entity.position,
-					startTick: Renderer.tick,
+					startTick: sceneTick,
 					persistent: true,
 					duration: -1,
 					otherAID: creatorUid
@@ -1164,12 +1191,13 @@ class EffectManager {
 		}
 
 		// Effects
+		const sceneTick = getSceneTick();
 		effectIds.forEach(effectId => {
 			const EF_Init_Par = {
 				effectId: effectId,
 				ownerAID: uid,
 				position: [xPos, yPos, Altitude.getCellHeight(xPos, yPos)],
-				startTick: Renderer.tick,
+				startTick: sceneTick,
 				// A row's own `repeat` wins over this (spamEffect). EZ2 rows set it from
 				// IsInfinite, so a unit's start rows play once and only its loops repeat.
 				persistent: persistent,
@@ -1488,7 +1516,7 @@ class EffectManager {
 		if (center && gridSizes && gridSizes.length) {
 			const size = gridSizes[Math.min(level, gridSizes.length) - 1];
 			const step = SkillEffect[skillId].successEffectGridStep || 0;
-			const start = tick || Renderer.tick;
+			const start = tick || getSceneTick();
 			const [x, y, z] = center.position;
 			shuffledGrid(size).forEach(([dx, dy], k) => {
 				gridIds.forEach(entry => {
@@ -1513,7 +1541,7 @@ class EffectManager {
 		const spinIds = SkillEffect[skillId].successEffectSpinSets;
 		const spinAt = spinIds ? EntityManager.get(destAID) || EntityManager.get(srcAID) : null;
 		if (spinAt) {
-			const start = tick || Renderer.tick;
+			const start = tick || getSceneTick();
 			const [x, y, z] = spinAt.position;
 			spinSets(spinIds.length).forEach(({ set, turn, slot }) => {
 				EffectManager.spam({
@@ -1592,10 +1620,12 @@ class EffectManager {
 		if (own != null && (Array.isArray(own) ? own : [own]).includes(effectId)) {
 			return;
 		}
+		const startTick =
+			typeof Session !== 'undefined' && Session.isReplay && tick === Renderer.tick ? getSceneTick() : tick;
 		EffectManager.spam({
 			effectId: effectId,
 			ownerAID: srcAID,
-			startTick: tick,
+			startTick: startTick,
 			otherAID: destAID
 		});
 	}
@@ -1770,7 +1800,7 @@ class EffectManager {
 			return;
 		}
 
-		const startTick = tick || Renderer.tick;
+		const startTick = tick || getSceneTick();
 		const castEndTick = castTime > 0 ? startTick + castTime : 0;
 
 		if (SkillEffect[skillId].beginCastEffectId && !drawsCastEffects(skillId)) {
@@ -1873,25 +1903,44 @@ class EffectManager {
 	}
 
 	/**
-	 * Whether an effect id is present in EffectDB with at least one effect row
+	 * Spawn fallback rows when a client-ported RAG/CEFFECT effect fails to allocate or throws before drawing.
 	 *
-	 * @param {number} effectID
+	 * @param {object} Params
+	 * @return {boolean} whether any fallback row was dispatched
+	 */
+	static spamFallback(Params) {
+		const fallbackRows = Array.isArray(Params?.effect?.fallback)
+			? Params.effect.fallback
+			: EffectRegistry.getFallbackRows(Params?.Inst?.effectID);
+		if (!EffectRegistry.hasVisualRow(fallbackRows) || !Params?.Init) {
+			return false;
+		}
+		const init = Object.assign({}, Params.Init, {
+			effectId: Params.Inst?.effectID ?? Params.Init.effectId,
+			startTick: Params.Inst?.startTick ?? Params.Init.startTick
+		});
+		spamRowList(fallbackRows, init);
+		return true;
+	}
+
+	/**
+	 * Whether an effect id is present in EffectRegistry / EffectDB with at least one effect row
+	 *
+	 * @param {number|string} effectID
 	 * @return {boolean}
 	 */
 	static hasEffect(effectID) {
-		const rows = EffectDB[effectID];
-		return !!rows && rows.length > 0;
+		return EffectRegistry.hasEffect(effectID);
 	}
 
 	/**
 	 * Whether an effect id plays the client's own effect code (RAG or CEFFECT) in place of roBrowser's rows
 	 *
-	 * @param {number} effectID
+	 * @param {number|string} effectID
 	 * @return {boolean}
 	 */
 	static isClientEffect(effectID) {
-		const rows = EffectDB[effectID];
-		return !!rows && rows.length > 0 && (rows[0].type === 'RAG' || rows[0].type === 'CEFFECT');
+		return EffectRegistry.isClientEffect(effectID);
 	}
 
 	/**
@@ -1949,6 +1998,15 @@ class EffectManager {
 		}
 
 		cleanRepeat(effect.name, AID, effectID);
+	}
+
+	/**
+	 * Current scene clock tick (replay-aware, excluding paused time)
+	 *
+	 * @return {number}
+	 */
+	static getSceneTick() {
+		return getSceneTick();
 	}
 }
 

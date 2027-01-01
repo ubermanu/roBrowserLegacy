@@ -24,6 +24,7 @@ import EntityManager from 'Renderer/EntityManager.js';
 import EffectManager from 'Renderer/EffectManager.js';
 import { bindRagEffects } from 'Renderer/Effects/RagEffect/RagEffectEngine.js';
 import RagEffectRenderer from 'Renderer/Effects/RagEffect/RagEffectRenderer.js';
+import EffectRegistry from 'DB/Effects/EffectRegistry.js';
 import { g_effectMgr, g_modeMgr, timeGetTime } from 'Renderer/Effects/RagEffect/CppRuntime.js';
 import { CellCenterX, CellCenterZ } from 'Renderer/Effects/RagEffect/CppRuntime.js';
 import { EF } from 'Renderer/Effects/RagEffect/RagEffectData.js';
@@ -122,12 +123,17 @@ const NUMBER_COLORS = {
 	[EffectConst.EF_PINK_NUMBER]: 0xffff55b1
 };
 
+function getSceneTick() {
+	return Session.isReplay ? Renderer.sceneTick || Session.getReplayNow() : Renderer.tick || Date.now();
+}
+
 function onEffect(pkt) {
+	const sceneTick = getSceneTick();
 	// (Damage draws 0 as a miss: the client would draw a 0)
 	if (pkt.numdata > 0 && pkt.effectID in NUMBER_COLORS) {
 		const actor = EntityManager.get(pkt.AID);
 		if (actor) {
-			Damage.add(pkt.numdata, actor, Renderer.tick, null, Damage.TYPE.HEAL, NUMBER_COLORS[pkt.effectID]);
+			Damage.add(pkt.numdata, actor, sceneTick, null, Damage.TYPE.HEAL, NUMBER_COLORS[pkt.effectID]);
 		}
 	}
 
@@ -135,27 +141,32 @@ function onEffect(pkt) {
 	if (typeof pkt.numdata !== 'undefined') {
 		if (pkt.effectID === EffectConst.EF_SNOW) {
 			if (pkt.numdata <= 0) {
-				SnowWeatherEffect.stop(pkt.AID, Renderer.tick);
+				SnowWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst.EF_RAIN) {
 			if (pkt.numdata <= 0) {
-				RainWeatherEffect.stop(pkt.AID, Renderer.tick);
+				RainWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst.EF_POKJUK) {
 			if (pkt.numdata <= 0) {
-				PokJukWeatherEffect.stop(pkt.AID, Renderer.tick);
+				PokJukWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst.EF_MAPLE || pkt.effectID === EffectConst.EF_SAKURA) {
 			if (pkt.numdata <= 0) {
-				SakuraWeatherEffect.stop(pkt.AID, Renderer.tick);
+				SakuraWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (CloudWeatherEffect.supportsEffect(pkt.effectID)) {
 			if (pkt.numdata <= 0) {
-				CloudWeatherEffect.stop(pkt.AID, Renderer.tick, pkt.effectID);
+				CloudWeatherEffect.stop(pkt.AID, sceneTick, pkt.effectID);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		}
@@ -437,6 +448,30 @@ function onSkillUpdate(pkt) {
 }
 
 /**
+ * Message about a skill's effect on the player
+ *
+ * @param {object} pkt - PACKET.ZC.SKILLMSG
+ */
+function onSkillMessage(pkt) {
+	const messages = {
+		0x15: 889,
+		0x16: 890,
+		0x17: 891,
+		0x18: 892,
+		0x19: 893,
+		0x1c: 894,
+		0x1d: 895,
+		0x1e: 896,
+		0x1f: 897,
+		0x20: 898,
+		0x28: 915
+	};
+	if (pkt.MsgNo in messages) {
+		ChatBox.addText(DB.getMessage(messages[pkt.MsgNo]), ChatBox.TYPE.INFO, ChatBox.FILTER.STATUS, '#FF9B9B');
+	}
+}
+
+/**
  * List of skills/items in hotkey
  *
  * @param {object} pkt - PACKET_ZC_SHORTCUT_KEY_LIST_V2
@@ -609,18 +644,15 @@ function onTeleportList(pkt) {
 		Network.sendPacket(_pkt);
 	};
 
-	NpcMenu.onAppend = () => {
-		const mapNames = [];
+	const mapNames = [];
 
-		for (let i = 0, count = pkt.mapName.length; i < count; ++i) {
-			mapNames[i] = DB.getMapName(pkt.mapName[i], pkt.mapName[i]);
-		}
-
-		NpcMenu.setMenu(mapNames.join(':') + ':Cancel', pkt.SKID);
-		NpcMenu.ui.find('.title').text(DB.getMessage(213));
-	};
+	for (let i = 0, count = pkt.mapName.length; i < count; ++i) {
+		mapNames[i] = DB.getMapName(pkt.mapName[i], pkt.mapName[i]);
+	}
 
 	NpcMenu.append();
+	NpcMenu.setMenu(mapNames.join(':') + ':Cancel', pkt.SKID);
+	NpcMenu.getRoot().querySelector('.title').textContent = DB.getMessage(213);
 }
 
 /**
@@ -704,6 +736,33 @@ function onRefineList(pkt) {
 			Network.sendPacket(_pkt);
 		}
 	};
+}
+
+/**
+ * Result of a weapon refine (Upgrade Weapon)
+ *
+ * @param {object} pkt - PACKET.ZC.ACK_WEAPONREFINE
+ */
+function onRefineWeaponResult(pkt) {
+	// 0: success, 1: failure, 2: skill level too low, 3: a material is missing
+	const results = [
+		{ message: 911, color: '#00FFFF' },
+		{ message: 912, color: '#00CDCD' },
+		{ message: 913, color: '#FFC8C8' },
+		{ message: 914, color: '#FFC8C8' }
+	];
+	const result = results[pkt.msg];
+
+	if (!result) {
+		return;
+	}
+
+	ChatBox.addText(
+		DB.getMessage(result.message).replace('%s', DB.getItemInfo(pkt.ITID).identifiedDisplayName),
+		null,
+		ChatBox.FILTER.ITEM,
+		result.color
+	);
 }
 
 /**
@@ -1043,12 +1102,29 @@ function onSpiritSphere(pkt) {
 					: gun.includes(job)
 						? EffectConst.EF_CHOOKGI3
 						: EffectConst.EF_CHOOKGI;
+			const resolved = EffectRegistry.resolve(effectId);
+			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
+				EffectManager.spam({
+					effectId,
+					ownerAID: pkt.AID,
+					ownerEntity: entity,
+					position: entity.position,
+					spiritNum: pkt.num,
+					ignoreEffectPref: true
+				});
+				return;
+			}
 			// Always a client effect on the actor (EF_CHOOKGI's own effect is the charms'),
 			// its count sent with AM_SETPOS (RagEffectRenderer's spiritCount)
 			bindRagEffects(EffectManager);
 			const Params = {
-				effect: { type: 'RAG', attachedEntity: true },
-				Inst: { effectID: effectId, position: entity.position, startTick: Date.now() },
+				effect: { type: 'RAG', attachedEntity: true, fallback: resolved.fallback },
+				Inst: {
+					effectID: effectId,
+					position: entity.position,
+					startTick: getSceneTick(),
+					onFallback: resolved.fallback ? EffectManager.spamFallback : undefined
+				},
 				Init: {
 					effectId,
 					ownerAID: pkt.AID,
@@ -1223,6 +1299,7 @@ export default function SkillEngine() {
 	Network.hookPacket(PACKET.ZC.ACK_REMEMBER_WARPPOINT, onMemoResult);
 	Network.hookPacket(PACKET.ZC.MAKINGARROW_LIST, onMakingarrowList);
 	Network.hookPacket(PACKET.ZC.NOTIFY_WEAPONITEMLIST, onRefineList);
+	Network.hookPacket(PACKET.ZC.ACK_WEAPONREFINE, onRefineWeaponResult);
 	Network.hookPacket(PACKET.ZC.REPAIRITEMLIST, onRepairList);
 	Network.hookPacket(PACKET.ZC.REPAIRITEMLIST2, onRepairList);
 	Network.hookPacket(PACKET.ZC.SPIRITS, onSpiritSphere);
@@ -1233,6 +1310,7 @@ export default function SkillEngine() {
 	Network.hookPacket(PACKET.ZC.SKILL_POSTDELAY_LIST, onSetSkillDelayList);
 	Network.hookPacket(PACKET.ZC.STARSKILL, onTaekwonMission);
 	Network.hookPacket(PACKET.ZC.MSG_SKILL, onMessageSkill);
+	Network.hookPacket(PACKET.ZC.SKILLMSG, onSkillMessage);
 	Network.hookPacket(PACKET.ZC.MONSTER_INFO, onSense);
 	Network.hookPacket(PACKET.ZC.DEVOTIONLIST, onDevotionList);
 	Network.hookPacket(PACKET.ZC.SELECTCART, pkt => CartDecoration.onSelectCart(pkt));

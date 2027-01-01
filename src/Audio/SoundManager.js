@@ -16,6 +16,7 @@
 import Client from 'Core/Client.js';
 import Preferences from 'Preferences/Audio.js';
 import Memory from 'Core/MemoryManager.js';
+import PerfProbe from 'Core/PerfProbe.js';
 import glMatrix from 'Utils/gl-matrix.js';
 import Session from 'Engine/SessionStorage.js';
 
@@ -82,7 +83,12 @@ function getBuffer(filename) {
 					fetch(url)
 						.then(response => response.arrayBuffer())
 						.then(data => new Promise((ok, fail) => context.decodeAudioData(data, ok, fail)))
-						.then(resolve)
+						.then(buf => {
+							if (PerfProbe.enabled && buf) {
+								PerfProbe.inc(PerfProbe.COUNTER.AUDIO_DECODES);
+							}
+							resolve(buf);
+						})
 						.catch(err => {
 							console.warn('Failed to load sound:', filename, err);
 							resolve(null);
@@ -156,6 +162,9 @@ class SoundManager {
 				return;
 			}
 
+			const perfOn = PerfProbe.enabled;
+			const audioT0 = perfOn ? performance.now() : 0;
+
 			const source = context.createBufferSource();
 			const gain = context.createGain();
 			source.buffer = buffer;
@@ -178,6 +187,11 @@ class SoundManager {
 			entry.instances.push(instance);
 			entry.lastTick = Date.now();
 			source.start();
+
+			if (perfOn) {
+				PerfProbe.endPhase(PerfProbe.PHASE.AUDIO_PLAY, audioT0);
+				PerfProbe.inc(PerfProbe.COUNTER.AUDIO_PLAYS);
+			}
 		});
 	}
 
@@ -188,6 +202,9 @@ class SoundManager {
 	 * @param {optional|number} vol (volume)
 	 */
 	static playPosition(filename, srcPosition) {
+		if (!Session.Entity || !Session.Entity.position || !srcPosition) {
+			return;
+		}
 		const dist = Math.floor(glMatrix.vec2.dist(srcPosition, Session.Entity.position));
 		const vol = Math.max(1 - Math.abs(((dist - 1) * (1 - 0.01)) / (25 - 1) + 0.01), 0.1);
 		SoundManager.play(filename, vol);
@@ -236,6 +253,19 @@ class SoundManager {
 		Object.keys(_sounds).forEach(key => {
 			_sounds[key].instances.forEach(instance => {
 				instance.gain.gain.value = Math.min(instance.vol * this.volume, 1.0);
+			});
+		});
+	}
+
+	/**
+	 * Sync runtime SFX volume with persisted/restored Preferences without writing to storage.
+	 */
+	static syncVolumeFromPreferences() {
+		this.volume = Math.min(Preferences.Sound.volume, 1.0);
+		const activeVolume = Preferences.Sound.play ? this.volume : 0;
+		Object.keys(_sounds).forEach(key => {
+			_sounds[key].instances.forEach(instance => {
+				instance.gain.gain.value = Math.min(instance.vol * activeVolume, 1.0);
 			});
 		});
 	}

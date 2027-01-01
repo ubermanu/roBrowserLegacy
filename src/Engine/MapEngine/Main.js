@@ -488,11 +488,11 @@ function onParameterChange(pkt) {
 			break;
 
 		case StatusProperty.MAX_MATTPOWER:
-			WinStats.update('matak', amount);
+			WinStats.update('matak2', amount);
 			break;
 
 		case StatusProperty.MIN_MATTPOWER:
-			WinStats.update('matak2', amount);
+			WinStats.update('matak', amount);
 			break;
 
 		case StatusProperty.ITEMDEFPOWER:
@@ -677,6 +677,27 @@ function onGlobalAnnounce(pkt) {
 }
 
 /**
+ * Someone obtained a rare item: from a box, a monster or an NPC
+ *
+ * @param {object} pkt - PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN
+ */
+function onSpecialItemObtain(pkt) {
+	const item = DB.getItemInfo(pkt.ITID).identifiedDisplayName;
+	let text;
+
+	if (pkt.type === 2) {
+		text = DB.getMessage(1868).replace('%s', pkt.Name).replace('%s', item);
+	} else {
+		const source = pkt.type === 0 ? DB.getItemInfo(pkt.boxITID).identifiedDisplayName : pkt.monsterName;
+		text = DB.getMessage(1628).replace('%s', pkt.Name).replace('%s', source).replace('%s', item);
+	}
+
+	ChatBox.addText(text, ChatBox.TYPE.ANNOUNCE, ChatBox.FILTER.PUBLIC_CHAT, '#FFFF00');
+	Announce.append();
+	Announce.set(text, '#FFB062');
+}
+
+/**
  * Receive player count in server
  * @param {object} pkt - PACKET.ZC.USER_COUNT
  */
@@ -724,6 +745,24 @@ function onMessage(pkt) {
 }
 
 /**
+ * Server message using msgstringtable, formatted with a value
+ *
+ * @param {object} pkt - PACKET.ZC.MSG_VALUE
+ */
+function onMessageValue(pkt) {
+	let value = pkt.value;
+
+	// msgstringtable 3278 takes an item name, and the value is the item id
+	if (pkt.msg === 3278) {
+		value = DB.getItemInfo(pkt.value).identifiedDisplayName;
+	}
+
+	const text = DB.getMessage(pkt.msg).replace(/%[dsiu]/, value);
+
+	ChatBox.addText(text, ChatBox.TYPE.INFO, ChatBox.FILTER.PUBLIC_LOG, '#FFFF00');
+}
+
+/**
  * Recovery of a status
  *
  * @param {object} pkt - PACKET.ZC.RECOVERY
@@ -731,7 +770,13 @@ function onMessage(pkt) {
 function onRecovery(pkt) {
 	switch (pkt.varID) {
 		case StatusProperty.HP: {
-			Damage.add(pkt.amount, Session.Entity, Renderer.tick, null, Damage.TYPE.HEAL);
+			Damage.add(
+				pkt.amount,
+				Session.Entity,
+				Session.isReplay ? Renderer.sceneTick || Session.getReplayNow() : Renderer.tick,
+				null,
+				Damage.TYPE.HEAL
+			);
 
 			const EF_Init_Par = {
 				effectId: EffectConst.EF_HPTIME,
@@ -750,7 +795,13 @@ function onRecovery(pkt) {
 		}
 
 		case StatusProperty.SP: {
-			Damage.add(pkt.amount, Session.Entity, Renderer.tick, null, Damage.TYPE.HEAL | Damage.TYPE.SP);
+			Damage.add(
+				pkt.amount,
+				Session.Entity,
+				Session.isReplay ? Renderer.sceneTick || Session.getReplayNow() : Renderer.tick,
+				null,
+				Damage.TYPE.HEAL | Damage.TYPE.SP
+			);
 			const EF_Init_Par = {
 				effectId: EffectConst.EF_SPTIME,
 				ownerAID: Session.Entity.GID
@@ -1055,6 +1106,8 @@ export default function MainEngine() {
 	Network.hookPacket(PACKET.ZC.STATUS_CHANGE_ACK, onStatusParameterUpdateAnswer);
 	Network.hookPacket(PACKET.ZC.ATTACK_RANGE, onAttackRangeUpdate);
 	Network.hookPacket(PACKET.ZC.BROADCAST, onGlobalAnnounce);
+	Network.hookPacket(PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN, onSpecialItemObtain);
+	Network.hookPacket(PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2, onSpecialItemObtain);
 	Network.hookPacket(PACKET.ZC.BROADCAST2, onGlobalAnnounce);
 	Network.hookPacket(PACKET.ZC.USER_COUNT, onPlayerCountAnswer);
 	Network.hookPacket(PACKET.ZC.NOTIFY_PLAYERCHAT, onPlayerMessage);
@@ -1062,6 +1115,7 @@ export default function MainEngine() {
 	Network.hookPacket(PACKET.ZC.ACTION_FAILURE, onActionFailure);
 	Network.hookPacket(PACKET.ZC.MSG, onMessage);
 	Network.hookPacket(PACKET.ZC.MSG_COLOR, onMessage);
+	Network.hookPacket(PACKET.ZC.MSG_VALUE, onMessageValue);
 	if (PACKETVER.value < 20141022) {
 		Network.hookPacket(PACKET.ZC.RECOVERY, onRecovery);
 	} else {

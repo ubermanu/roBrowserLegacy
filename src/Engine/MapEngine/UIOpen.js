@@ -11,17 +11,22 @@
 /**
  * Load dependencies
  */
-import Configs from 'Core/Configs.js';
-import Network from 'Network/NetworkManager.js';
-import PACKET from 'Network/PacketStructure.js';
-import PACKETVER from 'Network/PacketVerManager.js';
+
+import ChatBox from 'UI/Components/ChatBox/ChatBox.js';
 import CheckAttendance from 'UI/Components/CheckAttendance/CheckAttendance.js';
+import Configs from 'Core/Configs.js';
+import DB from 'DB/DBManager.js';
+import DressRoom from 'UI/Components/DressRoom/DressRoom.js';
 import EnchantGradeUI from 'UI/Components/EnchantGrade/EnchantGrade.js';
 import EnchantUI from 'UI/Components/Enchant/Enchant.js';
+import Network from 'Network/NetworkManager.js';
 import NpcBox from 'UI/Components/NpcBox/NpcBox.js';
 import NpcMenu from 'UI/Components/NpcMenu/NpcMenu.js';
+import PACKET from 'Network/PacketStructure.js';
+import PACKETVER from 'Network/PacketVerManager.js';
+import Quest from 'UI/Components/Quest/Quest.js';
+import Session from 'Engine/SessionStorage.js';
 import StylingShop from 'UI/Components/StylingShop/StylingShop.js';
-import DressRoom from 'UI/Components/DressRoom/DressRoom.js';
 import TipBox from 'UI/Components/TipBox/TipBox.js';
 
 /**
@@ -46,6 +51,14 @@ function onUIOpen(pkt) {
 	//    10 = ENCHANT_UI
 
 	switch (pkt.ui_type) {
+		case 0:
+			// Same request the bank window makes when it opens; the server acks and requests the balance (Engine/MapEngine/Bank.js)
+			if (Configs.get('enableBank')) {
+				const bankOpen = new PACKET.CZ.REQ_BANK_OPEN();
+				bankOpen.AID = Session.AID;
+				Network.sendPacket(bankOpen);
+			}
+			break;
 		case 1:
 			// SERVICE_WINDOW_STYLING: the NPC's dialog closes for it
 			if (PACKETVER.value >= 20151104) {
@@ -59,6 +72,10 @@ function onUIOpen(pkt) {
 		case 5:
 			// OUT_UI_TIP: the tip box on tip `data`
 			TipBox.showTip(pkt.data);
+			break;
+		case 6:
+			// data is a quest id, or 0 for the window alone (0x0a38 omits data)
+			Quest.getUI().showQuest(pkt.data || 0);
 			break;
 		case 7:
 			if (Configs.get('enableCheckAttendance') && PACKETVER.value >= 20180307) {
@@ -97,6 +114,44 @@ function onStyleChangeResult(pkt) {
 }
 
 /**
+ * The server answers an attendance claim (ZC_ACK_CHECK_ATTENDANCE)
+ *
+ * type 0 updates the open window to the new count (claimed today).
+ * type 1 closes the window: on rAthena with feature.attendance_close enabled
+ * (default), a successful claim sends type 1 with data > 0 (the new count);
+ * a failed claim has data === 0.
+ *
+ * @param {object} pkt - PACKET.ZC.ACK_CHECK_ATTENDANCE
+ */
+function onAttendanceReply(pkt) {
+	const shown = CheckAttendance.__active && CheckAttendance._host && CheckAttendance._host.style.display !== 'none';
+
+	if (pkt.type === 0) {
+		if (shown) {
+			CheckAttendance.setData(pkt.data * 10 + 1);
+			CheckAttendance.cleanUI();
+			CheckAttendance.updateUI();
+		}
+		return;
+	}
+
+	if (pkt.type === 1) {
+		if (pkt.data > 0) {
+			CheckAttendance.setData(pkt.data * 10 + 1);
+		} else {
+			ChatBox.addText(
+				DB.getMessage(3472, 'You failed to check. Please try again.'),
+				ChatBox.TYPE.ERROR,
+				ChatBox.FILTER.PUBLIC_LOG
+			);
+		}
+		if (shown) {
+			CheckAttendance.onClose();
+		}
+	}
+}
+
+/**
  * ZC_DRESSROOM_OPEN: the dress room (script command opendressroom)
  */
 function onDressRoomOpen() {
@@ -107,8 +162,10 @@ function onDressRoomOpen() {
  * Initialize
  */
 export default function MainEngine() {
+	Network.hookPacket(PACKET.ZC.UI_OPEN_LEGACY, onUIOpen);
 	Network.hookPacket(PACKET.ZC.UI_OPEN, onUIOpen);
 	Network.hookPacket(PACKET.ZC.UI_OPEN_V3, onUIOpen);
 	Network.hookPacket(PACKET.ZC.STYLE_CHANGE_RES, onStyleChangeResult);
+	Network.hookPacket(PACKET.ZC.ACK_CHECK_ATTENDANCE, onAttendanceReply);
 	Network.hookPacket(PACKET.ZC.DRESSROOM_OPEN, onDressRoomOpen);
 }

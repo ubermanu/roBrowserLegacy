@@ -804,6 +804,10 @@ function readyAtDeadline(entity, pose) {
 	});
 }
 
+function getSceneTick() {
+	return Session.isReplay ? Renderer.sceneTick || Session.getReplayNow() : Renderer.tick || Date.now();
+}
+
 /**
  * The skill's default action: the attack action for the Doram and the Druids, the
  * Monk's stand, else the skill action
@@ -813,13 +817,14 @@ function readyAtDeadline(entity, pose) {
  * @return {object} the action option
  */
 function defaultSkillAction(entity, pkt) {
+	const sceneTick = getSceneTick();
 	if (DB.isDoram(entity.job) || skillActionBase(entity._job) === 'ATTACK2') {
-		return SkillActionTable['DEFAULT_DORAM'](entity, Renderer.tick, pkt);
+		return SkillActionTable['DEFAULT_DORAM'](entity, sceneTick, pkt);
 	}
 	if (DB.isMonk(entity.job)) {
-		return SkillActionTable['DEFAULT_MONK'](entity, Renderer.tick, pkt);
+		return SkillActionTable['DEFAULT_MONK'](entity, sceneTick, pkt);
 	}
-	return SkillActionTable['DEFAULT'](entity, Renderer.tick, pkt);
+	return SkillActionTable['DEFAULT'](entity, sceneTick, pkt);
 }
 
 function onEntityAction(pkt) {
@@ -958,7 +963,7 @@ function onEntityAction(pkt) {
 							effectId: 'ef_arrow_projectile',
 							ownerAID: dstEntity.GID,
 							otherAID: srcEntity.GID,
-							startTick: Renderer.tick + bow.releaseMs,
+							startTick: getSceneTick() + bow.releaseMs,
 							otherPosition: srcEntity.position
 						};
 						EffectManager.spam(EF_Init_Par);
@@ -991,7 +996,7 @@ function onEntityAction(pkt) {
 						effectId: AttackEffect.PROJECTILE[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: Renderer.tick + launchDelayMs,
+						startTick: getSceneTick() + launchDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);
@@ -1001,7 +1006,7 @@ function onEntityAction(pkt) {
 						effectId: AttackEffect.SPAWN[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: Renderer.tick + hitDelayMs,
+						startTick: getSceneTick() + hitDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);
@@ -1020,13 +1025,15 @@ function onEntityAction(pkt) {
 				// Will be hit actions
 				onEntityWillBeHitSub(pkt, dstEntity);
 
+				const sceneTick = getSceneTick();
+
 				// damage blocking status effect display
 				if (pkt.action == 0 && pkt.damage == 0 && pkt.leftDamage == 0 && dstEntity.isGuard) {
 					// Show guard effect (Kyrie Eleison, Auto Guard, Parrying, etc.)
 					const EF_Init_Par = {
 						effectId: EffectConst.EF_GUARD,
 						ownerAID: pkt.targetGID,
-						startTick: Renderer.tick + pkt.attackMT
+						startTick: sceneTick + pkt.attackMT
 					};
 					EffectManager.spam(EF_Init_Par);
 				}
@@ -1035,7 +1042,7 @@ function onEntityAction(pkt) {
 
 				// damage or miss display
 				if (srcEntity.GID !== dstEntity.GID) {
-					const baseTick = Renderer.tick + pkt.attackMT;
+					const baseTick = sceneTick + pkt.attackMT;
 					const isCrit = pkt.action === 10 || pkt.action === 13;
 					const count = pkt.count || 1;
 					const spawnAttackHit = startTick => {
@@ -1078,12 +1085,12 @@ function onEntityAction(pkt) {
 						type = Damage.TYPE.CRIT;
 					case 0: // regular damage
 					case 4: // regular damage (endure)
-						Damage.add(pkt.damage, target, Renderer.tick + pkt.attackMT, srcWeapon, type, spColor);
+						Damage.add(pkt.damage, target, sceneTick + pkt.attackMT, srcWeapon, type, spColor);
 						if (pkt.leftDamage) {
 							Damage.add(
 								pkt.leftDamage,
 								target,
-								Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75,
+								sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75,
 								srcWeapon,
 								type,
 								spColor
@@ -1110,7 +1117,7 @@ function onEntityAction(pkt) {
 						const perHit = Math.trunc(pkt.damage / hits);
 						if (!pkt.leftDamage && perHit > 0) {
 							for (let hit = 0; hit < hits; ++hit) {
-								const tick = Renderer.tick + pkt.attackMT + hit * C_MULTIHIT_DELAY;
+								const tick = sceneTick + pkt.attackMT + hit * C_MULTIHIT_DELAY;
 								if (isMobTarget && hits > 1) {
 									Damage.add(
 										perHit * (hit + 1),
@@ -1138,7 +1145,7 @@ function onEntityAction(pkt) {
 								Damage.add(
 									pkt.damage / 2,
 									dstEntity,
-									Renderer.tick + pkt.attackMT,
+									sceneTick + pkt.attackMT,
 									srcWeapon,
 									Damage.TYPE.COMBO,
 									spColor
@@ -1148,7 +1155,7 @@ function onEntityAction(pkt) {
 								Damage.add(
 									pkt.damage,
 									dstEntity,
-									Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY / 2,
+									sceneTick + pkt.attackMT + C_MULTIHIT_DELAY / 2,
 									srcWeapon,
 									Damage.TYPE.COMBO,
 									spColor
@@ -1156,7 +1163,7 @@ function onEntityAction(pkt) {
 								Damage.add(
 									pkt.damage + pkt.leftDamage,
 									dstEntity,
-									Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75,
+									sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75,
 									srcWeapon,
 									Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL,
 									spColor
@@ -1165,7 +1172,7 @@ function onEntityAction(pkt) {
 								Damage.add(
 									pkt.damage,
 									dstEntity,
-									Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY,
+									sceneTick + pkt.attackMT + C_MULTIHIT_DELAY,
 									srcWeapon,
 									Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL,
 									spColor
@@ -1177,20 +1184,13 @@ function onEntityAction(pkt) {
 						if (pkt.damage > 1) {
 							// Can't divide 1 damage
 							div = 2;
-							Damage.add(
-								pkt.damage / div,
-								target,
-								Renderer.tick + pkt.attackMT,
-								srcWeapon,
-								type,
-								spColor
-							);
+							Damage.add(pkt.damage / div, target, sceneTick + pkt.attackMT, srcWeapon, type, spColor);
 						}
 						if (pkt.leftDamage) {
 							Damage.add(
 								pkt.damage / div,
 								target,
-								Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY / 2,
+								sceneTick + pkt.attackMT + C_MULTIHIT_DELAY / 2,
 								srcWeapon,
 								type,
 								spColor
@@ -1198,7 +1198,7 @@ function onEntityAction(pkt) {
 							Damage.add(
 								pkt.leftDamage,
 								target,
-								Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75,
+								sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75,
 								srcWeapon,
 								type,
 								spColor
@@ -1207,7 +1207,7 @@ function onEntityAction(pkt) {
 							Damage.add(
 								pkt.damage / div,
 								target,
-								Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY,
+								sceneTick + pkt.attackMT + C_MULTIHIT_DELAY,
 								srcWeapon,
 								type,
 								spColor
@@ -1623,6 +1623,10 @@ function onEntityViewChange(pkt) {
 				entity.objecttype === Entity.TYPE_UNIT ||
 				entity.objecttype === Entity.TYPE_TRAP
 			) {
+				// the same unit again (a snared Ankle Snare): keep it, a new one would undo onSkillUnitUpdate
+				if (entity.skillUnitId === pkt.value) {
+					break;
+				}
 				EffectManager.spamSkillZone(
 					pkt.value,
 					entity.position[0],
@@ -1828,7 +1832,7 @@ function onEntityUseSkill(pkt) {
 			if (pkt.SKID in SkillActionTable) {
 				const action = SkillActionTable[pkt.SKID];
 				if (action) {
-					srcEntity.setAction(action(srcEntity, Renderer.tick, pkt));
+					srcEntity.setAction(action(srcEntity, getSceneTick(), pkt));
 				}
 			} else if (!playSkillClassPose(srcEntity, pkt.SKID)) {
 				srcEntity.setAction(defaultSkillAction(srcEntity, pkt));
@@ -1852,7 +1856,7 @@ function onEntityUseSkill(pkt) {
 
 		// In healing skill, the level parameter stored the healed value
 		if (pkt.SKID === SkillId.AL_HEAL || pkt.SKID === SkillId.AB_HIGHNESSHEAL || pkt.SKID === SkillId.AB_CHEAL) {
-			Damage.add(pkt.level, dstEntity, Renderer.tick, null, Damage.TYPE.HEAL);
+			Damage.add(pkt.level, dstEntity, getSceneTick(), null, Damage.TYPE.HEAL);
 			// the client's heal effect plays its own wave (a RagEffect); this one is the SkillEffect rows'
 			if (!SkillDamage.handlesSkill(pkt.SKID)) {
 				Sound.playPosition('_heal_effect.wav', dstEntity.position);
@@ -1905,6 +1909,15 @@ function onEntityUseSkill(pkt) {
  */
 function onSkillAppear(pkt) {
 	EffectManager.spamSkillZone(pkt.job, pkt.xPos, pkt.yPos, pkt.AID, pkt.creatorAID, pkt.level, pkt.range);
+}
+
+/**
+ * A trap caught something (Ankle Snare): its model plays once
+ *
+ * @param {object} pkt - PACKET.ZC.SKILL_UPDATE
+ */
+function onSkillUnitUpdate(pkt) {
+	EffectManager.playUnitModel(pkt.AID, getSceneTick());
 }
 
 /**
@@ -2007,7 +2020,7 @@ function onEntityUseSkillToAttack(pkt) {
 			if (pkt.SKID in SkillActionTable) {
 				const action = SkillActionTable[pkt.SKID];
 				if (action) {
-					actionOption = action(srcEntity, Renderer.tick, pkt);
+					actionOption = action(srcEntity, getSceneTick(), pkt);
 				}
 			} else if (playSkillClassPose(srcEntity, pkt.SKID)) {
 				startedSkillAction = true;
@@ -2179,28 +2192,26 @@ function onEntityUseSkillToAttack(pkt) {
 				}
 			};
 
+			const sceneTick = getSceneTick();
 			for (let i = 0; i < pkt.count; ++i) {
 				if (!clientHits) {
-					EffectManager.spamSkillBeforeHit(
-						pkt.SKID,
-						pkt.targetID,
-						Renderer.tick + C_MULTIHIT_DELAY * i,
-						pkt.AID
-					);
+					EffectManager.spamSkillBeforeHit(pkt.SKID, pkt.targetID, sceneTick + C_MULTIHIT_DELAY * i, pkt.AID);
 				}
 			}
 			if (clientHits) {
 				clientDamage = addDamage;
 			} else {
 				for (let i = 0; i < pkt.count; ++i) {
-					addDamage(i, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * i);
+					addDamage(i, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * i);
 				}
 			}
 
 			// An actor's AM_ATTACKED: the skill's damage handling as each hit lands
 			if (srcEntity && !clientHits && SkillActions.HANDLED.damage.includes(pkt.SKID)) {
+				const scheduleDamage = (callback, delay) =>
+					Session.isReplay ? Events.setSceneTimeout(callback, delay) : Events.setTimeout(callback, delay);
 				for (let i = 0; i < pkt.count; ++i) {
-					Events.setTimeout(
+					scheduleDamage(
 						() => {
 							bindRagEffects(EffectManager);
 							SkillActions.onSkillDamage(pkt.SKID, srcEntity, dstEntity, i);
@@ -2214,7 +2225,7 @@ function onEntityUseSkillToAttack(pkt) {
 			const pushedEntity = dstEntity || srcEntity;
 			if (pushedEntity) {
 				pushedEntity.queueDamage({
-					time: Date.now() + (pkt.attackMT || 0),
+					time: Session.getReplayNow() + (pkt.attackMT || 0),
 					damage: 0,
 					isEndure: true,
 					cellX: pkt.xPos,
@@ -2238,9 +2249,11 @@ function onEntityUseSkillToAttack(pkt) {
 	// The skill message (the caster's AM_SKILL), converted: the effect launched toward the target and
 	// each hit's effects as it lands (OnSkillDamage included), in place of the rows below
 	const clientSkill = SkillDamage.handlesSkill(pkt.SKID);
+	const skillSceneTick = getSceneTick();
 	if (clientSkill) {
 		bindRagEffects(EffectManager);
-		const schedule = (callback, delay) => Events.setTimeout(callback, delay);
+		const schedule = (callback, delay) =>
+			Session.isReplay ? Events.setSceneTimeout(callback, delay) : Events.setTimeout(callback, delay);
 		let hitDelays = null;
 		if (srcEntity) {
 			hitDelays = SkillDamage.processSkillMessage(
@@ -2257,7 +2270,7 @@ function onEntityUseSkillToAttack(pkt) {
 			// the source is a skill unit (the client looks it up by its AID): its AM_SKILL
 			SkillDamage.unitSkillMessage(pkt, dstEntity || null, schedule);
 			// ... which plays the unit's trap model once
-			EffectManager.playUnitModel(pkt.AID, Renderer.tick);
+			EffectManager.playUnitModel(pkt.AID, skillSceneTick);
 		}
 		// The client shows a hit's number as its damage message lands (attackMotion × render.speed × 24 ms after,
 		// not the packet's attackMT); hits past the messages keep roBrowser's spacing
@@ -2266,14 +2279,14 @@ function onEntityUseSkillToAttack(pkt) {
 			for (let i = 0; i < pkt.count; ++i) {
 				const delay =
 					i < first.length ? first[i] : first[first.length - 1] + C_MULTIHIT_DELAY * (i - first.length + 1);
-				clientDamage(i, Renderer.tick + delay);
+				clientDamage(i, skillSceneTick + delay);
 			}
 		}
 	}
 
 	// Effects the official client plays as each damage packet arrives
 	if (!clientSkill) {
-		EffectManager.spamSkillDamage(pkt.SKID, pkt.targetID, Renderer.tick, pkt.AID, undefined, pkt.count);
+		EffectManager.spamSkillDamage(pkt.SKID, pkt.targetID, skillSceneTick, pkt.AID, undefined, pkt.count);
 	}
 	// the caster's own effect (the skill action's effect): an actor's AM_SKILL, none for a skill unit's
 	if (srcEntity) {
@@ -2290,8 +2303,8 @@ function onEntityUseSkillToAttack(pkt) {
 
 	if (srcEntity && dstEntity && pkt.action != SkillAction.SPLASH && !clientSkill) {
 		// && pkt.action != SkillAction.MULTI_HIT
-		EffectManager.spamSkillRelease(pkt.SKID, pkt.targetID, Renderer.tick, pkt.AID);
-		EffectManager.spamSkill(pkt.SKID, pkt.targetID, null, Renderer.tick + pkt.attackMT, pkt.AID);
+		EffectManager.spamSkillRelease(pkt.SKID, pkt.targetID, skillSceneTick, pkt.AID);
+		EffectManager.spamSkill(pkt.SKID, pkt.targetID, null, skillSceneTick + pkt.attackMT, pkt.AID);
 	}
 }
 
@@ -3287,6 +3300,64 @@ function updateWarlockSpheres(entity) {
 }
 
 /**
+ * Update a monster's or NPC's option and status effects
+ *
+ * @param {object} pkt - PACKET.ZC.NPC_SHOWEFST_UPDATE
+ */
+function onEntityShowEfstUpdate(pkt) {
+	const entity = EntityManager.get(pkt.AID);
+	if (!entity) {
+		return;
+	}
+
+	// The packet carries no body or health state: keep the ones the entity has
+	onEntityOptionChange({
+		AID: pkt.AID,
+		bodyState: entity.bodyState,
+		healthState: entity.healthState,
+		effectState: pkt.effectState,
+		isPKModeON: entity.isPKModeON
+	});
+	entity.virtue = pkt.showEFST;
+	entity.clevel = pkt.clevel;
+}
+
+/**
+ * Wedding effect on an entity
+ *
+ * @param {object} pkt - PACKET.ZC.CONGRATULATION
+ */
+function onCongratulation(pkt) {
+	if (pkt.AID && EntityManager.get(pkt.AID)) {
+		EffectManager.spam({ effectId: EffectConst.EF_COLORPAPER, ownerAID: pkt.AID });
+	}
+}
+
+/**
+ * A script removed an effect from an entity (removespecialeffect)
+ *
+ * @param {object} pkt - PACKET.ZC.REMOVE_EFFECT
+ */
+function onRemoveEffect(pkt) {
+	EffectManager.remove(null, pkt.AID, [pkt.effectID]);
+}
+
+/**
+ * Crimson Marker: show the marked target on the caster's mini map, or remove it (-1, -1)
+ *
+ * @param {object} pkt - PACKET.ZC.C_MARKERINFO
+ */
+function onCrimsonMarker(pkt) {
+	const key = 'crimson_marker_' + pkt.AID;
+
+	if (pkt.xPos < 0 || pkt.yPos < 0) {
+		MiniMap.removeNpcMark(key);
+	} else {
+		MiniMap.addNpcMark(key, pkt.xPos, pkt.yPos, 0xff0000, Infinity);
+	}
+}
+
+/**
  * Update player option
  *
  * @param {object} pkt - PACKET.ZC.STATE_CHANGE
@@ -3562,7 +3633,7 @@ function onEntityWillBeHitSub(pkt, dstEntity) {
 
 	if ((hasDamage || hasKnockback) && !isLucky) {
 		const count = pkt.count || 1;
-		const baseNow = Date.now();
+		const baseNow = Session.getReplayNow();
 		const attackMT = pkt.attackMT || 0;
 		const attackedMT = typeof pkt.attackedMT === 'number' ? pkt.attackedMT : AVG_ATTACKED_SPEED;
 		const cellX = hasKnockback ? pkt.xPos : -1;
@@ -3714,7 +3785,7 @@ function setSoulLink(entity, on) {
 	if (entity === Session.Entity) {
 		ScreenEffectManager.setNight(on);
 	}
-	entity._asuraStart = on ? Date.now() : null;
+	entity._asuraStart = on ? Session.getReplayNow() : null;
 }
 
 export default function EntityEngine() {
@@ -3779,6 +3850,10 @@ export default function EntityEngine() {
 	Network.hookPacket(PACKET.ZC.USESKILL_ACK3, onEntityCastSkill); // New "Use Skill" packet. Fixes issues with Casting.
 	Network.hookPacket(PACKET.ZC.STATE_CHANGE, onEntityOptionChange);
 	Network.hookPacket(PACKET.ZC.STATE_CHANGE3, onEntityOptionChange);
+	Network.hookPacket(PACKET.ZC.NPC_SHOWEFST_UPDATE, onEntityShowEfstUpdate);
+	Network.hookPacket(PACKET.ZC.CONGRATULATION, onCongratulation);
+	Network.hookPacket(PACKET.ZC.REMOVE_EFFECT, onRemoveEffect);
+	Network.hookPacket(PACKET.ZC.C_MARKERINFO, onCrimsonMarker);
 	Network.hookPacket(PACKET.ZC.MSG_STATE_CHANGE, onEntityStatusChange);
 	Network.hookPacket(PACKET.ZC.MSG_STATE_CHANGE2, onEntityStatusChange);
 	Network.hookPacket(PACKET.ZC.MSG_STATE_CHANGE3, onEntityStatusChange);
@@ -3796,6 +3871,7 @@ export default function EntityEngine() {
 	Network.hookPacket(PACKET.ZC.SKILL_ENTRY4, onSkillAppear);
 	Network.hookPacket(PACKET.ZC.SKILL_ENTRY5, onSkillAppear);
 	Network.hookPacket(PACKET.ZC.SKILL_DISAPPEAR, onSkillDisapear);
+	Network.hookPacket(PACKET.ZC.SKILL_UPDATE, onSkillUnitUpdate);
 	Network.hookPacket(PACKET.ZC.DISPEL, onEntityCastCancel);
 	Network.hookPacket(PACKET.ZC.HIGHJUMP, onEntityJump);
 	Network.hookPacket(PACKET.ZC.FASTMOVE, onEntityFastMove);

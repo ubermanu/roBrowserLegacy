@@ -2805,9 +2805,9 @@ PACKET.CZ.REQ_MAKINGITEM.prototype.build = function () {
 	pkt_buf.writeShort(0x25b);
 	pkt_buf.writeShort(this.mkType);
 	if (PACKETVER.value >= 20181121) {
-		pkt_buf.writeUShort(this.id);
-	} else {
 		pkt_buf.writeULong(this.id);
+	} else {
+		pkt_buf.writeUShort(this.id);
 	}
 	return pkt_buf;
 };
@@ -5864,6 +5864,14 @@ PACKET.ZC.WARPLIST = function PACKET_ZC_WARPLIST(fp, end) {
 };
 PACKET.ZC.WARPLIST.size = 68;
 
+// 0xabd
+PACKET.ZC.NOTIFY_MEMBERINFO_TO_GROUPM = function PACKET_ZC_NOTIFY_MEMBERINFO_TO_GROUPM(fp, end) {
+	this.AID = fp.readULong();
+	this.job = fp.readShort();
+	this.level = fp.readShort();
+};
+PACKET.ZC.NOTIFY_MEMBERINFO_TO_GROUPM.size = 10;
+
 // 0xabe
 PACKET.ZC.WARPLIST2 = function PACKET_ZC_WARPLIST2(fp, end) {
 	this.SKID = fp.readUShort();
@@ -6701,7 +6709,7 @@ PACKET.ZC.MAKABLEITEMLIST.size = -1;
 // 0x18f
 PACKET.ZC.ACK_REQMAKINGITEM = function PACKET_ZC_ACK_REQMAKINGITEM(fp, end) {
 	this.result = fp.readShort();
-	this.ITID = fp.readUShort();
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 };
 PACKET.ZC.ACK_REQMAKINGITEM.size = 6;
 
@@ -7699,7 +7707,7 @@ PACKET.ZC.NOTIFY_WEAPONITEMLIST.size = -1;
 // 0x223
 PACKET.ZC.ACK_WEAPONREFINE = function PACKET_ZC_ACK_WEAPONREFINE(fp, end) {
 	this.msg = fp.readLong();
-	this.ITID = fp.readUShort();
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 };
 PACKET.ZC.ACK_WEAPONREFINE.size = 8;
 
@@ -8048,28 +8056,19 @@ PACKET.AC.ACK_GAME_GUARD.size = 3;
 
 // 0x25a
 PACKET.ZC.MAKINGITEM_LIST = function PACKET_ZC_MAKINGITEM_LIST(fp, end) {
+	// The recipe type stays 16 bits even when the item IDs widen.
+	const makeItem = fp.readUShort();
+	const size = PACKETVER.value >= 20181121 ? 4 : 2;
+	const ids = [];
+	while (fp.tell() + size <= end) {
+		ids.push(size === 4 ? fp.readULong() : fp.readUShort());
+	}
+
 	if (PACKETVER.value >= 20211103) {
-		this.makeItem = fp.readShort();
-		const size = PACKETVER.value >= 20181121 ? 4 : 2;
-		this.items = (function (_size) {
-			const count = ((end - fp.tell()) / _size) | 0,
-				out = new Array(count);
-			for (let i = 0; i < count; ++i) {
-				out[i] = {};
-				out[i].itemId = _size == 4 ? fp.readULong() : fp.readUShort();
-			}
-			return out;
-		})(size);
+		this.makeItem = makeItem;
+		this.items = ids.map(itemId => ({ itemId }));
 	} else {
-		const size = PACKETVER.value >= 20181121 ? 4 : 2;
-		this.idList = (function (_size) {
-			const count = ((end - fp.tell()) / _size) | 0,
-				out = new Array(count);
-			for (let i = 0; i < count; ++i) {
-				out[i] = _size == 4 ? fp.readULong() : fp.readUShort();
-			}
-			return out;
-		})(size);
+		this.idList = [makeItem, ...ids];
 	}
 };
 PACKET.ZC.MAKINGITEM_LIST.size = -1;
@@ -8477,7 +8476,7 @@ PACKET.ZC.CART_EQUIPMENT_ITEMLIST2.size = -1;
 
 // 0x298
 PACKET.ZC.CASH_TIME_COUNTER = function PACKET_ZC_CASH_TIME_COUNTER(fp, end) {
-	this.ITID = fp.readUShort();
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 	this.RemainSecond = fp.readULong();
 };
 PACKET.ZC.CASH_TIME_COUNTER.size = 8;
@@ -8485,7 +8484,7 @@ PACKET.ZC.CASH_TIME_COUNTER.size = 8;
 // 0x299
 PACKET.ZC.CASH_ITEM_DELETE = function PACKET_ZC_CASH_ITEM_DELETE(fp, end) {
 	this.index = fp.readShort();
-	this.ITID = fp.readUShort();
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 };
 PACKET.ZC.CASH_ITEM_DELETE.size = 6;
 
@@ -8782,15 +8781,15 @@ PACKET.ZC.ACTIVE_QUEST.size = 7;
 // 0x2b8
 PACKET.ZC.ITEM_PICKUP_PARTY = function PACKET_ZC_ITEM_PICKUP_PARTY(fp, end) {
 	this.accountID = fp.readULong();
-	this.ITID = fp.readUShort();
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 	this.IsIdentified = fp.readUChar();
 	this.IsDamaged = fp.readUChar();
 	this.RefiningLevel = fp.readUChar();
 	this.slot = {};
-	this.slot.card1 = fp.readUShort();
-	this.slot.card2 = fp.readUShort();
-	this.slot.card3 = fp.readUShort();
-	this.slot.card4 = fp.readUShort();
+	this.slot.card1 = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
+	this.slot.card2 = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
+	this.slot.card3 = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
+	this.slot.card4 = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
 	this.location = fp.readUShort();
 	this.type = fp.readUChar();
 };
@@ -9825,6 +9824,25 @@ PACKET.ZC.CHANGE_GROUP_MASTER = function PACKET_ZC_CHANGE_GROUP_MASTER(fp, end) 
 	this.NewMasterAID = fp.readULong();
 };
 PACKET.ZC.CHANGE_GROUP_MASTER.size = 10;
+
+// 0x7fd
+PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN = function PACKET_ZC_BROADCASTING_SPECIAL_ITEM_OBTAIN(fp, end) {
+	this.type = fp.readUChar(); // 0 from a box, 1 from a monster, 2 from an NPC
+	this.ITID = PACKETVER.value >= 20181121 ? fp.readULong() : fp.readUShort();
+	this.Name = fp.readString(fp.readChar());
+	this.boxITID = 0;
+	this.monsterName = '';
+
+	if (fp.tell() < end) {
+		const len = fp.readChar();
+		if (this.type === 0) {
+			this.boxITID = len === 4 ? fp.readULong() : fp.readUShort();
+		} else {
+			this.monsterName = fp.readString(len);
+		}
+	}
+};
+PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN.size = -1;
 
 // 0x7fe
 PACKET.ZC.PLAY_NPC_BGM = function PACKET_ZC_PLAY_NPC_BGM(fp, end) {
@@ -11134,6 +11152,22 @@ PACKET.ZC.FASTMOVE = function PACKET_ZC_FASTMOVE(fp, end) {
 };
 PACKET.ZC.FASTMOVE.size = 10;
 
+// 0x8e2
+PACKET.ZC.NAVIGATION_ACTIVE = function PACKET_ZC_NAVIGATION_ACTIVE(fp, end) {
+	// Legacy 2011-2012 forms (23 or 25 bytes) omit trailing fields; skip them without reading past end
+	if (end - fp.tell() < 25) {
+		return;
+	}
+	this.type = fp.readUChar();
+	this.flag = fp.readUChar();
+	this.hideWindow = fp.readUChar();
+	this.mapName = fp.readBinaryString(16);
+	this.x = fp.readShort();
+	this.y = fp.readShort();
+	this.mobID = fp.readUShort();
+};
+PACKET.ZC.NAVIGATION_ACTIVE.size = 27;
+
 // 0x8fe
 PACKET.ZC.UPDATE_MISSION_HUNT2 = function PACKET_ZC_UPDATE_MISSION_HUNT2(fp, end) {
 	this.questCount = ((end - fp.tell()) / 12) | 0; // workaround
@@ -12038,6 +12072,14 @@ PACKET.ZC.ACK_CLOSE_BANKING = function PACKET_ZC_ACK_CLOSE_BANKING(fp, end) {
 	this.unknown = fp.readUShort();
 };
 PACKET.ZC.ACK_CLOSE_BANKING.size = 4;
+
+// 0x9c1
+PACKET.ZC.C_MARKERINFO = function PACKET_ZC_C_MARKERINFO(fp, end) {
+	this.AID = fp.readULong();
+	this.xPos = fp.readShort();
+	this.yPos = fp.readShort();
+};
+PACKET.ZC.C_MARKERINFO.size = 10;
 
 // 0x9ca
 PACKET.ZC.SKILL_ENTRY5 = function PACKET_ZC_SKILL_ENTRY5(fp, end) {
@@ -13711,6 +13753,12 @@ PACKET.ZC.ITEM_PICKUP_ACK7 = function PACKET_ZC_ITEM_PICKUP_ACK7(fp, end) {
 };
 PACKET.ZC.ITEM_PICKUP_ACK7.size = PACKETVER.value >= 20181121 ? 69 : 59;
 
+// 0xa38
+PACKET.ZC.UI_OPEN_LEGACY = function PACKET_ZC_UI_OPEN_LEGACY(fp, end) {
+	this.ui_type = fp.readByte();
+};
+PACKET.ZC.UI_OPEN_LEGACY.size = 3;
+
 // 0xa39
 PACKET.CH.MAKE_CHAR3 = function PACKET_CH_MAKE_CHAR3() {
 	this.name = '';
@@ -14582,6 +14630,13 @@ PACKET.CZ.REQ_CHECK_ATTENDANCE.prototype.build = function () {
 	return pkt_buf;
 };
 
+// 0xaf0
+PACKET.ZC.ACK_CHECK_ATTENDANCE = function PACKET_ZC_ACK_CHECK_ATTENDANCE(fp, end) {
+	this.type = fp.readULong();
+	this.data = fp.readULong();
+};
+PACKET.ZC.ACK_CHECK_ATTENDANCE.size = 10;
+
 // 0xaf4
 PACKET.CZ.USE_SKILL_TOGROUND3 = function PACKET_CZ_USE_SKILL_TOGROUND3() {
 	this.selectedLevel = 0;
@@ -14962,6 +15017,13 @@ PACKET.ZC.ADD_QUEST3 = function PACKET_ZC_ADD_QUEST3(fp, end) {
 	})(this.count);
 };
 PACKET.ZC.ADD_QUEST3.size = 155;
+
+// 0xb0d
+PACKET.ZC.REMOVE_EFFECT = function PACKET_ZC_REMOVE_EFFECT(fp, end) {
+	this.AID = fp.readULong();
+	this.effectID = fp.readLong();
+};
+PACKET.ZC.REMOVE_EFFECT.size = 10;
 
 // 0xb0f
 PACKET.CZ.NPC_BARTER_MARKET_PURCHASE = function PACKET_CZ_NPC_BARTER_MARKET_PURCHASE() {
@@ -15873,6 +15935,13 @@ PACKET.HC.ACCEPT_MAKECHAR = function PACKET_HC_ACCEPT_MAKECHAR(fp, end) {
 };
 PACKET.HC.ACCEPT_MAKECHAR.size = 0;
 
+// 0xb8c
+PACKET.ZC.PLAY_NPC_BGM2 = function PACKET_ZC_PLAY_NPC_BGM2(fp, end) {
+	this.playType = fp.readUChar();
+	this.Bgm = fp.readBinaryString(end - fp.tell());
+};
+PACKET.ZC.PLAY_NPC_BGM2.size = -1;
+
 //0xb8d
 PACKET.ZC.REPUTE_INFO = function PACKET_ZC_REPUTE_INFO(fp, end) {
 	this.success = fp.readUChar();
@@ -15903,6 +15972,36 @@ PACKET.ZC.OPEN_REFORM_UI = function PACKET_ZC_OPEN_REFORM_UI(fp, end) {
 	this.ITID = fp.readLong();
 };
 PACKET.ZC.OPEN_REFORM_UI.size = 6;
+
+// 0xbae
+PACKET.ZC.ACK_TAKEOFF_EQUIP_ALL = function PACKET_ZC_ACK_TAKEOFF_EQUIP_ALL(fp, end) {
+	this.result = fp.readUChar();
+};
+PACKET.ZC.ACK_TAKEOFF_EQUIP_ALL.size = 3;
+
+// 0xbba
+PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2 = function PACKET_ZC_BROADCASTING_SPECIAL_ITEM_OBTAIN2(fp, end) {
+	this.type = fp.readUChar(); // 0 from a box, 1 from a monster, 2 from an NPC
+	this.ITID = fp.readULong();
+	this.Name = fp.readString(fp.readChar());
+	this.boxITID = 0;
+	this.monsterName = '';
+	this.refineLevel = 0;
+
+	if (fp.tell() < end) {
+		const len = fp.readChar();
+		if (this.type === 0) {
+			this.boxITID = len === 4 ? fp.readULong() : fp.readUShort();
+			if (fp.tell() < end) {
+				const refineLen = fp.readChar();
+				this.refineLevel = refineLen === 4 ? fp.readULong() : fp.readUChar();
+			}
+		} else {
+			this.monsterName = fp.readString(len);
+		}
+	}
+};
+PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2.size = -1;
 
 // 0xb90
 PACKET.CZ.CLOSE_REFORM_UI = function PACKET_CZ_CLOSE_REFORM_UI() {};
